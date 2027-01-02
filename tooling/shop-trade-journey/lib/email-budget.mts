@@ -32,17 +32,41 @@ const caps = new Map([
   ["UC-27c", 1_600_000_000_000_000n],
   ["UC-31c", 2_200_000_000_000_000n],
   ["UC-25j", 2_200_000_000_000_000n],
+  ["UC-27d", 3_000_000_000_000_000n],
+  ["UC-29f", 3_000_000_000_000_000n],
 ]);
-/** The paid cases that send one transaction and sign nothing else, and the calls that it can be. */
-const SINGLE = new Map([
-  ["UC-31c", ["transferFrom", "safeTransferFrom"]],
-  ["UC-25j", ["accept"]],
+/** The paid cases in which the account sends and signs nothing else: the calls of each transaction, in order.
+ * One before the last may be missing, when its permission is already there. */
+const SENDS = new Map([
+  ["UC-31c", [["transferFrom", "safeTransferFrom"]]],
+  ["UC-25j", [["approve"], ["accept"]]],
+  ["UC-27d", [["setApprovalForAll"], ["accept"]]],
+  ["UC-29f", [["approve"], ["acceptListing"]]],
 ]);
-export const singleCall = (id: string, method: string) => !!SINGLE.get(id)?.includes(method);
-/** What B may do in a paid case that buys from it: sign one listing, and send its permission and that listing's cancellation. */
-const SELLS = new Map([["UC-25j", { bound: 1, sent: 2 }]]);
+/** Whether `method` can come after the calls already `sent`: each place in the order is used once, and never goes back. */
+export function nextCall(id: string, sent: readonly string[], method: string) {
+  const places = SENDS.get(id) ?? [];
+  let from = 0;
+  for (const call of [...sent, method]) {
+    const at = places.findIndex((calls, i) => i >= from && calls.includes(call));
+    if (at < 0) return false;
+    from = at + 1;
+  }
+  return true;
+}
+/** The most gas that the Shop may ask for in each payment, which its permission has to leave in the budget. An accepted offer
+ * uses about 650,000 and a rent about 1,085,000, and an email account's transaction asks for some 30% more than it uses. */
+const PAYMENT_GAS = new Map([["accept", 1_000_000n], ["acceptListing", 1_600_000n]]);
+export const paymentGas = (method: string) => PAYMENT_GAS.get(method) ?? 0n;
+/** What has to be left after `method`: the whole payment at the same fee, if that call only gives the permission for it. */
+export function leftForPayment(id: string, method: string, maxFeePerGas: bigint) {
+  const places = SENDS.get(id) ?? [];
+  return places.slice(0, -1).some(calls => calls.includes(method)) ? paymentGas(places.at(-1)![0]!) * maxFeePerGas : 0n;
+}
+/** What B may do in a paid case that trades with it: sign one listing or offer, and send its permission and that signature's cancellation. */
+const SELLS = new Map(["UC-25j", "UC-27d", "UC-29f"].map(id => [id, { bound: 1, sent: 2 }]));
 export const sellsToEmail = (id: string) => SELLS.get(id) ?? { bound: 0, sent: 0 };
-/** Whether the other wallet of an email case signs and sends nothing: always, but where the case buys from it with gas. */
+/** Whether the other wallet of an email case signs and sends nothing: always, but where the case trades with it with gas. */
 export const heldBesideEmail = (id: string, gas: boolean) => !(gas && SELLS.has(id));
 export const payableEmail = (id: string) => caps.has(id);
 
@@ -64,7 +88,7 @@ export function emailBudget(selected: Scenario[], names: string[], single?: stri
   const s = emailCase(selected, names);
   if (!s) return;
   const limit = configured(single, caps.get(s.id)!);
-  if (configured(batch, 5_400_000_000_000_000n) < limit || (!SINGLE.has(s.id) && limit < cancellation + approveGas * ceiling))
+  if (configured(batch, 5_400_000_000_000_000n) < limit || (!SENDS.has(s.id) && limit < cancellation + approveGas * ceiling))
     throw new Error("email-budget-insufficient");
   return limit;
 }

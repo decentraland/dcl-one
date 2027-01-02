@@ -1,7 +1,7 @@
 import { formatEther, parseEther } from "viem";
 import type { StepTools } from "./evidence.mts";
 import { SEPOLIA } from "./places.mts";
-import { PAGE_MS, type Context } from "./scenarios.mts";
+import { PAGE_MS, type Context, type Step } from "./scenarios.mts";
 import { finishWith, ready } from "./shop.mts";
 
 export function purchaseBudget(id: string, budget?: bigint): Pick<Context, "purchaseGas"> {
@@ -36,7 +36,8 @@ export async function checkNewFee(c: Context, shown: string, expected: number, c
   return maximum;
 }
 
-export async function finishEmailPurchase(c: Context, s: StepTools, expected: number) {
+/** `before`: what it had sent when Buy was pressed. `permissions`: how many it may send ahead of the purchase. */
+export async function finishEmailPurchase(c: Context, s: StepTools, before: number, permissions = 0) {
   const { page, wallet } = c.a;
   const send = page.getByTestId("ethereum-send");
   const complete = page.locator('[data-testid="ethereum-send"][data-state="complete"]');
@@ -50,6 +51,8 @@ export async function finishEmailPurchase(c: Context, s: StepTools, expected: nu
     await s.shot("The network fee went up");
     const now = send.locator("dt").filter({ hasText: /^Network fee now$/ }).locator("..").locator("dd");
     const shown = await now.innerText({ timeout: PAGE_MS });
+    const expected = wallet.sent.length;
+    if (expected < before || expected > before + permissions) throw new Error("The new fee came after an unexpected number of transactions");
     const maximum = await checkNewFee(c, shown, expected, confirmed);
     if (!await confirm.isEnabled() || wallet.sent.length !== expected || wallet.submissions !== expected || wallet.lost ||
         await now.innerText({ timeout: PAGE_MS }) !== shown) throw new Error("The new fee or the purchase changed before confirmation");
@@ -58,3 +61,15 @@ export async function finishEmailPurchase(c: Context, s: StepTools, expected: nu
     s.note(`A confirmed the network fee again, up to ${formatEther(maximum)} ETH`);
   }
 }
+
+/** The Shop promises My items only once the chain names the account as owner. Its page says so from then on: closing the
+ * dialog or reloading before that can still show the seller. A node that is behind is asked again every 30 s at most. */
+const OWNER_SHOWN_MS = 90_000;
+export const dialogNamesOwner = (c: Context): Step => ({
+  name: "The finished dialog offers My items once the chain names A as the owner", part: "then", actor: "A", onFailure: "goes on",
+  async run(s) {
+    const send = c.a.page.getByTestId("ethereum-send");
+    await c.a.page.getByRole("dialog").filter({ has: send }).getByRole("button", { name: /^My items$/i }).waitFor({ timeout: OWNER_SHOWN_MS });
+    await s.shot("the finished purchase, with My items");
+  },
+});

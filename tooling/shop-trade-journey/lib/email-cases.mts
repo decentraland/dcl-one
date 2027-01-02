@@ -5,11 +5,13 @@ import { sentFromNow } from "./actor.mts";
 import { manaPermission, needsGas, type Variant } from "./case.mts";
 import { cancelLeftOpen } from "./direct.mts";
 import { SEPOLIA_LAND, SEPOLIA_MASKS, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
+import type { Asked } from "./asked.mts";
 import { Waiting, type StepTools, type Stops } from "./evidence.mts";
 import { RENTALS, approvesRental, continueRental, emailRentNotice, isRentedOut, paysRental, picksPeriod, rentalResult, rentedAfter, rentedUntil, reviewsRental, canBuyLand, cantBuyLand, canRent, cantRent, fillsRental, forRentAt, holderOf, manages, offersOnLand, ON_LAND, opensLand, ownerActions } from "./land.mts";
 import { SEPOLIA } from "./places.mts";
 import { allowsMarketplace, holds, onSale, sale } from "./given.mts";
-import { finishEmailPurchase } from "./purchase-fee.mts";
+import { buyingTabs } from "./buying-tab.mts";
+import { dialogNamesOwner, finishEmailPurchase } from "./purchase-fee.mts";
 import { ownerPage, rentalPage, renterPage } from "./watch.mts";
 import { shownAsOwner, type Scenario, accepted, checkSale, landReceived, notified, ownedAfter, holdsOffer, INDEXED_MS, listedAt, PAGE_MS, type Context, type Step } from "./scenarios.mts";
 import { finishSending, sendTo, shopApi, tokenUrl, appears, finishListing, finishWith, freeToken, idleTokens, removeListing, makeOffer, offersOn, openOffers, ready, tokenRecord, type Token } from "./shop.mts";
@@ -315,7 +317,27 @@ export const emailWearable: Variant = {
   },
 };
 
+/**
+ * Waits until the block before the newest one was made at or after the start time that B signed, so that a node one block
+ * behind accepts the listing too. Returns how many seconds after that time the newest block was made.
+ */
+export async function listingStarted(c: Context, s: Pick<StepTools, "wait">): Promise<number> {
+  const signed = c.b.wallet.signed.filter((x) => x.contract.toLowerCase() === SEPOLIA.marketplace.toLowerCase());
+  const starts = Number((signed[0]?.message.checks as { effective?: unknown } | undefined)?.effective);
+  if (signed.length !== 1 || !Number.isSafeInteger(starts) || starts <= 0) throw new Error("B has to have signed one listing with a start time");
+  return s.wait("two blocks since the listing started", async () => {
+    const { number, timestamp } = await c.chain.getBlock();
+    if (Number(timestamp) <= starts) return undefined;
+    const before = await c.chain.getBlock({ blockNumber: number - 1n });
+    return Number(before.timestamp) >= starts ? Number(timestamp) - starts : undefined;
+  }, INDEXED_MS);
+}
+
 /** One sale uses exactly the permission that covered one open offer. No setup transaction changes that permission. */
+/** The dialog is read right after the purchase, before the next step closes it and opens the page. */
+const withDialog = (dialog: Step, [bought, page, ...rest]: Step[]): Step[] => [bought!, dialog,
+  { ...page!, name: "The LAND's page says it is A's and offers no Buy: right after closing the dialog, and then after a reload" }, ...rest];
+
 export function emailPurchase(renew: boolean): Variant {
   return {
     v: renew ? "e" : "j", title: renew ? "an email account whose permission is off" : "an email account",
@@ -326,7 +348,11 @@ export function emailPurchase(renew: boolean): Variant {
       let land!: Token;
       let offered!: Token;
       const price = parseEther("1");
+      const allow = letsSpendMana(SEPOLIA.marketplace, "1", "1", SEPOLIA);
       const accept: Stops = asked => onlyOf(c.b, land, accepts("listing", [{ asset: land, price: "1" }], true, SEPOLIA))(asked);
+      // With an open offer, its permission is there by the time of the purchase.
+      let covered = renew;
+      const button = () => covered ? "Buy" : "Authorize and buy";
       const offer = renew ? emailOffer(false, () => offered).steps(c) : [];
       const cleanup = renew && c.gas ? [offer.pop()!] : [];
       return [
@@ -341,17 +367,22 @@ export function emailPurchase(renew: boolean): Variant {
             // Its last step asks the marketplace whether anyone bought this listing, before it cancels it.
             c.b.wallet.trackPublicListing = true;
             const left = await allowance(c);
-            // The guard of a paid purchase lets one transaction through: the purchase.
-            if (!renew && left !== price) throw new Waiting("A needs to allow the marketplace exactly 1 MANA already");
             if (left !== 0n && left !== price) throw new Waiting("A needs either no marketplace allowance or exactly 1 MANA");
+            covered ||= left === price;
           },
         },
         ...offer,
         ...onSale(c, c.b, () => land, "1", undefined, ON_LAND),
         {
+          name: "Ethereum has made two blocks since B's listing started", part: "given", actor: "Chain",
+          async run(s) {
+            return `The second one came ${await listingStarted(c, s)} s after the listing's start time`;
+          },
+        },
+        {
           name: "A reviews B's listing and its fee in ETH", part: "when", actor: "A",
           async run(s) {
-            if (await allowance(c) !== price) throw new Error("A doesn't allow the marketplace exactly 1 MANA");
+            if (await allowance(c) !== (covered ? price : 0n)) throw new Error("A's permission for the marketplace changed since the case started");
             await opensLand(c, c.a, land);
             const { page } = c.a;
             await page.getByTestId("land-buy").click({ timeout: PAGE_MS });
@@ -359,25 +390,32 @@ export function emailPurchase(renew: boolean): Variant {
             await appears(page, s, next);
             await next.click();
             const review = page.getByTestId("ethereum-review");
-            await appears(page, s, ready(review, "Buy"));
+            await appears(page, s, ready(review, button()));
             if (renew) await review.getByText(/uses the MANA you authorized for your open offers/i).waitFor({ timeout: PAGE_MS });
             await s.shot("the price and network fee");
           },
         },
-        ...sale(c, { from: c.b, to: c.a }, () => land, {
-          name: "A buys B's LAND for 1 MANA", by: c.a, stops: accept, asks: [accept],
+        ...withDialog(dialogNamesOwner(c), sale(c, { from: c.b, to: c.a }, () => land, {
+          name: "A buys B's LAND for 1 MANA", by: c.a,
+          ...(renew ? { stops: accept, asks: [accept] } : { stops: either(allow, accept), asks: [{ maybe: (asked: Asked) => {
+            if (covered) throw new Error("the purchase already has permission");
+            return allow(asked);
+          } }, accept] }),
           async run(s) {
             const { page } = c.a;
             const before = c.a.wallet.sent.length;
-            await ready(page.getByTestId("ethereum-review"), "Buy").click();
-            await finishEmailPurchase(c, s, before);
-            if (c.a.wallet.sent.length !== before + 1) throw new Error("the purchase sent the wrong number of transactions");
+            const permissions = covered ? 0 : 1;
+            await ready(page.getByTestId("ethereum-review"), button()).click();
+            await finishEmailPurchase(c, s, before, permissions);
+            if (c.a.wallet.sent.length !== before + permissions + 1) throw new Error("the purchase sent the wrong number of transactions");
             c.expected!.mana -= price;
             c.expected!.lands.push(land.tokenId);
             c.parcels!.bought = land.tokenId;
+            // Its page may say “You bought this” until the index names A, as in a wallet's browser. It may not offer Buy.
+            buyingTabs.set(page, { measure: false });
             s.note("Bought LAND token " + land.tokenId);
           },
-        }),
+        })),
         {
           name: "The marketplace now has permission for 0 MANA", part: "then", actor: "Chain",
           async run() {
@@ -401,17 +439,7 @@ export function emailPurchase(renew: boolean): Variant {
             await holdsOffer(c, s, c.a, offered, "1");
           },
         } satisfies Step] : []),
-        {
-          name: "B's listing isn't left open", part: "after", actor: "B", always: true,
-          async run(s) {
-            const { cancelled, left } = await cancelLeftOpen(c, c.b);
-            if (left.length) {
-              s.note("B's listing of its LAND for 1 MANA may still be open. Check B's My items and take it down by hand.");
-              throw new Error("B's listing may still be open");
-            }
-            s.note(cancelled ? "B cancelled its listing" : "There was nothing to cancel");
-          },
-        },
+        closesB(c, "listing of its LAND for 1 MANA", "listing"),
         ...cleanup,
       ];
     },
@@ -622,6 +650,19 @@ function checkFee(c: Context, rental: boolean, keep: (net: bigint) => void): Ste
   };
 }
 
+/** B's side of a paid case is taken down whatever happens: nothing else cleans up after the other wallet of an email case. */
+export const closesB = (c: Context, what: string, short: string, page = "My items"): Step => ({
+  name: `B's ${short} isn't left open`, part: "after", actor: "B", always: true,
+  async run(s) {
+    const { cancelled, left } = await cancelLeftOpen(c, c.b);
+    if (left.length) {
+      s.note(`B's ${what} may still be open. Check B's ${page} and take it down by hand.`);
+      throw new Error(`B's ${short} may still be open`);
+    }
+    s.note(cancelled ? `B cancelled its ${short}` : "There was nothing to cancel");
+  },
+});
+
 export const emailAccept = needsGas({
   v: "d", title: "an email account accepts it", roles: { a: "accepts the offer by email", b: "makes the offer" }, sends: "both", email: true,
   steps(c) {
@@ -639,6 +680,8 @@ export const emailAccept = needsGas({
         asks: [asked => signs("offer", land, "1", SEPOLIA)(asked)],
         async run(s) {
           if (c.price !== "1") throw new Error("B must offer 1 MANA");
+          // An accepted offer is used up by the other wallet's transaction, so its use is read from the marketplace.
+          c.b.wallet.trackPublicListing = true;
           await offersOnLand(c, c.b, land, "1", s);
           await holdsOffer(c, s, c.b, land, "1");
         },
@@ -669,6 +712,7 @@ export const emailAccept = needsGas({
       ...ownedAfter(c, token),
       notified(c, c.b, "the offer was accepted", accepted(token)),
       landReceived(c, c.b, token),
+      closesB(c, "offer of 1 MANA for the LAND", "offer", "My offers"),
     ];
   },
 }, "B's offer on the selected LAND and its sale for 1 MANA");
@@ -749,6 +793,7 @@ export function emailRent(c: Context): Step[] {
     },
     renterPage(c.a, token, oneDay, () => rentedUntil(c, land)),
     ...rentedAfter(c, token, { from: c.b, to: c.a, operator: () => c.a.address, days: 1 }),
+    closesB(c, "rental listing of its LAND", "rental listing"),
   ];
 }
 

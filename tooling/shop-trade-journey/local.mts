@@ -104,7 +104,7 @@ try {
   // Never print page text, wallet details or a raw exception.
   const reason = error instanceof Error && [
     "Local Shop response too large", "Local Shop request timed out",
-    "sepolia pinned state unavailable", "amoy pinned state unavailable", "Wallet refused a request",
+    "sepolia pinned state unavailable", "amoy pinned state unavailable", "Wallet refused a request", "Unsafe cache directory",
     "This launcher requires macOS process isolation", "Browser stopped", "Unexpected external response", "Unexpected service worker", "Fork unavailable",
     "amoy stopped", "sepolia stopped", "startup timed out after 90 seconds", "Stack shutdown failed", "Run directory replaced",
     "Incomplete login", "Interrupted", "Shop stopped", "Sites stopped", "database stopped",

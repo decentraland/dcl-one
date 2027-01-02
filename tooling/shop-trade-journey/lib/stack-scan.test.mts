@@ -66,6 +66,44 @@ for (const variant of ["always-on colour", "removed in a later commit", "BigInt"
   });
 }
 
+for (const [label, value] of [
+  ["a letter before the prefix", "done\\n0x" + "AB".repeat(32)],
+  ["a word before a longer value", "key" + "f".repeat(81)],
+  ["upper-case digits", "A".repeat(40)],
+]) {
+  test("the public scan refuses " + label, t => {
+    const { cwd, git } = history(t);
+    const base = git("write-tree");
+    writeFileSync(join(cwd, "example.mts"), value!);
+    const scan = spawnSync(process.execPath, [resolve("scan-stack.mts"), base], { cwd, encoding: "utf8" });
+    assert.equal(scan.status, 1);
+    assert.match(scan.stderr, /example\.mts/);
+    assert.ok(!(scan.stdout + scan.stderr).includes(value!));
+  });
+}
+
+test("the public scan checks subjects and bodies in the whole range except co-author lines", t => {
+  const { cwd, git } = history(t);
+  const fake = "A".repeat(64);
+  const author = "Co-authored-by: Test <test" + "@" + "mail" + ".invalid>";
+  const commit = (text: string) => git("commit", "--allow-empty", "-qm", text);
+  const scan = (base: string) => spawnSync(process.execPath, [resolve("scan-stack.mts"), base], { cwd, encoding: "utf8" });
+  commit(fake);
+  const base = git("rev-parse", "HEAD");
+  commit("plain\n\n" + author);
+  assert.equal(scan(base).status, 0);
+  for (const text of [fake, "subject\n\n" + fake + "\n" + author, "subject\n\n" + author.replace("Co-authored-by", "Contact")]) {
+    const last = git("rev-parse", "HEAD");
+    commit(text);
+    commit("plain");
+    const result = scan(last);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /commit message/);
+    assert.ok(!(result.stdout + result.stderr).includes(fake));
+    assert.ok(!(result.stdout + result.stderr).includes("mail" + ".invalid"));
+  }
+});
+
 for (const conflict of [false, true]) {
   test(conflict ? "the scan refuses a fake key added only in a merge resolution" :
     "the scan skips files inherited from the base in a clean merge", t => {

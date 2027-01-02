@@ -73,7 +73,22 @@ test("final checks survive a cut, missing cancellation, revert, lost reply or un
   }
 });
 
-test("B may sell its LAND in the paid purchase alone, and no more than that", async () => {
+test("the report says how much gas the email account asked for and used", async () => {
+  for (const gas of [9n, undefined]) {
+    const hash = ("0x" + "12".repeat(32)) as Hex;
+    const run = { uc: "UC-29f", steps: [{ name: "rent", tx: [{ hash, by: "A's wallet" }] }] } as unknown as RunRecord;
+    const a = { wallet: { address: SEPOLIA.mana, sent: [hash], submissions: 1, lost: 0 }, cut: [], finishEmail: async () => {} };
+    await reconcileEmail(run, a as never, [], {
+      audit: { attempts: [{ hash, cost: 100n, ...(gas ? { gas } : {}) }] }, expected: { nonce: 4, gas: 20n, mana: 4n, lands: [] },
+      receipt: async () => ({ transactionHash: hash, from: SEPOLIA.mana, status: "success", gasUsed: 2n, effectiveGasPrice: 3n }),
+      final: async () => ({ nonce: async () => 5, gas: async () => 14n, mana: async () => 4n, lands: async () => [] }),
+    });
+    assert.equal(run.emailFailures, undefined);
+    assert.deepEqual(run.steps[0]!.tx[0]!.gas, gas ? { asked: 9, used: 2 } : undefined);
+  }
+});
+
+test("B may trade its LAND in the paid cases that need it alone, and no more than that", async () => {
   const [buys, allows, cancels, more] = ["12", "13", "14", "15"].map(x => ("0x" + x.repeat(32)) as Hex);
   const after = async (uc: string, sent: Hex[], bound: number, submissions = sent.length) => {
     const run = { uc, steps: [{ name: "buy", tx: [...sent, buys!].map(hash => ({ hash, by: "a wallet" })) }] } as unknown as RunRecord;
@@ -86,7 +101,7 @@ test("B may sell its LAND in the paid purchase alone, and no more than that", as
     });
     return run.emailFailures ?? [];
   };
-  assert.deepEqual(await after("UC-25j", [allows!], 1), []);
+  for (const uc of ["UC-25j", "UC-27d", "UC-29f"]) assert.deepEqual(await after(uc, [allows!], 1), []);
   assert.deepEqual(await after("UC-25j", [allows!, cancels!], 1), []);
   assert.deepEqual(await after("UC-25j", [], 2), ["email-other-actor"]);
   assert.deepEqual(await after("UC-25j", [allows!, cancels!, more!], 1), ["email-other-actor"]);

@@ -71,7 +71,7 @@ async function balances(chain: ChainClient, sites: string, address: Hex) {
   };
 }
 
-export type EmailAudit = { attempts: { hash: Hex; cost: bigint }[]; expires?: number; published?: boolean };
+export type EmailAudit = { attempts: { hash: Hex; cost: bigint; gas?: bigint }[]; expires?: number; published?: boolean };
 export async function emailFunds(chain: ChainClient, sites: string, address: Hex, mainnets: Mainnets) {
   await checkMainnets(address, mainnets);
   const final = () => balances(chain, sites, address);
@@ -130,6 +130,8 @@ export async function reconcileEmail(run: RunRecord, a: Actor, others: Actor[], 
           !["success", "reverted"].includes(receipt.status) || receipt.gasUsed <= 0n || receipt.effectiveGasPrice < 0n) throw new Error();
       const paid = receipt.gasUsed * receipt.effectiveGasPrice;
       tx.fee = Number(formatEther(paid));
+      const asked = audit.attempts.find(t => t.hash === hash)?.gas;
+      if (asked) tx.gas = { asked: Number(asked), used: Number(receipt.gasUsed) };
       cost += paid;
       mined++;
       if (receipt.status === "reverted") failures.push("email-reverted");

@@ -1,5 +1,6 @@
 // LAND and Estates, which live on Sepolia: what their use cases start from, what a person does on their pages, and what must
 // be so after it. Nothing is relayed there, so each wallet pays the gas of all it does.
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Locator } from "playwright-core";
 import { encodeFunctionData, erc721Abi, formatEther, parseAbi, parseEther, toHex, type Hex } from "viem";
 import { startsWith, TWO_DAYS } from "./case.mts";
@@ -217,10 +218,11 @@ export const heldFromSale = (c: Context, x: Person, land: () => Token): Step => 
     await s.wait("its page to stop offering it for sale", async () => ((await offered()) ? undefined : true), INDEXED_MS);
     // The page knows of the viewer's own rental at once. The Shop's API waits until the rental is indexed.
     const what = "the Shop's API to stop having it on sale";
-    let onSale = false;
+    let onSale = false, lastOnSale: number | undefined;
     await s.wait(what, async () => {
       const record = await tokenRecord(c.sites, land());
       if (record) onSale = !!record.order;
+      if (record && onSale) lastOnSale = Date.now();
       return record && !onSale ? true : undefined;
     }, INDEXED_MS).catch((e) => {
       if (onSale && e instanceof Error && e.message === `Timed out: ${what}`) throw new Error("the page doesn't offer it, and the Shop's API still has it on sale");
@@ -228,8 +230,11 @@ export const heldFromSale = (c: Context, x: Person, land: () => Token): Step => 
     });
     const since = confirmedAt.get(x.page);
     if (since !== undefined) {
-      const took = Date.now() - since;
-      s.note(`The Shop's API no longer had it on sale ${Math.round(took / 1000)}s after the confirmation${took > PAGE_MS ? ": it was late" : ""}`);
+      const took = `${Math.round((Date.now() - since) / 1000)}s after the confirmation`;
+      // The step can start long after the rental: only a sale that was still there is late.
+      s.note(lastOnSale === undefined
+        ? `The Shop's API already didn't have it on sale when it was first asked, ${took}`
+        : `The Shop's API no longer had it on sale ${took}${lastOnSale - since > PAGE_MS ? ": it was late" : ""}`);
     }
     return "Neither its page nor the Shop's API has it on sale";
   },
@@ -294,13 +299,24 @@ export function rentChoices(terms: Period[], choices: string[]): boolean {
   return terms.length === totals.length && terms.every((p) => totals.includes(`${label(p.days)} at ${totalOf(p)}`));
 }
 
-/** The LAND page lists the lengths. The visitor chooses one in Select dates. */
-async function rentalOnPage(x: Person, terms: Period[]) {
-  const price = await rentPrice(x.page, terms);
-  if (!price.ok) throw new Error(`The LAND shows ${price.shown}`);
+/** The LAND page lists the lengths. The visitor chooses one in Select dates. A LAND on sale too opens on its Sale tab, and its sale and its rental can load in either order. */
+export async function opensRent(x: Person, terms: Period[], wait = PAGE_MS) {
   const rent = x.page.getByTestId("land-rent");
-  await rent.waitFor({ timeout: PAGE_MS });
-  return rent;
+  for (const until = Date.now() + wait; ;) {
+    const price = await rentPrice(x.page, terms);
+    const loading = price.shown === "no rent price";
+    if (!price.ok && (!loading || Date.now() > until)) throw new Error(`The LAND shows ${price.shown}`);
+    if (loading) {
+      await sleep(100);
+      continue;
+    }
+    try {
+      return await rent.click({ timeout: 2_000 });
+    } catch (error) {
+      if (new URL(x.page.url()).pathname.endsWith("/rent")) return;
+      if (Date.now() > until) throw error;
+    }
+  }
 }
 
 const choice = (x: Person, days: number) => rentStep(x, "periods").locator("label").filter({ hasText: new RegExp("^" + label(days) + "\\s*·") });
@@ -315,7 +331,7 @@ async function choices(x: Person, terms: Period[]) {
 
 export async function picksPeriod(c: Context, x: Person, land: Token, terms: Period[], s: StepTools): Promise<void> {
   await opensLand(c, x, land);
-  await (await rentalOnPage(x, terms)).click();
+  await opensRent(x, terms);
   await choices(x, terms);
   const radio = choice(x, terms[0]!.days).getByRole("radio");
   if (await ready(rentStep(x, "periods"), "Continue").isVisible()) throw new Error("Continue is available before picking a period");
@@ -435,7 +451,7 @@ export const canRent = (c: Context, x: Person, land: () => Token, periods: Perio
   async run(s) {
     if (c.gas) await forRentAt(c, s, land(), periods);
     await opensLand(c, x, land());
-    await (await rentalOnPage(x, periods)).click();
+    await opensRent(x, periods);
     return (await choices(x, periods)).join("; ");
   },
 });

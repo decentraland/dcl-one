@@ -9,6 +9,7 @@ import { AMOY } from "./places.mts";
 import { cancelCall, cancelLeftOpen } from "./direct.mts";
 import type { Context, Person } from "./scenarios.mts";
 import { allSent, forwarding, leaked, lockWallet, openActor, passLogin, RELAY_MS, signIn, relayFull, switchAccount } from "./actor.mts";
+import { emailDiagnostics, type EmailGuard } from "./email-gate.mts";
 import { untraced } from "./evidence.mts";
 import { PAGE_PROVIDER, WalletRefusal } from "./wallet.mts";
 
@@ -485,10 +486,10 @@ describe("a window whose browser loses its wallet", () => {
 describe("a window of an account that signs in by email", () => {
   const account = { address: `0x${"ab".repeat(20)}` as const, storage: { cookies: [], origins: [] } };
   const mail = { address: "tests+buyer@example.com", watch: () => Promise.reject(new Error("not here")) };
-  async function byEmail(o: { account?: typeof account; signedIn?: boolean }) {
+  async function byEmail(o: { account?: typeof account; signedIn?: boolean; emailGuard?: EmailGuard }) {
     const got = { binding: 0, scripts: 0, routes: [] as ((url: URL) => boolean)[], context: {} as { storageState?: unknown } };
     const page = { on: () => {}, evaluate: async () => {} };
-    const context = { setDefaultNavigationTimeout: () => {}, exposeBinding: async () => void got.binding++, addInitScript: async () => void got.scripts++, newPage: async () => page, route: async (matches: (url: URL) => boolean) => void got.routes.push(matches) };
+    const context = { setDefaultNavigationTimeout: () => {}, routeWebSocket: async () => {}, exposeBinding: async () => void got.binding++, addInitScript: async () => void got.scripts++, newPage: async () => page, route: async (matches: (url: URL) => boolean) => void got.routes.push(matches) };
     const browser = { newContext: async (options: object) => ((got.context = options), context) } as unknown as Browser;
     return { got, actor: await openActor(browser, { name: "A", mail, allowedTo: [], sites: SITE, holds: true, ...o }) };
   }
@@ -498,6 +499,18 @@ describe("a window of an account that signs in by email", () => {
     assert.deepEqual([got.binding, got.scripts, actor.mail, actor.wallet.address, untraced.has(actor.page)], [0, 0, mail, account.address, true]);
     assert.equal(got.routes.some((matches) => matches(new URL("/internal/thirdweb-sign", SITE))), true);
     assert.equal(got.context.storageState, account.storage);
+  });
+  it("distinguishes an unwatched login from a watched login before the first request", async () => {
+    assert.equal((await byEmail({ account })).actor.loginStatus!(), undefined);
+    const diagnostics: NonNullable<EmailGuard["diagnostics"]> = emailDiagnostics();
+    const { actor } = await byEmail({ account, emailGuard: {
+      caseId: "login", diagnostics, rpc: "", budget: 0n, nonce: 0, pending: async () => 0,
+    } });
+    assert.equal(actor.loginStatus!(), 0);
+    diagnostics.loginStatus = 429;
+    assert.equal(actor.loginStatus!(), 429);
+    diagnostics.loginStatus = 0;
+    assert.equal(actor.loginStatus!(), 0);
   });
   it("starts signed out when its step is to sign in, as the account that it has to be", async () => {
     const { got, actor } = await byEmail({ account });

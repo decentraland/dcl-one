@@ -220,6 +220,20 @@ test("a server or browser process can only reach the assigned listener", { skip:
   }
 });
 
+test("the launcher names an unsafe cache directory without printing private details", () => {
+  const script = `
+    import { Lifetime } from "./lib/stack-life.mts";
+    Lifetime.prototype.run = async () => { throw Error(process.argv[1]); };
+    await import("./local.mts");
+  `;
+  for (const detail of ["", " private detail"]) {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, "Unsafe cache directory" + detail], { encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.ok(result.stderr.includes(detail ? "check failed" : "Unsafe cache directory"));
+    assert.doesNotMatch(result.stderr, /private detail/);
+  }
+});
+
 test("the launcher explains the macOS requirement on Linux", () => {
   const script = 'Object.defineProperty(process, "platform", { value: "linux" }); await import("./local.mts");';
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, "local.mts",
