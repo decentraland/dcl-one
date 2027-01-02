@@ -452,13 +452,17 @@ pub async fn create_rentals_listing(
     .await;
     let listing = match inserted {
         Ok(listing) => listing,
-        // The error ended the transaction, but a changed publication answers first.
+        // The error ended the transaction, but a changed publication answers
+        // first. When that cannot be read, the error is the answer.
         Err(error) => {
-            tx.rollback().await?;
-            let mut conn = state.db.pool().acquire().await?;
-            return match read_from.moved(&mut conn, false).await? {
-                Some(moved) => Ok(moved),
-                None => Err(insert_refusal(error)),
+            let moved = async {
+                tx.rollback().await?;
+                let mut conn = state.db.pool().acquire().await?;
+                read_from.moved(&mut conn, false).await
+            };
+            return match moved.await {
+                Ok(Some(moved)) => Ok(moved),
+                Ok(None) | Err(_) => Err(insert_refusal(error)),
             };
         }
     };

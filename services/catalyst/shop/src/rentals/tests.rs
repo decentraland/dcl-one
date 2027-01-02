@@ -2163,6 +2163,54 @@ async fn a_refused_listing_locks_no_publication() {
     assert_eq!(counts(&pool, "43").await, (0, 0, 0, 0));
 }
 
+/// The insert's refusal is the answer also when the pool has no connection
+/// left to look at the publications again.
+#[tokio::test]
+async fn a_refused_listing_keeps_its_answer_without_a_second_connection() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    publish_land(&pool).await;
+    let w = wallet();
+    transfer(&pool, LAND, "42", &w.address, 3, 1_700_000_000).await;
+    super::index::tests::seed_listing(&pool, LAND, "42", ["0"; 3], "0x01", &w.address, RENTALS)
+        .await;
+    let served = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(2))
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let path = "/v1/rentals-listings";
+    let mut listing = creation("42", "");
+    listing.signature = sign_listing(&w, &listing).await;
+    let headers = signed_headers(&w, "post", path).await;
+    let app = router(state_over(served.clone(), Some(market()), true));
+
+    let mut held = pool.begin().await.unwrap();
+    let pid: i32 =
+        sqlx::query_scalar("SELECT pg_backend_pid() FROM signatures.rental_assets FOR UPDATE")
+            .fetch_one(&mut *held)
+            .await
+            .unwrap();
+    let create = tokio::spawn(async move {
+        send(app, "POST", path, headers, Some(creation_json(&listing))).await
+    });
+    wait_for_blocked_request(&pool, pid, "SELECT 1 FROM signatures.rental_assets").await;
+    // First in line for the connection that the refused insert gives back.
+    let mut next = Box::pin(served.acquire());
+    assert!(futures::poll!(&mut next).is_pending());
+    held.rollback().await.unwrap();
+    let _taken = next.await.unwrap();
+    let (code, _, response) = create.await.unwrap();
+    assert_eq!(code, StatusCode::CONFLICT, "{response}");
+    assert_eq!(
+        response["error"],
+        "There is already an open rental listing for the asset"
+    );
+    assert_eq!(counts(&pool, "42").await.1, 1);
+}
+
 /// A relisting must not deadlock with the index's fold.
 #[tokio::test]
 async fn a_relisting_waits_for_the_fold_that_closes_the_old_listing() {

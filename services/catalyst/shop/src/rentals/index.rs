@@ -1050,7 +1050,8 @@ pub(super) async fn rent_evidence_at(
 
 /// A direct LAND owner can already have rented out the token beyond the LAND
 /// fold. Only use observed events to refuse a new listing. No Rentals cursor
-/// is needed to accept one. The caller holds the observed LAND revision.
+/// is needed to accept one. The caller checks once more, before it commits,
+/// that the LAND revision it read still stands.
 pub(super) async fn observed_running_rent(
     conn: &mut PgConnection,
     chain: RentalsChain,
