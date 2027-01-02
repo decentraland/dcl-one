@@ -111,9 +111,12 @@ export function browserPage(
         server: {
           host: "127.0.0.1",
           port: 0,
+          // Each fixture gets a new server. A test never edits the modules it serves.
+          watch: null,
+          hmr: false,
           fs: host?.config.server?.fs,
           // Each fixture gets a fresh Chrome profile and reuses module bytes across documents.
-          // In watch mode a reload can reuse stale modules after an edit. Rerun the test file to start a fresh fixture.
+          // Rerun the test file after an edit to start a fresh fixture.
           headers: { "Cache-Control": "private, max-age=3600" },
         },
       });
