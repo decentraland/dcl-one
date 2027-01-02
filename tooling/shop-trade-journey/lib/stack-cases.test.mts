@@ -3,15 +3,16 @@ import { createServer } from "node:http";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import assert from "node:assert/strict";
-import { decodeFunctionData, encodeFunctionData, hashTypedData, keccak256, maxUint256, pad, parseAbi, toEventSelector, toFunctionSelector, toHex, type Hex } from "viem";
+import { decodeFunctionData, encodeFunctionData, hashTypedData, keccak256, maxUint256, pad, parseAbi, parseTransaction, toEventSelector, toFunctionSelector, toHex, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { envelope, one, relayData } from "./amoy-intent.mts";
 import { CALLS } from "./asked.mts";
 import { AMOY } from "./places.mts";
 import { signedHeaders } from "./signed.mts";
-import { cancellation, effect, permission } from "./stack-accept.mts";
+import { acceptance, cancellation, effect, permission, traded } from "./stack-accept.mts";
 import { gateway } from "./stack-gateway.mts";
 import { walletDeadline, walletDraft, type TradePost } from "./stack-intent.mts";
 import { Lifetime } from "./stack-life.mts";
@@ -89,19 +90,33 @@ for (const id of ["UC-14a", "UC-15a", "UC-17a"] as const) test(id + " relays onl
 });
 
 const faults = ["none", "no page", "chain says open", "chain says sold", "Shop says open", "nothing granted", "relay sends another call", "wrong person", "another request", "step after the end"] as const;
-for (const id of ids) for (const fault of faults) test(id + " through the gateway / " + fault, async t => {
+type Input = { who: "a" | "b"; input: Parameters<ReturnType<Awaited<ReturnType<typeof writeGate>>["page"]>>[1] };
+const people = () => ({ keys: { a: generatePrivateKey(), b: generatePrivateKey() }, relay: fresh(), creator: fresh().address, collector: fresh().address });
+
+/** One whole run of a case. `script` sends these inputs instead of the page's own. Returns what the guard was sent and did. */
+async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = "none", { keys, relay, creator, collector } = people(), script?: Input[]) {
+  t.mock.timers.reset();
+  t.mock.reset();
   t.mock.timers.enable({ apis: ["Date"], now });
   const { seller: holder, permitted, trades, publications, end } = tradeCases[id];
   const plan = planFor(id), offer = isOffer(id), cancels = plan.some(s => s.action === "remove" || s.action === "withdraw");
-  if ((fault.startsWith("chain says") || fault === "Shop says open") && !cancels) return t.skip("nothing is cancelled");
-  if (fault === "nothing granted" && permitted) return t.skip("the permissions come from setup");
   const root = mkdtempSync(join(tmpdir(), "cases-"));
   t.after(() => rmSync(root, { force: true, recursive: true }));
   t.mock.method(console, "error", () => {});
-  const keys = { a: generatePrivateKey(), b: generatePrivateKey() };
+  let recording = true;
+  const inputs: Input[] = [], trace: string[] = [], asked: unknown[] = [];
   const actors = { a: privateKeyToAccount(keys.a), b: privateKeyToAccount(keys.b) };
-  const relay = fresh(), creator = fresh().address, collector = fresh().address, { collection } = item(creator);
+  const { collection } = item(creator);
   const payer = holder === "a" ? "b" : "a", maker = offer ? payer : holder, page = fault !== "no page";
+  const sells = end === "sold", taker = maker === "a" ? "b" : "a", sender = actors[sells ? taker : maker];
+  for (const who of ["a", "b"] as const) {
+    const sign = actors[who].signTypedData;
+    t.mock.method(actors[who], "signTypedData", async (typed: never) => {
+      trace.push(who + " signs " + (typed as { primaryType: string }).primaryType);
+      asked.push((typed as { message: unknown }).message);
+      return sign(typed);
+    });
+  }
   const signer = actors[maker], owner = actors[holder].address, spender = actors[payer].address;
   const slots = tradeSlots(id, { seller: owner, buyer: spender }, creator);
 
@@ -111,7 +126,7 @@ for (const id of ids) for (const fault of faults) test(id + " through the gatewa
   const known = new Map<string, Hex>(), stopped = new Set<Hex>();
   const granted = { items: permitted, mana: permitted ? maxUint256 : 0n };
   let logs: unknown[] = [], tx: { to: Hex; data: Hex } | undefined;
-  const nonce = (to: string, who: string) => BigInt(sent && tx!.to.toLowerCase() === to.toLowerCase() && who === signer.address.slice(2).toLowerCase());
+  const nonce = (to: string, who: string) => BigInt(sent && tx!.to.toLowerCase() === to.toLowerCase() && who === sender.address.slice(2).toLowerCase());
   const read = async (method: string, args: unknown[]) => {
     if (method === "eth_blockNumber") return toHex(height);
     if (method === "eth_getTransactionCount") return toHex(sent);
@@ -127,11 +142,11 @@ for (const id of ids) for (const fault of faults) test(id + " through the gatewa
     const open = (used: Map<string, Hex>) => { assert.ok([...used.values()].includes(key), "a key outside the signer and digest"); return stopped.has(key); };
     const values: Record<string, () => bigint> = {
       "signerSignatureIndex(address)": () => 0n, "contractSignatureIndex()": () => 3n, "getNonce(address)": () => nonce(to, who),
-      "ownerOf(uint256)": () => BigInt(owner), "balanceOf(address)": () => one,
-      "isApprovedForAll(address,address)": () => BigInt(granted.items), "allowance(address,address)": () => granted.mana,
+      "ownerOf(uint256)": () => BigInt(sells && sent ? spender : owner), "balanceOf(address)": () => sells && sent ? 0n : one,
+      "isApprovedForAll(address,address)": () => BigInt(granted.items), "allowance(address,address)": () => granted.mana - (sells && sent ? one : 0n),
       "cancelledSignatures(bytes32)": () => BigInt(open(known) && fault !== "chain says open"),
-      "signatureUses(bytes32)": () => BigInt(open(known) && fault === "chain says sold"),
-      "usedTradeIds(bytes32)": () => 0n, "manaAddress()": () => BigInt(mana), "royaltiesManager()": () => BigInt(royalties),
+      "signatureUses(bytes32)": () => { const gone = open(known); return BigInt((sells && !!sent) || (gone && fault === "chain says sold")); },
+      "usedTradeIds(bytes32)": () => BigInt(sells && !!sent), "manaAddress()": () => BigInt(mana), "royaltiesManager()": () => BigInt(royalties),
       "feeCollector()": () => BigInt(collector), "getRoyaltiesReceiver(address,uint256)": () => BigInt(creator),
       "feeRate()": () => 10000n, "royaltiesRate()": () => 15000n,
     };
@@ -155,9 +170,11 @@ for (const id of ids) for (const fault of faults) test(id + " through the gatewa
           return bound;
         },
         headers: who => signedHeaders(keys[who], "POST", "/shop-api/v1/trades", now, { signer: "dcl:marketplace", intent: "dcl:create-trade" }),
-        async tick(uuid) { assert.equal(uuid, rows.at(-1)!.row.id); ticks++; return BigInt(++height); } },
+        async tick(uuid) { trace.push("tick"); assert.equal(uuid, rows.at(-1)!.row.id); ticks++; return BigInt(++height); } },
       async send(bytes) {
         assert.equal(++sent, 1);
+        const { nonce: order = 0, value = 0n } = parseTransaction(bytes as Hex);
+        trace.push("relay sends nonce " + order + " value " + value);
         raw = bytes as Hex;
         height++;
         const { args } = decodeFunctionData({ abi: relayed, data: tx!.data });
@@ -165,7 +182,13 @@ for (const id of ids) for (const fault of faults) test(id + " through the gatewa
         const log = (topic: Hex, third: Hex, data: Hex) => [{ address: tx!.to, topics: [topic, pad(signer.address), third], data }];
         if (call.functionName === "setApprovalForAll") { granted.items = fault !== "nothing granted"; logs = log(events.items, pad(market), word(1n)); }
         else if (call.functionName === "approve") { granted.mana = fault === "nothing granted" ? 0n : one; logs = log(events.mana, pad(market), word(one)); }
-        else {
+        else if (sells) {
+          assert.equal(call.functionName, "accept");
+          const paid = (who: Hex, amount: bigint) => ({ address: mana, topics: [events.transfer, pad(spender), pad(who)], data: word(amount) });
+          logs = [{ address: market, topics: [traded, pad(sender.address), keccak256(rows[0].row.signature), rows[0].digest!] },
+            { address: collection, topics: [events.transfer, pad(owner), pad(spender), word(1n)], data: "0x" },
+            paid(owner, one * 985n / 1000n), paid(creator, one * 15n / 1000n)];
+        } else {
           assert.equal(call.functionName, "cancelSignature");
           stopped.add(rows[0].key!);
           logs = log(events.cancelled, rows[0].digest!, "0x");
@@ -180,6 +203,7 @@ for (const id of ids) for (const fault of faults) test(id + " through the gatewa
       if (req.url === "/contracts/addresses.json") return reply({ amoy: { MANAToken: mana, MarketplaceV5: market, RoyaltiesManager: royalties } });
       if (req.url === "/shop-api/v1/trades") {
         assert.equal(req.headers["x-local-proof"], tickets[rows.length]);
+        trace.push("store trade");
         rows.push({ row: { ...JSON.parse(body), contract: market, createdAt: now, id: crypto.randomUUID() } });
         return reply({ ok: true, data: rows.at(-1)!.row }, 201);
       }
@@ -187,18 +211,20 @@ for (const id of ids) for (const fault of faults) test(id + " through the gatewa
       if (found) {
         // The Shop knows only what the last publication held.
         const status = !found.key || published < ticks + Number(permitted && sent) ? "unknown"
-          : stopped.has(found.key) && fault !== "Shop says open" ? "cancelled" : "open";
+          : stopped.has(found.key) && fault !== "Shop says open" ? "cancelled" : sells && sent ? "sold" : "open";
+        trace.push("trade is " + status);
         return reply({ ok: true, data: { ...found.row, status } });
       }
       if (req.url === "/local/publish") {
         assert.equal(req.headers["x-local-proof"], [...passes, publication][published++]);
         assert.equal(JSON.parse(body).head, height);
+        trace.push("publish");
         return reply(JSON.parse(body));
       }
       const [to, data] = JSON.parse(body).transactionData.params;
-      const other = relayData(signer.address, encodeFunctionData({ abi: CALLS, functionName: "setApprovalForAll", args: [collector, true] }), ("0x" + "11".repeat(64) + "1b") as Hex, false);
+      const other = relayData(sender.address, encodeFunctionData({ abi: CALLS, functionName: "setApprovalForAll", args: [collector, true] }), ("0x" + "11".repeat(64) + "1b") as Hex, false);
       tx = { to, data: fault === "relay sends another call" ? other : data };
-      const bytes = await relay.signTransaction({ type: "eip1559", chainId: 80002, gas: 130_000n, maxFeePerGas: fee, maxPriorityFeePerGas: fee, nonce: 0, to, data: tx.data });
+      const bytes = await relay.signTransaction({ type: "eip1559", chainId: 80002, gas: 110_000n, maxFeePerGas: fee, maxPriorityFeePerGas: fee, nonce: 0, to, data: tx.data });
       const result = await fetch("http://127.0.0.1:" + gate.port + "/" + gate.ticket, { method: "POST",
         body: JSON.stringify({ jsonrpc: "2.0", method: "eth_sendRawTransaction", params: [bytes], id: 1 }) });
       await result.body?.cancel();
@@ -211,7 +237,12 @@ for (const id of ids) for (const fault of faults) test(id + " through the gatewa
     const notices: string[] = [];
     const run = async () => {
       if (!page) return gate.run(port, shop);
-      const submit = gate.page(port, shop, async state => { notices.push(state); });
+      const send = gate.page(port, shop, async state => { notices.push(state); });
+      const submit = (who: "a" | "b", input: Input["input"]) => { if (recording) inputs.push(structuredClone({ who, input })); return send(who, input); };
+      if (script) {
+        for (const { who, input } of script) await submit(who, input);
+        return gate.complete();
+      }
       const order = { ...terms(signer.address, collection), other: actors[maker === "a" ? "b" : "a"].address, token: "1", marketIndex: 3, id };
       const { EIP712Domain } = envelope(order, "market", "0x", true).types;
       const who = fault === "wrong person" ? (maker === "a" ? "b" : "a") : maker;
@@ -226,16 +257,25 @@ for (const id of ids) for (const fault of faults) test(id + " through the gatewa
           const headers = await signedHeaders(keys[maker], "POST", "/shop-api/v1/trades", now, { signer: "dcl:marketplace", intent: "dcl:create-trade" });
           await submit(who, { headers, body: post });
         } else {
-          const call = first ? await cancellation(order, first.draft, first.post) : permission(order);
+          const call = !first ? permission(order) : await (sells ? acceptance : cancellation)(order, first.draft, first.post);
+          const who = (fault === "wrong person") === sells ? maker : taker;
           const asked = { ...call.asked, ...(fault === "another request" && { extra: 1 }) };
-          const signature = await submit(who, { params: [signer.address, JSON.stringify(asked)] }) as Hex;
-          await submit(who, { headers: {}, body: { transactionData: { from: signer.address, params: [call.target, relayData(signer.address, call.data, signature, part.packed)] } } });
+          const signature = await submit(who, { params: [sender.address, JSON.stringify(asked)] }) as Hex;
+          await submit(who, { headers: {}, body: { transactionData: { from: sender.address, params: [call.target, relayData(sender.address, call.data, signature, part.packed)] } } });
         }
       }
       if (fault === "step after the end") await submit(who, { params: [] });
       await gate.verifyTrade();
       return gate.complete();
     };
+    if (script) {
+      await assert.rejects(run());
+      assert.throws(() => gate.complete());
+      const count = inputs.length;
+      for (const { who, input } of script) await assert.rejects(gate.page(port, shop, async () => {})(who, input));
+      assert.equal(inputs.length, count);
+      return;
+    }
     if (fault !== "none" && fault !== "no page") {
       await assert.rejects(run());
       assert.throws(() => gate.complete());
@@ -249,11 +289,79 @@ for (const id of ids) for (const fault of faults) test(id + " through the gatewa
     assert.equal((await run()).length, 1);
     assert.deepEqual([rows.length, ticks, published, sent], [trades, trades, publications, 1]);
     assert.equal(rows.filter(r => stopped.has(r.key!)).length, Number(cancels));
-    if (page) assert.deepEqual(notices, id === "UC-14a" ? ["open", "cancelled", "open"] : cancels ? ["open", "cancelled"] : ["open"]);
+    if (page) assert.deepEqual(notices, id === "UC-14a" ? ["open", "cancelled", "open"] : sells ? ["open", "sold"] : cancels ? ["open", "cancelled"] : ["open"]);
     assert.equal(stopped.has(rows.at(-1)!.key!), end === "cancelled");
-const [asked] = rows.at(-1)!.row.received;
-    assert.equal("amount" in asked ? asked.amount : asked.tokenId, offer ? "1" : (id === "UC-14a" ? one * 3n / 2n : one).toString());
+const [wanted] = rows.at(-1)!.row.received;
+    assert.equal("amount" in wanted ? wanted.amount : wanted.tokenId, offer ? "1" : (id === "UC-14a" ? one * 3n / 2n : one).toString());
     for (let i = 0; i < trades; i++) assert.equal(JSON.parse(readFileSync(join(root, "stored-trade" + (i ? "-2" : "")), "utf8")).id, rows[i].row.id);
+    recording = false;
     await assert.rejects(run());
   });
+  return { inputs, trace, asked, sent, stored: trace.filter(x => x === "store trade").length, actors, collection };
+}
+
+// A cancelled state needs a cancellation, and a permission can only be missing where setup didn't give it.
+const applies = (id: TradeId, fault: typeof faults[number]) => fault === "nothing granted" ? !tradeCases[id].permitted
+  : !(fault.startsWith("chain says") || fault === "Shop says open") || planFor(id).some(s => s.action === "remove" || s.action === "withdraw");
+for (const id of ids) for (const fault of faults.filter(f => applies(id, f))) test(id + " through the gateway / " + fault, t => lane(t, id, fault).then(() => {}));
+
+// Written out from the two fixed sequences that the guard had before it followed a declared plan. Never derive these.
+const sequence = (maker: string, taker: string) => [maker + " signs Trade", "store trade", "trade is unknown", "tick", "publish", "trade is open",
+  taker + " signs MetaTransaction", "relay sends nonce 0 value 0", "publish", "trade is sold"];
+for (const page of [true, false]) for (const id of ["UC-11b", "UC-18a"] as const) test(id + (page ? " with a page" : " without a page") + " keeps its original sequence and values", async t => {
+  const { trace, asked, actors, collection } = await lane(t, id, page ? "none" : "no page");
+  assert.deepEqual(trace, id === "UC-11b" ? sequence("a", "b") : sequence("b", "a"));
+  const [trades, buys] = id === "UC-11b" ? [["a", "listing"], ["b", "resale"]] : [["b", "offer"], ["a", "accept"]];
+  assert.deepEqual(planFor(id).map(part => [part.actor, part.action, part.cap, part.packed]), [[...trades, 0n, false], [...buys, 450_000n, true]]);
+  assert.equal(asked.length, 2);
+  const [trade, call] = asked as [{ checks: Record<string, unknown>; sent: object[]; received: object[] }, Record<string, unknown>];
+  const copy = { assetType: "3", contractAddress: collection, value: "1", extra: "0x" };
+  const price = { assetType: "1", contractAddress: mana, value: "1000000000000000000", extra: "0x" };
+  const lower = (x: unknown) => JSON.parse(JSON.stringify(x).toLowerCase());
+  assert.deepEqual(lower(trade.sent), lower([id === "UC-11b" ? copy : price]));
+  assert.deepEqual(lower(trade.received), lower([id === "UC-11b" ? { ...price, beneficiary: actors.a.address } : { ...copy, beneficiary: actors.b.address }]));
+  const { uses, contractSignatureIndex, signerSignatureIndex, externalChecks } = trade.checks;
+  assert.deepEqual([uses, contractSignatureIndex, signerSignatureIndex, externalChecks].map(String), ["1", "3", "0", ""]);
+  assert.deepEqual([call.nonce, call.from], ["0", actors[id === "UC-11b" ? "b" : "a"].address]);
+  const { functionName, args } = decodeFunctionData({ abi: CALLS, data: call.functionData as Hex });
+  assert.ok(functionName === "accept" && args[0].length === 1 && args[0][0].signer === actors[id === "UC-11b" ? "a" : "b"].address);
+});
+
+for (const id of Object.keys(tradeCases) as TradeId[]) test(id + " refuses a step out of order, repeated, extra or of another case", async t => {
+  const who = people();
+  const { inputs, sent, stored } = await lane(t, id, "none", who);
+  assert.deepEqual([inputs.length, sent, stored], [2 * planFor(id).length, 1, tradeCases[id].trades]);
+  const scripts: Input[][] = [[...inputs, inputs[0]], [...inputs, inputs.at(-1)!]];
+  for (let i = 0; i < inputs.length; i++) {
+    const before = inputs.slice(0, i);
+    if (i + 1 < inputs.length) scripts.push([...before, inputs[i + 1]]);
+    if (i) scripts.push([...before, inputs[i - 1]]);
+  }
+  for (const other of Object.keys(tradeCases) as TradeId[]) {
+    const entry = (await lane(t, other, "none", who)).inputs.find(x => !inputs.some(own => isDeepStrictEqual(own, x)));
+    // A case can share every entry of another one, as UC-14a starts like UC-15a. Then order and count refuse it.
+    if (entry) scripts.push([entry], [...inputs, entry]);
+  }
+  for (const script of scripts) {
+    const done = await lane(t, id, "none", who, script);
+    // Only the inputs before the wrong one had any effect.
+    const good = script.findIndex((x, i) => !isDeepStrictEqual(x, inputs[i]));
+    const steps = planFor(id).slice(0, Math.floor((good < 0 ? script.length : good) / 2));
+    assert.equal(done.inputs.length, (good < 0 ? script.length : good + 1));
+    assert.equal(done.stored, steps.filter(part => signsTrade(part.action)).length);
+    assert.equal(done.sent, steps.filter(part => !signsTrade(part.action)).length);
+  }
+});
+
+test("a case with no declared steps gets no guard", async () => {
+  for (const id of ["UC-35a", "UC-12a", "UC-01a", "", "constructor"]) {
+    const life = new Lifetime();
+    await life.run(async () => {
+      const a = fresh(), b = fresh();
+      await assert.rejects(writeGate(life, { browserTrade: true, root: "/nowhere", buyer: b, collection: a.address, relay: fresh().address, publication: "last",
+        verify: async () => {}, read: async () => assert.fail("read"), send: async () => assert.fail("send"),
+        trade: { id: id as TradeId, actors: { a, b }, creator: a.address, deadline: 0, tickets: ["one"], passes: [], bind: () => assert.fail("bind"),
+          headers: async () => assert.fail("headers"), tick: async () => assert.fail("tick") } }), /refused/);
+    });
+  }
 });
