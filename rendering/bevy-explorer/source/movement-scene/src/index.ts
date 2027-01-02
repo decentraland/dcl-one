@@ -16,6 +16,8 @@ import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator
 import { AnimationParameters, emoteWaits, heldFall, LocomotionClip } from './animation-parameters';
 import { GLIDER_LOOPS, GliderLoop, GliderLoopName, GliderLoopSource, GliderSound, gliderLoopSources, writeGliderLoops } from './glider-sound';
 import { AvatarSounds, SOUND_FILES } from './sounds';
+import { Feet, LocomotionVfx, POOL_SIZE, soundsThenEffects, StepsAhead } from './locomotion-vfx'
+import { LumpPool } from './lumps'
 import { arriveLegacy, resetLegacy, stepLegacy } from './legacy-push';
 
 // Every GLB clip the scene can drive and every sound it plays, pre-loaded by a single AssetLoad entity in main(). The
@@ -40,6 +42,8 @@ export function main() {
   initStepCasts();
   initWalkSystem();
   initGliderLoops();
+  lumps.init();
+  feet.init();
 
   engine.addSystem(initFrame, 100000 + 1);
   engine.addSystem(applyMovement, 100000 - 3);
@@ -88,6 +92,7 @@ function initFrame() {
 
   const movementInfo = AvatarMovementInfo.getOrNull(engine.PlayerEntity);
   activeAnimationState = movementInfo?.activeAnimationState;
+  controlled = movementInfo?.controlled === true;
   engineMoveVelocity = movementInfo?.requestedVelocity === undefined ? movementInfo?.actualVelocity : undefined;
   if (movementInfo !== null) {
     Vector3.copyFrom(movementInfo.requestedVelocity ?? VEC3_ZERO, prevRequestedVelocity);
@@ -127,9 +132,19 @@ function initFrame() {
   if (horizontalResync || engineMoveVelocity !== undefined) resetLegacy();
 }
 
+const lumps = new LumpPool(POOL_SIZE);
+const feet = new Feet();
+const vfx = new LocomotionVfx(lumps, feet, () => ({
+  position: playerPosition, rotation: playerRotation, velocity: engineMoveVelocity ?? velocity,
+  frame: stepTime,
+}));
+const dustSteps = new StepsAhead();
 // The engine's report of the scene animation it plays, read in initFrame: the glide pose swap and the footsteps read
 // its playback time.
 var activeAnimationState: AvatarAnimationState | undefined = undefined;
+// Whether the engine uses this scene's AvatarMovement, from its report read in initFrame: while another scene's moves
+// the avatar, the effects throw nothing.
+var controlled = false;
 
 // --- Animation state ---
 // The avatar animator's parameters from the movement model (animation-parameters.ts), and its base layer
@@ -207,10 +222,10 @@ function selectAnimation(): MovementAnimation {
   }
   // A published animation that is not idle holds a requested emote back.
   if (emoteWaits(animator, jumpingOrFalling, animationParameters.moveBlend)) animation.idle = false;
-  animation.sounds = avatarSounds.update({
+  animation.sounds = soundsThenEffects(avatarSounds, dustSteps, vfx, {
     time, pose, locomotion, fall, start: animation.playbackTime, played: activeAnimationState, gait: animatedGait,
     moveBlend: animationParameters.moveBlend, jumpingOrFalling, newJump, height: playerPosition.y, glideProp,
-  });
+  }, controlled);
   return animation;
 }
 

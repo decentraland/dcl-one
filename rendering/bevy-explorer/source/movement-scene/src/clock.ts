@@ -5,14 +5,25 @@ import { MAX_STEPS, MAX_TICK_TIME } from './constants';
 export var tickAdvance = 0;
 // Duration of this tick's frame (AvatarMovementInfo.stepTime).
 export var frameTime = 0;
+// Duration of the engine's last frame before this tick's frame.
+export var previousFrame = 0;
 
 var lastFrameTime = 0;
 
 // tickTime: engine time since the previous tick, which ends at the frame before this one.
 export function beginTick(tickTime: number, stepTime: number) {
+  previousFrame = lastFrameOf(tickTime, lastFrameTime);
   frameTime = Math.min(Math.max(0, stepTime), MAX_TICK_TIME);
   tickAdvance = Math.max(0, tickTime + frameTime - lastFrameTime);
   lastFrameTime = frameTime;
+}
+
+// The last frame of `tickTime`, whose first frame is `first` long. The engine reports only these two, so the frames
+// after the first count as equal. Exact for one frame, or for two with the second under 1.5 times the first.
+function lastFrameOf(tickTime: number, first: number): number {
+  const rest = tickTime - first;
+  if (first <= 0 || rest < 1e-4) return tickTime;
+  return rest / Math.max(1, Math.round(rest / first));
 }
 
 // Steps that cover `time`: one per frame of this tick's frame length, with the time split evenly between them.

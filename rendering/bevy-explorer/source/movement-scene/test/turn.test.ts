@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { turnToward } from '../src/turn'
+import { seeded } from './random'
 
 // Degrees the facing may differ by between two frame rates after the same time: far below a visible difference, and far
 // above the law's own rounding
@@ -26,14 +27,10 @@ function at60(turn: number, seconds: number): number {
   return facing
 }
 
-// Ticks of `mean` s give or take 40%, from a seeded generator (mulberry32) so a run repeats
+// Ticks of `mean` s give or take 40%, from a seeded generator so a run repeats
 function jittered(mean: number, seed: number): () => number {
-  return () => {
-    seed = (seed + 0x6d2b79f5) | 0
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
-    return mean * (0.6 + 0.8 * (((t ^ (t >>> 14)) >>> 0) / 4294967296))
-  }
+  const random = seeded(seed)
+  return () => mean * (0.6 + 0.8 * random())
 }
 
 test('an about-turn opens at 22.6 degrees in a 60 fps frame', () => {
