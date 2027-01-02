@@ -1,0 +1,8 @@
+nodeLinker: hoisted
+minimumReleaseAge: 1440
+minimumReleaseAgeExclude:
+  - '@dcl/sdk'
+  - '@dcl/sdk-commands'
+  - '@dcl/ecs'
+  - '@dcl/react-ecs'
+  - '@dcl/js-runtime'

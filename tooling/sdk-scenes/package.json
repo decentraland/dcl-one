@@ -1,0 +1,9 @@
+{
+  "name": "sdk-test-scenes",
+  "private": true,
+  "packageManager": "pnpm@12.21.0",
+  "devDependencies": {
+    "@dcl/sdk": "7.35.1",
+    "@dcl/sdk-commands": "7.35.1"
+  }
+}

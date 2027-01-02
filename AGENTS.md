@@ -41,6 +41,16 @@ Open and follow the linked instructions when the case applies:
   fixes a connection problem, a decision record, a bug report):
   [validate-multiplayer-claim](.claude/skills/validate-multiplayer-claim/SKILL.md).
 
+## SDK test scenes
+
+For every new public scene-facing Protocol or SDK feature, add or update a
+[functional SDK test scene](tooling/sdk-scenes/README.md) in the same PR.
+Exercise the public API, describe an action and its expected result, and add
+assertions where the result is machine-readable. Run the example with the
+changed SDK in Web Explorer. Link the scene and report what ran in the PR,
+including any checks that could not run. For service-only protocol changes,
+explain why a scene does not apply.
+
 ## Design feasibility
 
 - Before planning or implementing runtime features, resource policies or architecture

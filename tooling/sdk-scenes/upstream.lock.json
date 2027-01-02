@@ -1,0 +1,12 @@
+{
+  "repository": "https://github.com/decentraland/sdk7-test-scenes",
+  "revision": "82a5b505160cb0504d57e486a62ed6a5494a6440",
+  "license": "ISC",
+  "scenes": [
+    "0,1-input-modifier",
+    "1,0-visibility-comp-propagation",
+    "30,20-pointer-events-feedback",
+    "31,20-pointer-lock-control",
+    "79,-4-tween-following-cube"
+  ]
+}
