@@ -150,7 +150,7 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
   };
 }
 
-const scope = "Simulated on local forks with disposable accounts. Setup issued one token to A, funded B with 1 MANA and enabled both permissions.";
+const scope = "Simulated on local forks with disposable accounts and the Marketplace switch on. Setup issued one token to A, funded B with 1 MANA and enabled both permissions.";
 const limits = "Index publication is forced. Royalty, transfer and rental notifications are outside this run.";
 
 function tradeReport(id: TradeId, commit: string, c: Context, title: string, steps: Step[]) {

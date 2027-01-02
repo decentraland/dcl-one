@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { runInNewContext } from "node:vm";
 import { once } from "node:events";
 import { toHex } from "viem";
-import { tradeSource, tradeRead, tradeRequest, tradeNotices, guardedReads, tradeChain, tradeWallet } from "./stack-trade.mts";
+import { declareMarketplace, tradeSource, tradeRead, tradeRequest, tradeNotices, guardedReads, tradeChain, tradeWallet } from "./stack-trade.mts";
 import { clientAt, topUp } from "./funding.mts";
 import { AMOY } from "./places.mts";
 import { tradePath } from "./stack-intent.mts";
@@ -27,6 +28,15 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " admits only the acti
     assert.throws(() => pass(page, false));
     assert.throws(() => pass(page, true, false));
     assert.throws(() => pass(page, true, true, Number(!accept)));
+  }
+});
+
+test("the marketplace switch is local to the lane's top document", () => {
+  for (const [origin, top, expected] of [[sites, true, true], [sites, false, false], ["https://192.0.2.1:8008", true, false]] as const) {
+    const window: { top?: object; __SHOP_FLAGS__?: Record<string, boolean> } = {};
+    window.top = top ? window : {};
+    runInNewContext("(" + declareMarketplace.toString() + ")(sites)", { sites, location: { origin }, window });
+    assert.equal(window.__SHOP_FLAGS__?.marketplaceFeatures, expected || undefined);
   }
 });
 
