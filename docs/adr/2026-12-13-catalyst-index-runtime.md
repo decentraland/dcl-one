@@ -233,11 +233,13 @@ checks whether the projections can share this window.
 1. Each projection supplies its filters. Shop calls `routing::filter_of`
    for each member and `routing::union` for the group. The router combines
    allowed first topics per contract and groups addresses by the resulting
-   topic set. `routing::pack` then puts the groups too small to fill a
-   request into one, with the topics of them all. That request goes first,
-   because it is the most likely to narrow the window. It can return logs
-   nobody asked for, which `routing::route` drops. One window can still
-   require several `eth_getLogs` calls.
+   topic set. `routing::pack` then takes what is left of every group after
+   its full requests, smallest first, and puts it into one request with the
+   topics of them all, while it fits. What does not fit stays apart, and so
+   does a group for any topic. The packed request goes first, because it is
+   the most likely to narrow the window. It can return logs nobody asked for,
+   which `routing::route` drops. One window can still require several
+   `eth_getLogs` calls.
 2. Shop passes the combined filters and common checkpoint to
    `walker::read_window`. The reader checks the returned prefix and the
    headers around the read. After coverage validation the checkpoint
@@ -271,7 +273,7 @@ backoff. Each member gets a fresh budget on its next attempt.
 | Read admission | [`Budget` and `ScanRange`](../../services/catalyst/chain-index/src/runtime/scan.rs) | Shop allows a first paid read for progress. LAND applies a strict remaining allowance. A returned prefix must end inside the requested inclusive range. |
 | Source | [`LogSource`](../../services/catalyst/chain-index/src/logs.rs) | The source supplies headers, logs and block times. A network label such as `matic` alone cannot distinguish Polygon from Amoy. |
 | Window verification | [`runtime::walker`](../../services/catalyst/chain-index/src/runtime/walker.rs) | `read_window` checks the covered range and header witnesses, fills block times and reports predecessor divergence. The caller must recover from divergence before committing. |
-| Shared log routing | [`runtime::routing`](../../services/catalyst/chain-index/src/runtime/routing.rs) | `filter_of` identifies filters that need a solo walk. `union` combines compatible filters and `route` delivers each log once to each matching member. |
+| Shared log routing | [`runtime::routing`](../../services/catalyst/chain-index/src/runtime/routing.rs) | `filter_of` identifies filters that need a solo walk. `union` combines compatible filters. `pack` joins what is left of them after their full requests into at most one request. `route` delivers each log once to each matching member. |
 | Projection | [`ChainIndex`](../../services/catalyst/shop/src/market/chain_walk.rs) | The writer defines filters, capture, extra coverage, rewind, fold, publication and repair. `walks_alone` controls sharing. `holds_fold` can defer folding while an existing publication is within `READY_WINDOW`. |
 | Commit | [`commit_window` and `CommitReceipt`](../../services/catalyst/shop/src/market/chain_walk.rs) | A receipt reports committed height, input logs and written rows only after commit. The durable cursor and hash remain the source of truth after restart. |
 

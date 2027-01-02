@@ -256,8 +256,12 @@ fn fingerprint<'a>(
     Ok(hash.finalize().into())
 }
 
+/// The addresses and topics of one request. A packed one has a full chunk of
+/// addresses, 1,000 by default, with the topics of every index it reads for.
+const REQUEST_STRINGS: usize = 2048;
+
 fn request_key(address: &Value, topics: &Value) -> Result<Key, Omission> {
-    let mut remaining = 1024;
+    let mut remaining = REQUEST_STRINGS;
     match address {
         Value::Null => fingerprint(&mut remaining, std::iter::empty(), topics),
         Value::Array(items) => fingerprint(&mut remaining, items.iter().map(Value::as_str), topics),
@@ -425,7 +429,7 @@ mod tests {
             request_key(&json!("0xaa"), &json!([["cd", "ab"], null]))
         );
         assert_eq!(
-            request_key(&json!(vec!["a"; 1025]), &json!([])),
+            request_key(&json!(vec!["a"; REQUEST_STRINGS + 1]), &json!([])),
             Err(Omission::Oversized)
         );
         assert_eq!(
@@ -436,6 +440,15 @@ mod tests {
             request_key(&Value::Null, &json!(true)),
             Err(Omission::Unsupported)
         );
+    }
+
+    /// A packed request can carry a full chunk of addresses with the topics of
+    /// every index of its network.
+    #[test]
+    fn a_full_packed_request_has_a_key() {
+        let addresses: Vec<String> = (0..1000).map(|i| format!("0x{i:040x}")).collect();
+        let topics: Vec<String> = (0..44).map(|i| format!("0x{i:064x}")).collect();
+        assert!(request_key(&json!(addresses), &json!([topics])).is_ok());
     }
 
     #[test]
