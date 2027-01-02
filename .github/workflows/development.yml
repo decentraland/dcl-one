@@ -22,6 +22,9 @@ on:
       - 'tooling/index-proof/**'
       - '.github/workflows/index-verification.yml'
       - 'services/catalyst/**'
+      - 'services/abgen/rust-toolchain.toml'
+      # The tooling job exercises the ABGen archive contract.
+      - '.github/workflows/abgen.yml'
       # the node never links the scene CLI, but the workspace reads its manifest; sdk.yml lints its sources
       - 'apps/dcl-scene-cli/Cargo.toml'
       - 'library/**'

@@ -12,6 +12,7 @@ conformance capture corpus and internal docs stay in the private repository.
 
 | Path | Contents |
 | --- | --- |
+| [`services/abgen/`](services/abgen/README.md) | Asset bundle converter and on-demand Lambda image for Explorer |
 | `services/catalyst/` | Rust workspace: the `catalyst` binary (APIs, content, comms, worlds, shop, social) |
 | `services/wearable-validator/` | The wearable validator's review job: TypeScript, claims the builder's validation requests ([ADR](docs/adr/2026-12-10-wearable-validator-in-dcl-one.md)) |
 | `apps/sites/` | Web sites |
