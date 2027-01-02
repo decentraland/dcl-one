@@ -61,6 +61,11 @@ fn region_height(region: u32) -> f32 {
 #endif
 }
 
+// how far past the scene's edge its materials may draw: the fade width, at least the 5 cm hard edge
+fn scene_edge_reach() -> f32 {
+    return max(scene_bounds.distance, 0.05);
+}
+
 // distance outside the scene: the larger of the xz (chebyshev) distance to the nearest scene parcel
 // and the height above that parcel's limit. 0 inside, 9999 when nowhere near.
 fn scene_outside_amount(world_position: vec3<f32>) -> f32 {
@@ -92,7 +97,7 @@ fn scene_outside_amount(world_position: vec3<f32>) -> f32 {
     let upper = local >= vec2(8.0);
     let step = select(vec2(-1), vec2(1), upper);
     let edge = select(local, vec2(16.0) - local, upper);
-    let reach = max(scene_bounds.distance, 0.05);
+    let reach = scene_edge_reach();
 
     var amount = 9999.0;
     if edge.x < reach {

@@ -1133,7 +1133,7 @@ impl ConfigOverride {
 
 /// bump to run one-time migrations of the preset-managed settings in existing configs
 /// (see [`AppConfig::reset_outdated_settings`])
-pub const SETTINGS_GENERATION: u32 = 7;
+pub const SETTINGS_GENERATION: u32 = 8;
 
 /// bump to run one-time migrations of saved input binding tables
 /// (see [`AppConfig::migrate_inputs`])
@@ -1592,6 +1592,8 @@ impl AppConfig {
     /// gen 7: the load and unload distance settings are gone; a raised load distance becomes
     /// the widest live ring whose reach along the axes fits inside it, at most 3, and both
     /// distances go back to their defaults.
+    /// gen 8: scenes are cut at their parcels by default; turn the out-of-bounds effect, the old
+    /// default, off.
     pub fn reset_outdated_settings(&mut self) {
         if self.settings_generation >= SETTINGS_GENERATION {
             return;
@@ -1642,6 +1644,9 @@ impl AppConfig {
             self.set_scene_ring(SceneRing::Live, ring);
             self.scene_load_distance = default.scene_load_distance;
             self.scene_unload_extra_distance = default.scene_unload_extra_distance;
+        }
+        if self.settings_generation < 8 {
+            self.graphics.oob = default.graphics.oob;
         }
         self.settings_generation = SETTINGS_GENERATION;
     }
@@ -1919,6 +1924,7 @@ pub struct GraphicsSettings {
     pub dof: DofSetting,
     pub ssao: SsaoSetting,
     pub sky_reflections: SkyReflectionSetting,
+    /// metres over which scene geometry dissolves past its parcels; 0 cuts it at the edge
     pub oob: f32,
     pub ambient_brightness: i32,
     /// draw the dark edge outline around avatars
@@ -1990,7 +1996,7 @@ impl Default for GraphicsSettings {
             dof: DofSetting::High,
             ssao: SsaoSetting::Off,
             sky_reflections: SkyReflectionSetting::High,
-            oob: 2.0,
+            oob: 0.0,
             ambient_brightness: AMBIENT_BRIGHTNESS_DEFAULT,
             avatar_outline: true,
             avatar_ghosts: true,
@@ -5233,11 +5239,13 @@ mod tests {
         (g.msaa, g.bloom, g.dof) = (AaSetting::FxaaLow, BloomSetting::Off, DofSetting::Off);
         (g.shadow_distance, g.light_count, g.shadow_caster_count) = (200.0, 32, 8);
         g.lens_flare = false;
-        (g.ambient_brightness, g.oob) = (10, 0.0);
+        g.ambient_brightness = 10;
         config.reset_outdated_settings();
 
-        let mut medium = GraphicsSettings::default();
-        (medium.ambient_brightness, medium.oob) = (10, 0.0);
+        let medium = GraphicsSettings {
+            ambient_brightness: 10,
+            ..Default::default()
+        };
         assert_eq!(
             serde_json::to_value(&config.graphics).unwrap(),
             serde_json::to_value(&medium).unwrap()
@@ -5252,6 +5260,27 @@ mod tests {
             (10.0, 3, 50)
         );
         assert_eq!(config.settings_generation, SETTINGS_GENERATION);
+    }
+
+    #[test]
+    fn generation_8_turns_the_out_of_bounds_effect_off_once() {
+        // written by the old build and read back through JSON, as at startup
+        let saved = |settings_generation, oob| {
+            let mut old = AppConfig {
+                settings_generation,
+                ..Default::default()
+            };
+            old.graphics.oob = oob;
+            let mut config = AppConfig::from_json(&serde_json::to_vec(&old).unwrap());
+            config.reset_outdated_settings();
+            assert_eq!(config.settings_generation, SETTINGS_GENERATION);
+            config.graphics.oob
+        };
+        assert_eq!(AppConfig::default().graphics.oob, 0.0);
+        assert_eq!(saved(7, 2.0), 0.0);
+        assert_eq!(saved(7, 0.0), 0.0);
+        // turned on since: the player's choice
+        assert_eq!(saved(8, 2.0), 2.0);
     }
 
     #[test]
