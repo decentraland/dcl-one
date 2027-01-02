@@ -275,7 +275,7 @@ test("the manager pays exactly the price, A pays nothing, and the credit is spen
   const second = ("0x" + "0".repeat(9) + "1" + "0".repeat(53) + "1") as Hex;
   const spent = { address: manager, topics: [topics.used, pad(a.address), creditHash(a.address, credit)],
     data: word(2_040_000_000_000_000_000n) + word(credit.expires).slice(2) + credit.salt.slice(2) + word(2_000_000_000_000_000_000n).slice(2) };
-  const end = { address: manager, topics: [topics.closed, pad(a.address)], data: word(2_000_000_000_000_000_000n) + word(0n).slice(2) };
+  const end = { address: manager, topics: [topics.closed, pad(a.address)], data: word(2_000_000_000_000_000_000n) + word(2_000_000_000_000_000_000n).slice(2) };
   const good = [
     { address: AMOY.mana, topics: [topics.allowed, pad(manager), pad(store)], data: word(0n) },
     paid(creator, 975_000_000_000_000_000n), copy(word(1n)), paid(creator, 975_000_000_000_000_000n), copy(second), paid(collector, 50_000_000_000_000_000n), spent, end,
@@ -288,8 +288,9 @@ test("the manager pays exactly the price, A pays nothing, and the credit is spen
     swap(1, paid(creator, 975_000_000_000_000_000n, a.address)), swap(5, paid(collector, 50_000_000_000_000_001n)),
     swap(6, { ...spent, address: collection }), swap(6, { ...spent, topics: [topics.used, pad(creator), spent.topics[2]] }),
     swap(6, { ...spent, data: spent.data.slice(0, -1) + "1" }), swap(6, { ...spent, topics: [topics.used, pad(a.address), credit.salt] }),
-    // A paid 1 wei of its own MANA.
-    swap(7, { ...end, data: end.data.slice(0, -1) + "1" }),
+    // The credit covered 1 wei less than the price, or none of it.
+    swap(7, { ...end, data: word(2_000_000_000_000_000_000n) + word(1_999_999_999_999_999_999n).slice(2) }),
+    swap(7, { ...end, data: word(2_000_000_000_000_000_000n) + word(0n).slice(2) }),
   ]) assert.throws(() => verify(bad));
   assert.throws(() => verify(good, { ...credit, salt: word(3n) }));
 });

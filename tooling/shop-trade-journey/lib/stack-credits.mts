@@ -135,8 +135,8 @@ export function creditMoves(logs: Log[], t: Terms, rates: Parameters<typeof boug
   same(events, [
     { address: AMOY_CREDITS_MANAGER, topics: [used, pad(t.account), creditHash(t.account, credit)],
       data: words(credit.value, credit.expires, BigInt(credit.salt), spent) },
-    // None of it is A's own MANA.
-    { address: AMOY_CREDITS_MANAGER, topics: [closed, pad(t.account)], data: words(spent, 0n) },
+    // The MANA that left the manager, and how much of it the credit covered: all of it, so none is A's own.
+    { address: AMOY_CREDITS_MANAGER, topics: [closed, pad(t.account)], data: words(spent, spent) },
   ]);
 }
 
