@@ -2574,6 +2574,50 @@ async fn only_the_scheduled_walk_records_a_verified_head_even_when_caught_up_or_
     db.drop().await;
 }
 
+/// A scheduled pass sends nothing while another reader's refusal holds its
+/// endpoint, and goes on after it.
+#[tokio::test]
+async fn a_scheduled_walk_waits_for_the_hold_of_its_endpoint() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let sent = Arc::new(AtomicUsize::new(0));
+    let counter = sent.clone();
+    let app = axum::Router::new().fallback(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+        async { axum::http::StatusCode::TOO_MANY_REQUESTS }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let state = state_over(
+        db.pool.clone(),
+        Settings {
+            rpc_url: Some(url.clone()),
+            index_enabled: true,
+            ..Settings::for_tests()
+        },
+    );
+    let other =
+        crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cooldowns(&state.rpc_holds);
+    assert!(other.head_block().await.is_err());
+    let refused = sent.load(Ordering::SeqCst);
+    let hold = state.rpc_holds.until(&url).expect("the hold stands");
+    let jobs = Jobs::new().with_first_pass_now(true);
+    state.spawn_jobs(&jobs);
+    tokio::time::sleep_until(hold - std::time::Duration::from_millis(200)).await;
+    assert_eq!(sent.load(Ordering::SeqCst), refused, "a pass in the hold");
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while sent.load(Ordering::SeqCst) == refused {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the walk goes on after the hold");
+    jobs.shutdown(std::time::Duration::from_secs(5)).await;
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn the_indexer_catches_up_under_a_budget_resumes_after_a_kill_and_publishes_within_the_head_lag()
  {

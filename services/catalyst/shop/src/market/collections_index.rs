@@ -45,7 +45,7 @@ use super::casts::{self, RowCount};
 use super::chain_walk::{self, ChainIndex, ChainNet, INDEXER_COLLECTIONS, LogGroup, Owner};
 use super::collections_fold::{IMAGE_BASE, IMAGE_BASE_AMOY};
 use crate::chain_index::curations;
-use crate::chain_index::rpc::{BlockHeader, HEADER_BATCH, Rpc, RpcLog};
+use crate::chain_index::rpc::{BlockHeader, Cooldowns, HEADER_BATCH, Rpc, RpcLog};
 use crate::chain_index::runtime::admission;
 
 /// The collection factories on Polygon mainnet (`CollectionFactory` and
@@ -589,6 +589,7 @@ pub struct CollectionsIndex {
 struct CreationReads {
     http: crate::http::Outbound,
     url: String,
+    holds: Cooldowns,
     timeout: std::time::Duration,
 }
 
@@ -619,10 +620,11 @@ impl CollectionsIndex {
     /// The walk, each projecting pass taking the creation reads of the
     /// collections it walked from `url` before it publishes, within
     /// [`CREATION_READ_TIMEOUT`] ([`ChainIndex::fold`]).
-    pub fn reading(mut self, http: crate::http::Outbound, url: String) -> Self {
+    pub fn reading(mut self, http: crate::http::Outbound, url: String, holds: Cooldowns) -> Self {
         self.reads = Some(CreationReads {
             http,
             url,
+            holds,
             timeout: CREATION_READ_TIMEOUT,
         });
         self
@@ -840,8 +842,13 @@ impl ChainIndex for CollectionsIndex {
             self.net().db_name(),
             "seeds",
         );
-        let rpc = Rpc::at(&reads.http, &reads.url).with_cost(&cost);
-        let read = read_seeds(pool, &rpc, Unread::SincePublication);
+        let rpc = Rpc::at(&reads.http, &reads.url)
+            .with_cooldowns(&reads.holds)
+            .with_cost(&cost);
+        let read = async {
+            reads.holds.ended(&reads.url).await;
+            read_seeds(pool, &rpc, Unread::SincePublication).await
+        };
         match tokio::time::timeout(reads.timeout, read).await {
             Ok(Ok(0)) => {}
             Ok(Ok(seeded)) => tracing::info!(
@@ -5621,8 +5628,11 @@ pub(super) mod tests {
         )
         .await;
         let settings = walk_settings();
-        let ix =
-            CollectionsIndex::on(POLYGON, true).reading(crate::http::Outbound::for_tests(), url);
+        let ix = CollectionsIndex::on(POLYGON, true).reading(
+            crate::http::Outbound::for_tests(),
+            url,
+            Cooldowns::default(),
+        );
         let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
         published_before_the_creation(&pool, &ix, &settings, &owner).await;
         assert_eq!(
@@ -5679,6 +5689,21 @@ pub(super) mod tests {
         format!("http://{addr}")
     }
 
+    /// An endpoint that refuses every request with a rate limit, and how many
+    /// it got.
+    async fn refusing_rpc() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = sent.clone();
+        let app = axum::Router::new().fallback(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { axum::http::StatusCode::TOO_MANY_REQUESTS }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, sent)
+    }
+
     /// A creation read that fails or times out inside the pass withdraws
     /// nothing: the fold is not published, the standing publication (and the
     /// catalogue it projected) keeps serving priced reads, and the next pass
@@ -5703,7 +5728,8 @@ pub(super) mod tests {
         let url = fake_rpc(answers.clone(), Batches::Upto(100), Arc::default()).await;
         let http = crate::http::Outbound::for_tests();
         let settings = walk_settings();
-        let ix = CollectionsIndex::on(POLYGON, true).reading(http.clone(), url);
+        let ix =
+            CollectionsIndex::on(POLYGON, true).reading(http.clone(), url, Cooldowns::default());
         let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
         published_before_the_creation(&pool, &ix, &settings, &owner).await;
         let standing_key = priced_read(&pool)
@@ -5732,7 +5758,7 @@ pub(super) mod tests {
         );
 
         let silent = CollectionsIndex::on(POLYGON, true)
-            .reading(http.clone(), silent_rpc().await)
+            .reading(http.clone(), silent_rpc().await, Cooldowns::default())
             .reading_within(std::time::Duration::from_millis(300));
         let started = std::time::Instant::now();
         let out = tokio::time::timeout(
@@ -5750,6 +5776,24 @@ pub(super) mod tests {
         assert!(!out.published, "{out:?}");
         assert_eq!(standing(&pool).await, kept, "timed out: kept");
         assert_eq!(priced_read(&pool).await, Ok(standing_key));
+
+        // A refused read holds its endpoint, and the next pass's reads wait.
+        let (refusing, sent) = refusing_rpc().await;
+        let holds = Cooldowns::default();
+        let held = CollectionsIndex::on(POLYGON, true)
+            .reading(http.clone(), refusing.clone(), holds.clone())
+            .reading_within(std::time::Duration::from_millis(300));
+        let mut requests = Vec::new();
+        for _ in 0..2 {
+            let out = chain_walk::run_pass(&pool, &chain, &held, &settings, &owner, None, &|_| {})
+                .await
+                .unwrap();
+            assert!(!out.published, "{out:?}");
+            requests.push(sent.load(std::sync::atomic::Ordering::SeqCst));
+        }
+        assert!(holds.until(&refusing).is_some(), "the hold still stands");
+        assert!(requests[0] > 0);
+        assert_eq!(requests[1], requests[0], "a read during the hold");
 
         creation_answers(&mut answers.lock().unwrap(), CREATED, &at, "Kept");
         let out = chain_walk::run_pass(&pool, &chain, &ix, &settings, &owner, None, &|_| {})
@@ -6010,8 +6054,11 @@ pub(super) mod tests {
         )
         .await;
         let settings = walk_settings();
-        let ix =
-            CollectionsIndex::on(POLYGON, true).reading(crate::http::Outbound::for_tests(), url);
+        let ix = CollectionsIndex::on(POLYGON, true).reading(
+            crate::http::Outbound::for_tests(),
+            url,
+            Cooldowns::default(),
+        );
         let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
         published_before_the_creation(&pool, &ix, &settings, &owner).await;
         let watched = "0x00000000000000000000000000000000000000e1";
@@ -6121,8 +6168,11 @@ pub(super) mod tests {
         )
         .await;
         let settings = walk_settings();
-        let ix =
-            CollectionsIndex::on(POLYGON, true).reading(crate::http::Outbound::for_tests(), url);
+        let ix = CollectionsIndex::on(POLYGON, true).reading(
+            crate::http::Outbound::for_tests(),
+            url,
+            Cooldowns::default(),
+        );
         let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
         published_before_the_creation(&pool, &ix, &settings, &owner).await;
         let before = standing(&pool).await;
@@ -6785,7 +6835,11 @@ pub(super) mod tests {
         .await;
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
-        let ix = CollectionsIndex::on(POLYGON, true).reading(http.clone(), url.clone());
+        let ix = CollectionsIndex::on(POLYGON, true).reading(
+            http.clone(),
+            url.clone(),
+            Cooldowns::default(),
+        );
         let settings = walk_settings();
         let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
         published_before_the_creation(&pool, &ix, &settings, &owner).await;

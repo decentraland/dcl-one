@@ -11031,6 +11031,88 @@ async fn each_sales_operation_starts_the_same_dispatcher_as_trade_listings() {
     }
 }
 
+/// An endpoint that refused one reader gets no request from any other until
+/// its hold is over: the supervisors, their gates and sales accounting share
+/// one process's holds.
+#[tokio::test]
+async fn a_hold_keeps_every_index_job_off_its_endpoint() {
+    use crate::jobs::{Jobs, LeaseSettings};
+    use crate::market::chain_jobs;
+
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let sent = Arc::new(AtomicUsize::new(0));
+    let counter = sent.clone();
+    let app = Router::new().fallback(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+        async { StatusCode::TOO_MANY_REQUESTS }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut settings = index_settings(100, 1000);
+    settings.sales_enabled = true;
+    settings.collections_enabled = true;
+    let state = state_over(db.pool.clone(), &url, settings, false);
+    for job in ["sales-index", "collections-index"] {
+        let gate = chain_jobs::projections(&state, ChainNet::Matic, None)
+            .into_iter()
+            .find(|p| p.lease.starts_with(job))
+            .and_then(|p| p.gate)
+            .unwrap();
+        let started = tokio::time::Instant::now();
+        assert!(gate().await.is_err(), "{job}");
+        assert!(state.rpc_holds.set_since(&url, started), "{job}");
+    }
+    let refused = sent.load(Ordering::SeqCst);
+    let jobs =
+        Jobs::with_leases(db.pool.clone(), LeaseSettings::default()).with_first_pass_now(true);
+    chain_jobs::spawn_jobs(&state, &jobs, None);
+    let passes = |name: &str| {
+        let ops = jobs.group_reports();
+        ops.iter().find(|op| op.name == name).unwrap().passes
+    };
+    let waiting = || {
+        let supervisors: Vec<_> = jobs
+            .report()
+            .into_iter()
+            .filter(|j| j.name.starts_with("chain-walk-"))
+            .collect();
+        supervisors.len() == 2
+            && supervisors.iter().all(|j| {
+                let progress = j.progress.as_deref().unwrap_or_default();
+                progress.contains("waiting for the RPC endpoint to recover")
+            })
+    };
+    let hold = state.rpc_holds.until(&url).expect("the hold stands");
+    while !waiting() || passes("trade-listing-legs") == 0 {
+        assert!(tokio::time::Instant::now() < hold, "{:?}", jobs.report());
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep_until(hold - std::time::Duration::from_millis(200)).await;
+    assert_eq!(passes("sales-accounting-matic"), 0);
+    assert_eq!(
+        sent.load(Ordering::SeqCst),
+        refused,
+        "a request in the hold"
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while sent.load(Ordering::SeqCst) == refused || passes("sales-accounting-matic") == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the readers go on after the hold");
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(5))
+            .await
+            .is_empty()
+    );
+    server.abort();
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn coupon_group_keeps_the_import_writer_gate() {
     let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
@@ -14848,8 +14930,15 @@ mod supervisor {
                 .and_then(|j| j.progress)
                 .is_some_and(|p| p.contains("sales-index-matic: walking together"))
         };
-        let mut recovered = 0;
-        for round in 1u64..=8 {
+        // A round in which sales walks its window alone cuts no commit, so go
+        // on until one was lost and one landed.
+        let (mut recovered, mut round) = (0, 0);
+        while recovered < 2 {
+            assert!(
+                round < 30,
+                "sales kept walking its windows alone: {recovered} of 2 commits were cut"
+            );
+            round += 1;
             let landed = recovered == 1;
             let walks = counts.shared(INDEXER_SALES);
             eventually("nft and sales walked together again", || async {
@@ -14922,11 +15011,7 @@ mod supervisor {
             let gate = gate.as_ref().unwrap();
             gate.forget_permits(gate.available_permits());
             recovered += usize::from(cut);
-            if recovered == 2 {
-                break;
-            }
         }
-        assert_eq!(recovered, 2, "sales kept walking its windows alone");
         assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
         db.drop().await;
     }

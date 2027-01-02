@@ -742,6 +742,9 @@ pub struct MarketplaceState {
     pub settings: Settings,
     /// The subgraph readers (`chain_index`), shared with the other domains.
     pub index: Arc<ChainIndex>,
+    /// The endpoint holds that the chain walks and the jobs beside them
+    /// share. A read that answers a request neither waits nor sets one.
+    pub rpc_holds: crate::chain_index::rpc::Cooldowns,
     /// The node's DCL NAME source ([`select_name_authority`]), shared with
     /// worlds, comms and communities; `None`: no source, every NAME
     /// question is unanswered.
@@ -873,6 +876,7 @@ impl MarketplaceState {
             #[cfg(test)]
             test_held: Default::default(),
             index,
+            rpc_holds: Default::default(),
             profile_cache: TtlMap::bounded(
                 profiles::PROFILE_CACHE_TTL,
                 profiles::PROFILE_CACHE_MAX_ENTRIES,

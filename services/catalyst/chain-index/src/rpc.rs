@@ -1,7 +1,7 @@
 //! Ethereum JSON-RPC logs, headers and bounded range retrieval.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -101,10 +101,11 @@ pub(crate) fn log_conflict(block: i64, index: i64) -> RpcError {
     RpcError::Rpc(format!("conflicting logs at block {block}, index {index}"))
 }
 
-/// One supervisor's holds on its configured endpoints. No request sleeps
-/// here. The supervisor delays new passes while current reads finish.
-#[derive(Default)]
-pub struct Cooldowns(Mutex<HashMap<String, Hold>>);
+/// One process's holds on its endpoints, shared by every clone. No request
+/// sleeps here: a supervisor delays new passes while current reads finish,
+/// and a reader without one waits before it starts ([`Self::ended`]).
+#[derive(Clone, Default)]
+pub struct Cooldowns(Arc<Mutex<HashMap<String, Hold>>>);
 
 struct Hold {
     until: Instant,
@@ -117,6 +118,14 @@ impl Cooldowns {
         let holds = self.0.lock().expect("cooldowns");
         let until = holds.get(url)?.until;
         (until > Instant::now()).then_some(until)
+    }
+
+    /// Returns once the hold that stands now is over. A later failure can
+    /// have renewed it: the reader then goes on, so a hold never stops it.
+    pub async fn ended(&self, url: &str) {
+        if let Some(until) = self.until(url) {
+            tokio::time::sleep_until(until).await;
+        }
     }
 
     /// Whether the endpoint failed at `start` or later, even if its hold has
@@ -411,7 +420,7 @@ impl<'a> Rpc<'a> {
         }
     }
 
-    /// Record endpoint failures for the scheduler that owns these walks.
+    /// Record endpoint failures for the readers that share `cooldowns`.
     pub fn with_cooldowns(mut self, cooldowns: &'a Cooldowns) -> Self {
         self.cooldowns = Some(cooldowns);
         self

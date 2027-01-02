@@ -1771,8 +1771,9 @@ fn visit_projections(
                 async move {
                     if !venues_checked.load(Ordering::SeqCst) {
                         let cost = RpcCost::new(chain_walk::INDEXER_SALES, net.db_name(), "gate");
-                        let rpc =
-                            crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cost(&cost);
+                        let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url)
+                            .with_cooldowns(&state.rpc_holds)
+                            .with_cost(&cost);
                         super::sales_index::check_venues(&rpc, &state.pool, index).await?;
                         venues_checked.store(true, Ordering::SeqCst);
                     }
@@ -1855,7 +1856,9 @@ fn visit_projections(
                             }
                         });
                     let cost = RpcCost::new(chain_walk::INDEXER_COLLECTIONS, net.db_name(), "gate");
-                    let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cost(&cost);
+                    let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url)
+                        .with_cooldowns(&state.rpc_holds)
+                        .with_cost(&cost);
                     let graph = state
                         .settings
                         .matic_collections_subgraph_url
@@ -1881,11 +1884,11 @@ fn visit_projections(
             url: url.clone(),
             make: {
                 let project = settings.collections_owned.contains(&ChainNet::Matic);
-                let http = state.http.clone();
+                let (http, holds) = (state.http.clone(), state.rpc_holds.clone());
                 Arc::new(move || {
                     let index = super::collections_index::CollectionsIndex::on(factories, project);
                     Arc::new(match &url {
-                        Some(url) => index.reading(http.clone(), url.clone()),
+                        Some(url) => index.reading(http.clone(), url.clone(), holds.clone()),
                         None => index,
                     })
                 })
@@ -1990,7 +1993,10 @@ fn register_sales(
                     let (state, url) = (state.clone(), url.clone());
                     async move {
                         let cost = RpcCost::new(chain_walk::INDEXER_SALES, net.db_name(), "accounting");
-                        let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cost(&cost);
+                        let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url)
+                            .with_cooldowns(&state.rpc_holds)
+                            .with_cost(&cost);
+                        ctx.interruptible(state.rpc_holds.ended(&url)).await?;
                         match super::sale_fold::scheduled_pass(&state.pool, &rpc, net, &ctx).await {
                             Err(error) if chain_walk::admission_fence_held(&error) => {
                                 tracing::info!(network = net.db_name(), error = %format!("{error:#}"), "sales accounting met a held sales admission fence; the next pass retries");
@@ -2049,7 +2055,7 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
                 name: job_name(net),
                 pool: state.pool.clone(),
                 http: state.http.clone(),
-                cooldowns: Default::default(),
+                cooldowns: state.rpc_holds.clone(),
                 timestamp_flights: state
                     .settings
                     .market
