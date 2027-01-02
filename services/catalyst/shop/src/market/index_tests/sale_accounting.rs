@@ -1657,6 +1657,77 @@ async fn pegged_trade_prices_follow_receipt_proof_and_repair_latest_sales() {
 }
 
 #[tokio::test]
+async fn a_custody_buyer_of_land_gives_way_to_who_it_hands_the_token_to() {
+    use crate::market::sale_fold;
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    const EXECUTOR: &str = "0xad6cea45f98444a922a2b4fe96b8c90f0862d2f4";
+    let net = ChainNet::Ethereum;
+    let b = nft_index::deployments::Deployments::mainnet(net).start + 20;
+    let chain = FakeChain::new(b + 12, vec![], 1000, 100);
+    chain.chain_id.store(1, Ordering::SeqCst);
+    let url = serve(chain.clone()).await;
+    let st = state_over(db.pool.clone(), &url, index_settings(100, 10), false);
+    let rpc = Rpc::at(&st.http, &url);
+    for name in ["nft", "sales", "trade_events"] {
+        sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,chain_id,start_block,last_block,last_block_hash,
+          full_history,folded_block,folded_at,sale_input_version,sale_verified_through,sale_covered_rewinds)
+          VALUES($1,'ethereum',1,1,$2,$3,true,$2,timezone('UTC',now()),1,$2,0)")
+          .bind(name).bind(b as i64).bind(chain.hash_of(b)).execute(&db.pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO shop.nft_contract(network,contract_address,walked_from_block) VALUES($1,$2,$3)")
+        .bind(net.db_name()).bind(DAVE).bind(b as i64).execute(&db.pool).await.unwrap();
+    let hash = format!("0x{:064x}", 77);
+    sqlx::query("INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id,from_address,to_address,amount,tx_hash)
+        SELECT 'ethereum',$1,v.log,86400,'order_successful',$2,$3,v.token,$4,$5,500,$6 FROM (VALUES (10,1),(20,2)) v(log,token)")
+        .bind(b as i64).bind(nft_index::deployments::Deployments::mainnet(net).markets[0].0).bind(DAVE).bind(ALICE).bind(EXECUTOR).bind(&hash)
+        .execute(&db.pool).await.unwrap();
+    let hand_off = |log: i32, token: i32, to: &'static str| {
+        sqlx::query("INSERT INTO land_authz.authz_event(block_number,log_index,block_time,token_address,kind,token_id,account,from_address,tx_hash)
+            VALUES($1,$2,86400,$3,'transfer',$4,$5,$6,$7)")
+            .bind(b as i64).bind(log).bind(DAVE).bind(token).bind(to).bind(EXECUTOR).bind(&hash)
+            .execute(&db.pool)
+    };
+    let buyers = || {
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT token_id::text,buyer,beneficiary FROM shop.sale_asset ORDER BY token_id",
+        )
+        .fetch_all(&db.pool)
+    };
+    hand_off(11, 1, CARL).await.unwrap();
+    sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+    assert_eq!(
+        buyers().await.unwrap(),
+        [
+            ("1".into(), CARL.into(), EXECUTOR.into()),
+            ("2".into(), EXECUTOR.into(), EXECUTOR.into())
+        ]
+    );
+    // The LAND index reaches the second hand-off after its sale was folded.
+    hand_off(21, 2, BOB).await.unwrap();
+    *chain.head.lock() = b + 13;
+    sqlx::query(
+        "UPDATE shop.chain_cursor SET last_block=$1,last_block_hash=$2,folded_block=$1,
+        sale_verified_through=$1,folded_at=timezone('UTC',now())",
+    )
+    .bind((b + 1) as i64)
+    .bind(chain.hash_of(b + 1))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+    assert_eq!(
+        buyers().await.unwrap(),
+        [
+            ("1".into(), CARL.into(), EXECUTOR.into()),
+            ("2".into(), BOB.into(), EXECUTOR.into())
+        ]
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn sales_delayed_receipt_corrects_checkout_buyer_and_first_purchase_day() {
     use crate::market::sale_fold;
     let Some(db) = ScratchDb::create().await else {
