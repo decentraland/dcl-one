@@ -1,5 +1,5 @@
 //! The Registry's reads answered from this node's own rows, when no metadata
-//! source is set: the entities from the content and Worlds catalogues, their
+//! source is set, and the status of an entity its source does not know: the entities from the content and Worlds catalogues, their
 //! bundles from the stored manifests (`ops.asset_bundle_manifests`) and the
 //! pending conversions from `ops.abgen_conversion`. The shapes are the
 //! Registry's (`decentraland/asset-bundle-registry@0815cc5`).
@@ -468,12 +468,24 @@ async fn statuses(conn: &mut PgConnection, ids: Vec<String>) -> sqlx::Result<Vec
         .collect())
 }
 
+/// When [`status`] reads an entity's bundles as complete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompleteWhen {
+    /// Its manifests are stored here, which is when this node serves it.
+    Stored,
+    /// Its manifests are stored here or its conversion ended `converted`. With
+    /// a metadata source no job stores what a failed publication left out, and
+    /// `/ab-cdn` fetches it from the conversion results on request.
+    Converted,
+}
+
 /// The status of an entity by its id, a replaced one included, else of the
 /// newest entity at that pointer.
 pub async fn status(
     pool: &PgPool,
     id_or_pointer: &str,
     world: Option<&WorldScenes>,
+    complete_when: CompleteWhen,
 ) -> sqlx::Result<Option<EntityStatus>> {
     let mut tx = begin(pool).await?;
     let mut id: Option<String> = sqlx::query_scalar(concat!(
@@ -492,7 +504,25 @@ pub async fn status(
         };
         id = rows.into_iter().next().map(|row| row.id);
     }
-    let found = statuses(&mut tx, id.into_iter().collect()).await?.pop();
+    let mut found = statuses(&mut tx, id.into_iter().collect()).await?.pop();
+    if complete_when == CompleteWhen::Converted
+        && let Some(status) = found.as_mut().filter(|status| !status.complete)
+    {
+        // One conversion makes both platforms.
+        status.complete = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM ops.abgen_conversion \
+                            WHERE entity_id = $1 AND status = 'converted')",
+        )
+        .bind(&status.entity_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if status.complete {
+            status.asset_bundles = Tracked {
+                mac: State::Complete,
+                windows: State::Complete,
+            };
+        }
+    }
     tx.commit().await?;
     Ok(found)
 }
@@ -646,6 +676,19 @@ mod tests {
         let state = node_on_pool_state(Settings::for_tests(sources), db.pool.clone()).await;
         assert!(state.attach_world_layouts(std::sync::Arc::new(OpenWorld(db.pool.clone()))));
         Some((super::super::routes(state), db))
+    }
+
+    /// [`node`] with a metadata source that answers `source` to every read.
+    async fn node_with_source(db: &ScratchDb, source: (StatusCode, &'static str)) -> axum::Router {
+        use std::future::IntoFuture;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut sources = Sources::defaults();
+        sources.registry = format!("http://{}", listener.local_addr().unwrap());
+        let origin = axum::Router::new().fallback(move || async move { source });
+        tokio::spawn(axum::serve(listener, origin).into_future());
+        let state = node_on_pool_state(Settings::for_tests(sources), db.pool.clone()).await;
+        assert!(state.attach_world_layouts(std::sync::Arc::new(OpenWorld(db.pool.clone()))));
+        super::super::routes(state)
     }
 
     async fn call(
@@ -1029,6 +1072,104 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let (status, _) = call(&app, "/entities/status/9,9", None, Default::default()).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+        db.teardown().await;
+    }
+
+    /// A world scene published here is unknown to the source: its `404` gives
+    /// way to this node's rows, by id and by the world's pointer, through the
+    /// whole conversion. What neither knows keeps the source's answer.
+    #[tokio::test]
+    async fn a_scene_the_source_does_not_know_answers_from_the_nodes_rows() {
+        let Some(db) = scratch_database().await else {
+            return;
+        };
+        let pool = &db.pool;
+        let unknown = r#"{"ok":false,"message":"from the source"}"#;
+        let app = node_with_source(&db, (StatusCode::NOT_FOUND, unknown)).await;
+        run(
+            pool,
+            "INSERT INTO worlds.worlds (name) VALUES ('open.dcl.eth'); \
+             INSERT INTO worlds.world_scenes \
+               (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) \
+             VALUES ('open.dcl.eth', 'bafkworld', '[]', '{}', '0xaa', ARRAY['0,0'], 1); \
+             INSERT INTO ops.abgen_conversion (entity_id, kind, status) \
+             VALUES ('bafkworld', 'world', 'queued')",
+        )
+        .await;
+        let status = async |path: &str| {
+            let path = format!("/entities/status/{path}");
+            let (status, body) = call(&app, &path, None, Default::default()).await;
+            assert_eq!(status, StatusCode::OK, "{path}: {body}");
+            let body: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                (&body["entityId"], &body["catalyst"]),
+                (&json!("bafkworld"), &json!("complete"))
+            );
+            (body["complete"].clone(), body["assetBundles"].clone())
+        };
+        let both = |state: &str| json!({"mac": state, "windows": state});
+        let paths = [
+            "bafkworld",
+            "bafkworld?world_name=open.dcl.eth",
+            "0,0?world_name=open.dcl.eth",
+        ];
+        for (conversion, complete, bundles) in [
+            ("queued", false, "pending"),
+            ("failed", false, "failed"),
+            // Its publication here failed: no manifest is stored.
+            ("converted", true, "complete"),
+        ] {
+            sqlx::query("UPDATE ops.abgen_conversion SET status = $1")
+                .bind(conversion)
+                .execute(pool)
+                .await
+                .unwrap();
+            for path in paths {
+                assert_eq!(
+                    status(path).await,
+                    (json!(complete), both(bundles)),
+                    "{conversion} {path}"
+                );
+            }
+        }
+        run(pool, "DELETE FROM ops.abgen_conversion").await;
+        assert_eq!(status("bafkworld").await, (json!(false), both("pending")));
+        convert(pool, "bafkworld", &["mac", "windows"]).await;
+        assert_eq!(status("bafkworld").await, (json!(true), both("complete")));
+
+        for path in ["bafkunknown", "0,0", "9,9?world_name=open.dcl.eth", "a%00"] {
+            let path = format!("/entities/status/{path}");
+            assert_eq!(
+                call(&app, &path, None, Default::default()).await,
+                (StatusCode::NOT_FOUND, unknown.to_string()),
+                "{path}"
+            );
+        }
+        pool.close().await;
+        let (status, _) = call(&app, "/entities/status/bafkworld", None, Default::default()).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        db.teardown().await;
+    }
+
+    /// Only the source's `404` is replaced: an entity it knows, and a failure
+    /// of its own, are passed on although this node holds the entity.
+    #[tokio::test]
+    async fn any_other_status_of_the_source_is_passed_on() {
+        let Some(db) = scratch_database().await else {
+            return;
+        };
+        deploy(&db.pool, 1, "bafkone", &["0,0"], None).await;
+        convert(&db.pool, "bafkone", &["mac", "windows"]).await;
+        for source in [
+            (StatusCode::OK, r#"{"entityId":"bafkone","complete":false}"#),
+            (StatusCode::SERVICE_UNAVAILABLE, "busy"),
+        ] {
+            let app = node_with_source(&db, source).await;
+            assert_eq!(
+                call(&app, "/entities/status/bafkone", None, Default::default()).await,
+                (source.0, source.1.to_string())
+            );
+        }
         db.teardown().await;
     }
 }

@@ -25,6 +25,9 @@
 //! layout, or the Registry's `400` for a refused name. The local answer needs
 //! no source; a failure to read it is the `502` of a failed source.
 //!
+//! `GET /entities/status/{id}` is answered from this node's own rows when the
+//! source answers `404`: it does not know a scene only this node holds.
+//!
 //! Local reads take one of [`LOCAL_IN_FLIGHT`] slots and a short statement
 //! timeout; a world's scenes are the ones its manifest lists parcels of.
 //!
@@ -335,7 +338,10 @@ async fn local_active(
     Ok(entities)
 }
 
-/// `GET /entities/status/{id}`: by entity id, else by pointer.
+/// `GET /entities/status/{id}`: by entity id, else by pointer. A source does
+/// not know what only this node holds, such as a scene published to a world
+/// here, so its `404` is answered from this node's rows when they have the
+/// entity. Every other answer of the source is passed on as received.
 async fn entity_status(
     State(state): State<Shared>,
     id: Result<Path<String>, PathRejection>,
@@ -345,18 +351,37 @@ async fn entity_status(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if !is_local(&state) {
-        return read(State(state), original_uri, method, uri, headers, body).await;
-    }
+    let unknown = if is_local(&state) {
+        None
+    } else {
+        let answer = read(
+            State(state.clone()),
+            original_uri,
+            method,
+            uri.clone(),
+            headers,
+            body,
+        )
+        .await;
+        if answer.status() != StatusCode::NOT_FOUND {
+            return answer;
+        }
+        Some(answer)
+    };
     let _slot = match local_slot().await {
         Ok(slot) => slot,
         Err(response) => return response,
+    };
+    let complete_when = if unknown.is_some() {
+        local::CompleteWhen::Converted
+    } else {
+        local::CompleteWhen::Stored
     };
     let found = async {
         match &id {
             Ok(Path(id)) if !id.contains('\0') => {
                 let world = world_scenes(&state, &uri).await?;
-                Ok(local::status(&state.pool, id, world.as_ref()).await?)
+                Ok(local::status(&state.pool, id, world.as_ref(), complete_when).await?)
             }
             _ => Ok(None),
         }
@@ -364,10 +389,12 @@ async fn entity_status(
     .await;
     match found {
         Ok(Some(status)) => Json(status).into_response(),
-        Ok(None) => message(
-            StatusCode::NOT_FOUND,
-            "No active entity found for the provided id or pointer",
-        ),
+        Ok(None) => unknown.unwrap_or_else(|| {
+            message(
+                StatusCode::NOT_FOUND,
+                "No active entity found for the provided id or pointer",
+            )
+        }),
         Err(error) => local_failure(&error),
     }
 }

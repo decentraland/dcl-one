@@ -97,6 +97,15 @@ empty layout. A world held only as a mirrored copy, a world this node does not h
 a name the Registry refuses and a request without the interface are forwarded. The
 local answer needs no source.
 
+`GET /entities/status/{id}` asks the source first. A `404` there is answered from the
+node's own rows when they hold the entity, by id or pointer, as without a source: a
+public Registry does not know a scene published to a world of this node, and a publisher
+that polls its status would wait on a finished conversion. Any other answer of the source
+is passed on, and its `404` too when the node does not hold the entity. Here a platform is
+complete when its manifest is stored or the node's conversion ended `converted`: with a
+source no job stores the manifests of a publication that failed, and `/ab-cdn` fetches
+them on request. A failure to read the rows is a 502, never the source's `404`.
+
 ## Local denylist
 
 `GET /denylist` merges the source's list with the node's `content.denylist` rows,

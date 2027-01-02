@@ -87,7 +87,7 @@ Registry. Blank metadata answers every metadata read from the node's own rows
 | GET | `/status` | service status | `asset-bundle-registry.<domain>` | `services/catalyst/explore/src/api/registry.rs` | MATCH |
 | POST | `/entities/active` | mixed: content fields + AB state | ABR host | `services/catalyst/explore/src/api/registry.rs`: ABR's pointer rule, then the backend's answer without the node's denylisted entities | GAP (AB-4) |
 | POST | `/entities/versions` | AB state (only `pointers` is content) | ABR host | `services/catalyst/explore/src/api/registry.rs`: ABR's pointer rule, then the backend's answer | MATCH (body is the backend's) |
-| GET | `/entities/status/:id` | mixed: `entityId`, `catalyst` + AB state | ABR host | `services/catalyst/explore/src/api/registry.rs`, forwarded | GAP (AB-6) |
+| GET | `/entities/status/:id` | mixed: `entityId`, `catalyst` + AB state | ABR host | `services/catalyst/explore/src/api/registry.rs`, forwarded; the node's rows for a `404` of the source | MATCH (AB-6) |
 | GET | `/entities/status` (signed fetch) | mixed: per deployer | ABR host | `services/catalyst/explore/src/api/registry.rs`, forwarded (identity headers to the local runtime only) | GAP (AB-7) |
 | GET | `/queues/status` | AB only | ABR host | `services/catalyst/explore/src/api/registry.rs`, forwarded | out of parity scope |
 | GET | `/worlds/:worldName/manifest` | content | ABR host | `services/catalyst/explore/src/api/registry.rs`: the worlds core's layout for a world this node holds, else forwarded | GAP (AB-8) |
@@ -199,7 +199,7 @@ or a pointer; query `world_name`. No auth.
 | found | 200 | `{"entityId":"bafkrei…","catalyst":"complete","complete":false,"assetBundles":{"mac":"pending","windows":"pending"},"lods":{"mac":"pending","windows":"pending"}}` ([`AB-6-by-pointer.json`](captures/abr/AB-6-by-pointer.json)); a pointer resolves to the newest registry of any status; missing AB values read `pending`; `lods` always present (defaults) | `get-entity-status.ts:5-54` | forwarded (`services/catalyst/explore/src/api/registry.rs`): the backend's answer; without a source, the same object from the node's rows | MATCH for entities the backend knows, or the node holds |
 | denylisted entity | 200 | answered as any other ([`AB-6-denylisted-id.json`](captures/abr/AB-6-denylisted-id.json)) | `db.ts:121-130` (no denylist filter) | forwarded | MATCH for entities the backend knows |
 | not found | 404 | `{"ok":false,"message":"No active entity found for the provided id or pointer"}` ([`AB-6-unknown-id.json`](captures/abr/AB-6-unknown-id.json)) | `get-entity-status.ts:56-65` | the backend's `404`; the same bytes without a source | MATCH |
-| entity only this node holds | 200 | the status object | — | a public Registry's `404`; the status object without a source | GAP (AB-6) with a source |
+| entity only this node holds | 200 | the status object | — | the status object from the node's rows, with a source once it answers `404` | MATCH (AB-6) |
 
 The body is built with `JSON.stringify` and sent as a string with `Content-Type: application/json`.
 
@@ -427,7 +427,9 @@ there, `GET /denylist` is the merged list of section 11, and the writes have no 
    state, and without a source the node answers from its own rows (current id, overwritten id, newest
    entity on a pointer, `world_name`), with the 404 body
    `{"ok":false,"message":"No active entity found for the provided id or pointer"}` for what it does
-   not hold. Open with a public Registry only. Severity: P1.
+   not hold. A `404` of the source is answered from the same rows when the node holds the entity
+   (test `a_scene_the_source_does_not_know_answers_from_the_nodes_rows` in
+   `services/catalyst/explore/src/api/registry/local.rs`). Closed.
 7. **AB-7** `GET /entities/status` (signed fetch). Forwarded with the signed-fetch headers to the local
    abgen runtime only (`services/catalyst/explore/src/api/registry.rs`); a public Registry answers the captured unsigned 400. Without a source the node verifies the signature
    and answers for the signer's current and overwritten entities. Expected with a public Registry:

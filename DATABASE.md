@@ -16454,7 +16454,9 @@ answered 503.
   serves the second read: like the holding rule's ("File publication ledger
   workload"), it scans the node's world scenes, thousands at most, for an id or
   pointer the first misses, reachable without authentication and bounded by
-  the slots and the timeout.
+  the slots and the timeout. A node with a metadata source makes this read too,
+  for each `404` of the source, with one more probe of `ops.abgen_conversion`
+  by primary key for an entity without both manifests.
 - **`GET /entities/status`.** One verified signer's deployments by
   `deployer_address_lower_case`, live and replaced, and a scan of
   `worlds.world_scenes` for `lower(deployer)`.

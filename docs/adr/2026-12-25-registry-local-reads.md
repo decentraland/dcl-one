@@ -18,8 +18,9 @@ scenes there saw an empty world.
 With no metadata source (`EXPLORER_REGISTRY_METADATA_SOURCE_URL`, else
 `EXPLORER_REGISTRY_SOURCE_URL`, blank) Catalyst answers the Registry's contract
 from its own tables. No setting, table or cache is added. A node with a source
-forwards as before. A read is bounded by a slot, a short statement timeout and,
-without a world, 10,000 pointers.
+forwards as before, except for the status of an entity the source does not know
+([2026-11-09](2026-11-09-registry-local-catalyst.md)). A read is bounded by a
+slot, a short statement timeout and, without a world, 10,000 pointers.
 
 | Registry field | Read from |
 | --- | --- |
