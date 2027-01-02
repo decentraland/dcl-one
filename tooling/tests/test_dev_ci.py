@@ -570,6 +570,51 @@ class FrontendSelectionTest(unittest.TestCase):
             self.write(proof, 'b' * 64 + '  ' + path + '\n')
             self.assertTrue(self.selected(self.commit(), base), path)
 
+    def test_rust_runner_and_market_digest_together_keep_full_web(self):
+        source = 'services/catalyst/shop/src/market/order.rs'
+        proof = 'tooling/index-proof/sources.sha256'
+        self.write(source, 'old')
+        self.write(proof, 'a' * 64 + '  ' + source + '\n')
+        base = self.commit()
+        self.write(source, 'new')
+        self.write(proof, 'b' * 64 + '  ' + source + '\n')
+        self.assertFalse(self.selected(self.commit(), base))
+        self.write('tooling/catalyst-test.sh', 'changed')
+        self.assertTrue(self.selected(self.commit(), base))
+
+    def test_only_rust_runner_changes_keep_rust_and_web_contracts(self):
+        paths = ('tooling/tests/test_dev_regressions.py', 'tooling/dev-regressions.py',
+                 'tooling/catalyst-test.sh')
+        for path in paths:
+            self.write(path, 'rust runner')
+            head = self.commit()
+            self.assertTrue(dev.needs_rust([path], head, dev.load_ci_local())[0])
+            self.assertFalse(self.selected(head))
+            self.assertTrue(self.selected(head, event='push'))
+        for extra in ('apps/sites/src/example.ts', 'tooling/dev-ci.py', 'tooling/new.py',
+                      'services/catalyst/shop/src/credits/orders.rs', '.github/workflows/development.yml'):
+            with self.subTest(extra=extra):
+                self.git('reset', '--hard', head)
+                self.write(extra, 'another change')
+                self.assertTrue(self.selected(self.commit()))
+
+    def test_rust_runner_inputs_referenced_by_web_keep_units(self):
+        path = 'tooling/catalyst-test.sh'
+        for n, reference in enumerate(('readFileSync("../../tooling/catalyst-test.sh")',
+                                       'join(root, "tooling", name)', 'glob("tooling/tests/*.py")',
+                                       'readFileSync(`tooling/${script}`)', 'readFileSync("dev-regressions.py")')):
+            with self.subTest(reference=reference):
+                self.write('library/catalyst-api/helper.ts', reference)
+                base = self.commit()
+                self.write(path, str(n))
+                self.assertTrue(self.selected(self.commit(), base))
+
+    def test_rust_runner_missing_web_root_keeps_units(self):
+        (self.root / 'apps/sites/src/example.ts').unlink()
+        base = self.commit()
+        self.write('tooling/dev-regressions.py', 'changed')
+        self.assertTrue(self.selected(self.commit(), base))
+
     def test_backend_implementation_and_prose_documentation_skip_units(self):
         self.write(self.backend, 'changed')
         self.write('services/catalyst/src/serve.rs', 'backend')
@@ -817,8 +862,11 @@ class FrontendSelectionTest(unittest.TestCase):
                 return subprocess.CompletedProcess(args, 2, stdout='', stderr='scan failed')
             return run(args, **kwargs)
 
+        self.write('tooling/dev-regressions.py', 'runner')
+        runner = self.commit()
         with patch.object(dev.subprocess, 'run', side_effect=fail_scan):
             self.assertTrue(self.selected(head))
+            self.assertTrue(self.selected(runner, head))
 
     def test_missing_frontend_root_keeps_units(self):
         (self.root / 'apps/sites/src/example.ts').unlink()
