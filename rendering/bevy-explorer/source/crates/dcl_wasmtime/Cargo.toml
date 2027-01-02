@@ -46,7 +46,7 @@ intl_host = { workspace = true }
 [dev-dependencies]
 # the host tests write their guests as text
 wasmtime = { workspace = true, features = ["wat"] }
-wat = "1"
+wat = { workspace = true }
 # and build the engine components a method reads
 prost = { workspace = true }
 serde_json = { workspace = true }

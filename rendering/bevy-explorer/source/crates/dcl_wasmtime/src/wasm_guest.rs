@@ -328,14 +328,8 @@ fn prepared(wasm: &[u8]) -> wasmtime::Result<Vec<u8>> {
     let mut wizer = wasmtime_wizer::Wizer::new();
     wizer.init_func("dcl_prepare").keep_init_func(true);
     let (parsed, instrumented) = wizer.instrument(wasm)?;
-    let engine = Engine::new(&engine_config())?;
-    let module = Module::new(&engine, instrumented)?;
     // it may ask the host for nothing: the answer would be this run's
-    let mut linker = Linker::new(&engine);
-    linker.define_unknown_imports_as_traps(&module)?;
-    let mut store = Store::new(&engine, ());
-    store.set_epoch_deadline(u64::MAX / 2);
-    let instance = linker.instantiate(&mut store, &module)?;
+    let (mut store, instance) = alone(&Module::new(&ENGINE, instrumented)?)?;
     instance
         .get_typed_func::<(), ()>(&mut store, "dcl_prepare")?
         .call(&mut store, ())?;
@@ -343,6 +337,16 @@ fn prepared(wasm: &[u8]) -> wasmtime::Result<Vec<u8>> {
         .snapshot(&parsed, &mut Prepared { store, instance })
         .now_or_never()
         .expect("nothing to wait for")
+}
+
+/// `module` started without a host: it traps where it asks for anything.
+fn alone(module: &Module) -> wasmtime::Result<(Store<()>, wasmtime::Instance)> {
+    let mut linker = Linker::new(&ENGINE);
+    linker.define_unknown_imports_as_traps(module)?;
+    let mut store = Store::new(&ENGINE, ());
+    store.set_epoch_deadline(u64::MAX / 2);
+    let instance = linker.instantiate(&mut store, module)?;
+    Ok((store, instance))
 }
 
 /// Where `prepared` reads what the guest left.
@@ -2325,7 +2329,7 @@ mod tests {
         .unwrap();
 
         let module = Module::new(&ENGINE, prepared).unwrap();
-        let (mut store, instance) = alone(&module);
+        let (mut store, instance) = alone(&module).unwrap();
         let f = instance.get_typed_func::<(), i32>(&mut store, "f").unwrap();
         assert_eq!(f.call(&mut store, ()).unwrap(), 7 + 2 + 5);
     }
@@ -2354,7 +2358,7 @@ mod tests {
         let (_, wasm) = runtime(RuntimeAsset::Guest).unwrap();
         let wasm = wasm.unwrap();
         let grown = |module: &Module| {
-            let (mut store, instance) = alone(module);
+            let (mut store, instance) = alone(module).unwrap();
             let memory = instance.get_memory(&mut store, "memory").unwrap();
             let before = memory.data_size(&store);
             let prepare = instance
@@ -2368,15 +2372,6 @@ mod tests {
         // SAFETY: made just above.
         let module = unsafe { Module::deserialize(&ENGINE, &precompiled) }.unwrap();
         assert_eq!(grown(&module), 0);
-    }
-
-    fn alone(module: &Module) -> (Store<()>, wasmtime::Instance) {
-        let mut linker = Linker::new(&ENGINE);
-        linker.define_unknown_imports_as_traps(module).unwrap();
-        let mut store = Store::new(&ENGINE, ());
-        store.set_epoch_deadline(u64::MAX / 2);
-        let instance = linker.instantiate(&mut store, module).unwrap();
-        (store, instance)
     }
 
     // One of other wasm has another name, and one this host cannot run is not the end of the
@@ -2406,7 +2401,7 @@ mod tests {
         local.get 0 f64.floor))"#;
 
     fn rounded(module: &Module, number: f64) -> f64 {
-        let (mut store, instance) = alone(module);
+        let (mut store, instance) = alone(module).unwrap();
         let f = instance
             .get_typed_func::<f64, f64>(&mut store, "f")
             .unwrap();
