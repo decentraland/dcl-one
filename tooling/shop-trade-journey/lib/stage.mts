@@ -4,7 +4,8 @@ import type { Page, Route } from "playwright-core";
 import { concatHex, encodeFunctionData, erc20Abi, erc721Abi, keccak256, pad, parseAbi, toHex, type Hex } from "viem";
 import { armSimulation } from "./relay-access.mts";
 import { guarded } from "./browser.mts";
-import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
+import { callIn } from "./asked.mts";
+import { AMOY_CREDITS_MANAGER, SEPOLIA_RENTALS } from "./contracts.mts";
 import { CREDIT, issued } from "./credits.mts";
 import type { ChainClient } from "./funding.mts";
 import { AMOY, type Place } from "./places.mts";
@@ -114,6 +115,17 @@ export const seesPermissionGas = (x: Person, spender: string, wei: bigint, at: P
   const asked = encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [spender as Hex, wei] }).toLowerCase();
   return seesGas(x, at, at.mana, (data) => (data === asked ? PERMISSION_GAS : undefined));
 };
+/** What renting a LAND for a day takes on Sepolia, near enough for a review that nobody pays. */
+const RENT_GAS = 1_100_000n;
+/** After a staged rental listing of `token`: the page of `x` gets an answer where it asks what renting it for a day would take.
+ * The node refuses it, since the owner never let the Rentals contract take the token on chain. */
+export const seesRentGas = (x: Person, at: Place, token: Token): Promise<void> =>
+  seesGas(x, at, SEPOLIA_RENTALS, (data) => {
+    const call = callIn(data);
+    if (call?.name !== "acceptListing") return undefined;
+    const [listing, , , days] = call.args as [{ contractAddress: string; tokenId: bigint }, string, bigint, bigint];
+    return isToken({ nft: { contractAddress: listing.contractAddress, tokenId: String(listing.tokenId), owner: "" } }, token) && days === 1n ? RENT_GAS : undefined;
+  });
 /** The page of `x` sees that `owner` lets `operator` move its tokens of `contract`. */
 export const seesApproval = (x: Person, at: Place, { contract, owner, operator }: { contract: string; owner: Hex; operator: string }): Promise<void> => {
   const asked = encodeFunctionData({ abi: erc721Abi, functionName: "isApprovedForAll", args: [owner, operator as Hex] }).toLowerCase();

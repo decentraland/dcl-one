@@ -6,11 +6,12 @@ import { polygonAmoy, sepolia } from "viem/chains";
 import { CASES } from "./cases.mts";
 import type { Context, Person } from "./scenarios.mts";
 import { untraced } from "./evidence.mts";
-import { fakeCredits, fakeRelay, holdsOnce, realRelay, restage, seesAsCreator, seesCredits, seesNoCredits, seesOwner, stage, stagePrice } from "./stage.mts";
+import { fakeCredits, fakeRelay, holdsOnce, realRelay, restage, seesAsCreator, seesCredits, seesNoCredits, seesOwner, seesRentGas, stage, stagePrice } from "./stage.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
-import { AMOY_CREDITS_MANAGER, AMOY_MANA, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MARKETPLACES } from "./contracts.mts";
+import { AMOY_CREDITS_MANAGER, AMOY_MANA, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MARKETPLACES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { lastOf, listsUntil, previewListing, showRental, showStaged, stagedTrade, TYPES } from "./staged.mts";
 import { MARKETPLACE } from "./stops.mts";
+import { CALLS } from "./asked.mts";
 
 const key = generatePrivateKey();
 const x = { name: "B", key, address: privateKeyToAccount(key).address } as Person;
@@ -67,6 +68,23 @@ describe("a listing on the site that ends soon", () => {
     assert.equal(signer.wallet.signed.length, 0);
     await listsUntil({ ...c, sites: "https://shop.example" }, signer, token, "1", 120, { cancels: true });
     assert.deepEqual(signer.wallet.signed.map((s) => s.signature), [sent.body.signature]);
+  });
+});
+
+describe("the gas of a staged rental", () => {
+  it("is answered only for a day of that LAND, asked by that account, in a run that sends nothing", async () => {
+    const land = { contract: SEPOLIA_LAND, tokenId: "77" };
+    const { page, ask } = fakePage(() => ({ error: "the node" }));
+    const tenant = { ...x, page, wallet: { holds: true } } as unknown as Person;
+    await seesRentGas(tenant, SEPOLIA, land);
+    const gas = async (change: { from?: string; to?: string; tokenId?: bigint; days?: bigint; method?: string } = {}) => {
+      const listing = { signer: x.address, contractAddress: SEPOLIA_LAND as Hex, tokenId: change.tokenId ?? 77n, expiration: 1n, indexes: [0n, 0n, 0n] as const, pricePerDay: [1n], maxDays: [1n], minDays: [1n], target: x.address, signature: "0x" as Hex };
+      const data = encodeFunctionData({ abi: CALLS, functionName: "acceptListing", args: [listing, x.address, 0n, change.days ?? 1n, `0x${"00".repeat(32)}`] });
+      return (await ask("/rpc/sepolia", { id: 1, method: change.method ?? "eth_estimateGas", params: [{ from: change.from ?? x.address, to: change.to ?? SEPOLIA_RENTALS, data }, "0x1", {}] })).result;
+    };
+    assert.equal(await gas(), "0x10c8e0");
+    for (const other of [{ from: SEPOLIA_LAND }, { to: SEPOLIA_LAND }, { tokenId: 78n }, { days: 7n }, { method: "eth_call" }]) assert.equal(await gas(other), undefined, JSON.stringify(other, (_, v) => String(v)));
+    await assert.rejects(seesRentGas({ ...tenant, wallet: { holds: false } } as unknown as Person, SEPOLIA, land), /only staged in a run that sends nothing/);
   });
 });
 
