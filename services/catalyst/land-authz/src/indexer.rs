@@ -651,7 +651,8 @@ const TRANSFER_TOPICS: [&str; 3] = [TOPIC_TRANSFER_3, TOPIC_TRANSFER_5, TOPIC_TR
 /// the repair with an error naming it: its log no longer matches the chain
 /// (a replay repairs that), or the endpoint served it without its
 /// transaction. Rows above the checkpoint wait for it to move up; the
-/// activity's LAND transfers stay unavailable until no row is due.
+/// activity's LAND transfers stay unavailable until no row is due. A row of a
+/// registry the index no longer follows is never due: no log read here has it.
 async fn repair_transfer_parties(
     state: &LandAuthzState,
     rpc: &Rpc<'_>,
@@ -677,9 +678,12 @@ async fn repair_transfer_parties(
         };
         let first: Option<i64> = sqlx::query_scalar(
             "SELECT min(block_number) FROM land_authz.authz_event \
-             WHERE kind = 'transfer' AND (from_address IS NULL OR tx_hash IS NULL) AND block_number <= $1",
+             WHERE kind = 'transfer' AND (from_address IS NULL OR tx_hash IS NULL) AND block_number <= $1 \
+               AND token_address IN ($2, $3)",
         )
         .bind(ceiling)
+        .bind(&settings.land_registry)
+        .bind(&settings.estate_registry)
         .fetch_one(pool)
         .await?;
         let Some(first) = first else {
@@ -795,10 +799,13 @@ async fn repair_transfer_parties(
         let unfilled: Option<(i64, i32)> = sqlx::query_as(
             "SELECT block_number, log_index FROM land_authz.authz_event \
              WHERE kind = 'transfer' AND (from_address IS NULL OR tx_hash IS NULL) \
-               AND block_number BETWEEN $1 AND $2 ORDER BY block_number, log_index LIMIT 1",
+               AND block_number BETWEEN $1 AND $2 AND token_address IN ($3, $4) \
+             ORDER BY block_number, log_index LIMIT 1",
         )
         .bind(row_block(first))
         .bind(row_block(reached))
+        .bind(&settings.land_registry)
+        .bind(&settings.estate_registry)
         .fetch_optional(&mut *tx)
         .await?;
         if let Some((block, index)) = unfilled {

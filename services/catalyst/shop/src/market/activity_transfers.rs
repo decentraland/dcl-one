@@ -27,8 +27,8 @@
 //! transaction), category `parcel` or `estate`, on the same Ethereum
 //! snapshot and by the same rules, up to the lower of the sales publication
 //! and the land-authz fold. They are read only while the land-authz index
-//! of the node's registries is ready and every transfer it holds has its
-//! sender and transaction (the indexer repairs the older rows); otherwise
+//! of the node's registries is ready and every transfer it holds of them has
+//! its sender and transaction (the indexer repairs the older rows); otherwise
 //! Ethereum's collection transfers are still served and the leg names
 //! `land-authz-index`.
 
@@ -212,10 +212,14 @@ fn land_rows_sql() -> String {
     )
 }
 
-/// The oldest transfer still without its sender or transaction, if any.
+/// The oldest transfer of the registries `$1` and `$2` still without its
+/// sender or transaction, if any. The log can also hold transfers of
+/// registries the index followed before: the repair leaves those alone and
+/// [`land_rows_sql`] never reads them.
 ///
 /// The read walks `authz_event_transfer_unrepaired_idx` in order and stops
-/// at its first entry: once the repair is done, that is an empty index. The
+/// at its first match: once the repair is done, the index is empty, except for
+/// rows of registries followed before, which each read walks past. The
 /// planner cannot tell how few rows match. Every other kind leaves the
 /// sender and hash NULL, and it takes those NULLs as independent of the kind,
 /// so it expects about two fifths of the log to match. An `EXISTS` is planned
@@ -224,11 +228,12 @@ fn land_rows_sql() -> String {
 /// ordered read has to stand on its own.
 const UNREPAIRED_TRANSFER: &str = "SELECT block_number FROM land_authz.authz_event \
      WHERE kind = 'transfer' AND (from_address IS NULL OR tx_hash IS NULL) \
+       AND token_address IN ($1, $2) \
      ORDER BY block_number LIMIT 1";
 
 /// Whether the land-authz log may answer on this snapshot: its index of the
 /// node's registries is ready ([`crate::land_authz::indexer::observation_ready`])
-/// and every transfer it holds has its sender and transaction
+/// and every transfer it holds of them has its sender and transaction
 /// ([`UNREPAIRED_TRANSFER`]).
 async fn land_ready(
     conn: &mut sqlx::PgConnection,
@@ -247,6 +252,8 @@ async fn land_ready(
         return Ok(false);
     }
     let unrepaired: Option<i64> = sqlx::query_scalar(UNREPAIRED_TRANSFER)
+        .bind(land.land_registry)
+        .bind(land.estate_registry)
         .fetch_optional(&mut *conn)
         .await?;
     Ok(unrepaired.is_none())
@@ -981,9 +988,11 @@ mod tests {
         seed.land_transfer(b + 6, ESTATE, "6", ME, OTHER, Some(tx(106)))
             .await;
         seed.land_sale(b + 1, ESTATE, "6", 5, &tx(61)).await;
-        // A registry the node is not configured with, and past the fold.
+        // A registry the node is not configured with, repaired or not, and
+        // past the fold.
         seed.land_transfer(b + 7, V1, "7", OTHER, ME, Some(tx(107)))
             .await;
+        seed.land_transfer(b - 1, V1, "8", OTHER, ME, None).await;
         seed.land_transfer(b + 60, LAND, "100", OTHER, ME, Some(tx(160)))
             .await;
         // A collection transfer on Ethereum, served whatever LAND's state.
@@ -1113,6 +1122,8 @@ mod tests {
         let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {UNREPAIRED_TRANSFER}"
         )))
+        .bind(LAND)
+        .bind(ESTATE)
         .fetch_one(pool)
         .await
         .unwrap();
@@ -1135,6 +1146,8 @@ mod tests {
         );
         let probe = || async {
             sqlx::query_scalar::<_, i64>(UNREPAIRED_TRANSFER)
+                .bind(LAND)
+                .bind(ESTATE)
                 .fetch_optional(pool)
                 .await
                 .unwrap()
