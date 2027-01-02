@@ -2055,6 +2055,7 @@ mod tests {
         let split = run(&mixed);
         assert_eq!(split["method"], "sharedCreditsWithMana");
         assert_eq!(split["payment"], "Credits (5 MANA equivalent) + 15 MANA");
+        assert_eq!(split["paidWei"], PRICE.to_string());
         let mut overdrawn = logs.clone();
         overdrawn[2].data = format!("0x{:064x}{PRICE:064x}", PRICE - 1);
         let mut mismatched = mixed.clone();
@@ -2116,6 +2117,7 @@ mod tests {
             let result = run(&logs, index, gross, false);
             assert_eq!(result["address"], BUYER);
             assert_eq!(result["method"], "sharedCredits");
+            assert_eq!(result["paidWei"], gross.to_string());
             assert_eq!(
                 result["payment"],
                 format!("Credits ({display} MANA equivalent)")
@@ -2347,7 +2349,8 @@ mod tests {
                 batch: None,
             };
             let card = super::super::cards::render(&s, std::slice::from_ref(&e)).to_string();
-            assert!(card.contains("Buyer unavailable") && !card.contains(executor));
+            assert!(card.contains("testname"));
+            assert!(!card.contains("/shop/accounts/") && !card.contains(executor));
             admit(pool, &s, &e).await.unwrap();
         }
         assert_eq!(

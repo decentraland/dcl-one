@@ -80,6 +80,8 @@ export type EthereumPurchaseView = {
   recordMax: bigint | null;
   /** `send` is what the last confirmation made here sent, or is sending: false for an earlier one, or another tab's. */
   sentHere: boolean;
+  /** The transaction `txUrl` links to. */
+  txHash: string | null;
   txUrl: string | null;
   mustStayOpen: boolean;
   busy: boolean;
@@ -139,11 +141,12 @@ const buySent = (send: ShopEthereumSendState | null): boolean =>
 
 /**
  * `onBuySent`: called once the purchase itself is sent, also after whoever asked is gone, since its store goes on sending
- * without them. Called again as it goes on, so it has to stand being repeated.
+ * without them, with its transaction and whether it went `through`. Called again as it goes on, so it has to stand being
+ * repeated.
  * `staysOnceSent`: one that was sent, or ended, while this is mounted stays readable when the account loses the capability
  * (the switch goes off, or this browser's sign-in is gone). The sender still signs nothing without it.
  */
-export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: EthereumPurchaseEnv, { staysOnceSent = false, onBuySent }: { staysOnceSent?: boolean; onBuySent?: () => void } = {}): EthereumPurchaseView {
+export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: EthereumPurchaseEnv, { staysOnceSent = false, onBuySent }: { staysOnceSent?: boolean; onBuySent?: (hash: string, through: boolean) => void } = {}): EthereumPurchaseView {
   const capable = useEthereumByEmail();
   const wallet = useShopWallet();
   const account = wallet.session.kind === "web2" ? wallet.session.account : null;
@@ -174,7 +177,8 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     if (!store || !tell || watchedForBuy.has(store)) return;
     watchedForBuy.add(store);
     store.subscribe(() => {
-      if (buySent(store.snapshot().send)) tell();
+      const { send, txUrlHash } = store.snapshot();
+      if (txUrlHash !== null && buySent(send)) tell(txUrlHash, send?.kind === "complete");
     });
   }, [store]);
   useEffect(() => {
@@ -212,6 +216,7 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     halfway: view.halfway,
     recordMax: view.recordMax,
     sentHere: view.sentHere,
+    txHash: view.txUrlHash,
     txUrl: view.txUrlHash && chainId !== null ? explorerTxUrl(chainId, view.txUrlHash) : null,
     mustStayOpen: view.mustStayOpen,
     busy: view.busy,
