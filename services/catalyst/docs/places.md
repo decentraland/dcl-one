@@ -22,7 +22,8 @@ authorized user on the isolated node. An operator can instead set
 `PLACES_DERIVE_FROM_CONTENT=true` to derive Places from all held Genesis scenes.
 A scene published on this node continues the imported place on its base parcel,
 else the one with its exact footprint: it keeps that id, and stays disabled if
-the place was. Any other enabled import on its parcels ends as `overwritten`.
+the place was. Any other enabled import on its parcels ends as `overwritten`. Nobody is told of
+one that the scene replaced more than a day ago.
 While the stored `scene.json` of a scene cannot be read, the imports on its
 parcels stay as they are. When a scene that continues a place is unpublished, the
 place is disabled as `undeployment`, and the next scene there continues it again.

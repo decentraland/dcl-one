@@ -449,14 +449,39 @@ const RETIRE_REPLACED: &str = r#"
     RETURNING p.id, p.base_position, p.title, p.raw->'positions' AS positions
 "#;
 
-async fn retire(conn: &mut PgConnection, replaced: &[String]) -> sqlx::Result<Vec<Pruned>> {
+/// How long ago a scene may have replaced an import and still be news to who
+/// is told of a removal.
+const NEWS: chrono::TimeDelta = chrono::TimeDelta::days(1);
+
+/// Keeps the removals that this transaction queued for the places `$1` from
+/// telling anybody. Their cleanup runs as for any other.
+const WITHOUT_NOTICE: &str = "
+    UPDATE explore.place_removal_pending SET notify = false
+    WHERE place_id = ANY($1::text[]) AND cleaned_at IS NULL
+      AND xmin = pg_current_xact_id()::xid";
+
+/// `news` are the ones of `replaced` whose people are told.
+async fn retire(
+    conn: &mut PgConnection,
+    replaced: &[String],
+    news: &[String],
+) -> sqlx::Result<Vec<Pruned>> {
     if replaced.is_empty() {
         return Ok(Vec::new());
     }
-    sqlx::query_as(RETIRE_REPLACED)
+    let ended: Vec<Pruned> = sqlx::query_as(RETIRE_REPLACED)
         .bind(replaced)
-        .fetch_all(conn)
-        .await
+        .fetch_all(&mut *conn)
+        .await?;
+    let old: Vec<&str> = ended
+        .iter()
+        .map(|place| place.id.as_str())
+        .filter(|id| !news.iter().any(|new| new == id))
+        .collect();
+    if !old.is_empty() {
+        sqlx::query(WITHOUT_NOTICE).bind(old).execute(conn).await?;
+    }
+    Ok(ended)
 }
 
 /// Every raw key an operator writes outside this rebuild has to be named in the
@@ -1244,6 +1269,7 @@ async fn derive_catalogue(
     // The imports that the pass ends. The ones on the parcels of a scene that
     // could not be read wait for the pass that lists that scene.
     let mut replaced = Vec::new();
+    let mut news = Vec::new();
     loop {
         // Bound lock waits on both wake reads, releasing the transaction
         // before storage I/O. Full walks keep their ordinary pooled reads.
@@ -1356,6 +1382,9 @@ async fn derive_catalogue(
         for (deployment, mut place, entity, hash, meta, deployed_at) in candidates {
             place.raw["entity_id"] = json!(entity);
             replaced.extend_from_slice(&place.replaces);
+            if place.deployed_at > Some(started - NEWS) {
+                news.extend_from_slice(&place.replaces);
+            }
             if let (Some(storage), Some(hash)) = (storage, hash) {
                 let previous = cached
                     .get(&place.id)
@@ -1426,7 +1455,7 @@ async fn derive_catalogue(
             write_page(&mut tx, page, pass.as_mut()).await?;
             let mut deleted = prune(&mut tx, PRUNE_DEPARTED, started, &remove).await?;
             delta.next.spare_unread(&mut replaced);
-            deleted.extend(retire(&mut tx, &replaced).await?);
+            deleted.extend(retire(&mut tx, &replaced, &news).await?);
             let pruned = deleted.len();
             if let Some(pass) = pass.as_mut() {
                 pass.pruned(&mut tx, deleted).await?;
@@ -1488,7 +1517,7 @@ async fn derive_catalogue(
     }
     scanned.spare_unread(&mut replaced);
     let mut tx = pool.begin().await?;
-    let mut ended = retire(&mut tx, &replaced).await?;
+    let mut ended = retire(&mut tx, &replaced, &news).await?;
     ended.extend(prune(&mut tx, PRUNE, started, &kept).await?);
     let mut pruned = u64::try_from(ended.len()).unwrap_or(u64::MAX);
     if let Some(pass) = pass.as_mut() {
@@ -5144,6 +5173,12 @@ mod tests {
         import("twin", "19,1", &["19,1"], None).await;
         publish("scene-j", "19,1", &["19,1"]).await;
         sqlx::query(
+            "UPDATE content.deployments SET entity_timestamp = now() - interval '2 days' WHERE entity_id = 'scene-j'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
             "INSERT INTO explore.place (id, base_position, raw, fetched_at, origin)
              VALUES ($1, '19,1', '{\"source\": \"content\", \"local\": true, \"positions\": [\"19,1\"]}',
                      timezone('UTC', now()) - interval '1 day', 'local')",
@@ -5220,6 +5255,16 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(ended, ["ended", "replaced", "twin"]);
+        // Both are cleaned up; only the replacement of today is told.
+        let told: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT place_id, notify FROM explore.place_removal_pending
+             WHERE place_id = ANY($1) ORDER BY place_id",
+        )
+        .bind(["replaced", "twin"].as_slice())
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(told, [("replaced".into(), true), ("twin".into(), false)]);
 
         // A redeployment keeps the id, and an unpublished scene leaves nothing listed
         // (its row stays, disabled).

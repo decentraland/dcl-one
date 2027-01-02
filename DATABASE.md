@@ -15986,6 +15986,8 @@ Missing external authority leaves `recipients_resolved=false` with the frozen
 evidence unchanged; a saved owner alone is never a complete set.
 Retries reuse the complete set and original event time. Initial historical
 feed seeding sets `notify=false`, retaining cleanup without sending old notices.
+So does the derive, in the transaction that ends an import, when every scene
+that replaced it was deployed more than a day before.
 
 The catalogue legs keep `removal_admin_keys` as exact local evidence. Before
 final scene retirement, Explore snapshots currently active identity keys when
