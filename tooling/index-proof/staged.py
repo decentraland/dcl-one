@@ -56,7 +56,8 @@ def lean():
     sequence(rust(RUNTIME / 'walker.rs'), 'before.number == to',
              'check_coverage(from, to, window.reached, &window.logs)?',
              'let reached = if window.reached == to { None } else {',
-             'header.value.number == window.reached', 'before.same_block(&after.value)',
+             'header.value.number == window.reached', 'end.same_block(&again.value)',
+             'before.same_block(&after.value)',
              'let header = reached.unwrap_or(after.value);', 'check_end_evidence(&window.logs, &times.value, &header)?', 'Ok(VerifiedWindow',
              'hash.eq_ignore_ascii_case(&header.hash)', 'hex_to_i64(timestamp) == Some(header.timestamp)',
              '*time == header.timestamp')

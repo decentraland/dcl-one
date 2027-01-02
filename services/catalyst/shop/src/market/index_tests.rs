@@ -8380,6 +8380,37 @@ async fn the_window_end_supplies_only_missing_times_for_its_own_hash() {
     }
 }
 
+/// The cursor stores the hash of a shortened window's end, which no log here
+/// confirms. One answer from another branch would read as a reorg next time
+/// and take the publication down.
+#[tokio::test]
+async fn one_stray_header_at_the_end_of_a_short_window_is_not_stored() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let ix = TradeEventsIndex::mainnet(ChainNet::Matic);
+    // The second window of 100 blocks.
+    let end = ix.start_block() + 199;
+    let chain = FakeChain::new(end + 200, vec![], 100, 100);
+    let url = serve(chain.clone()).await;
+    let st = state_over(db.pool.clone(), &url, index_settings(50, 1_000), false);
+    let stray = format!("0x{}", "ee".repeat(32));
+    chain.first_header_hash.lock().insert(end, stray);
+    let first = try_pass(&st, &url, &ix).await;
+    assert!(
+        chain.first_header_hash.lock().is_empty(),
+        "the stray was read"
+    );
+    let error = format!("{:#}", first.unwrap_err());
+    assert!(error.contains("two hashes"), "{error}");
+    let second = try_pass(&st, &url, &ix).await.unwrap();
+    assert!(
+        second.published && second.reorg_rewound_to.is_none(),
+        "{second:?}"
+    );
+    db.drop().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn concurrent_timestamp_fallbacks_share_multiple_http_batches_only_when_enabled() {
     let http = crate::http::Outbound::for_tests();
@@ -10617,13 +10648,14 @@ async fn a_populated_backfill_end_needs_matching_independent_evidence() {
     let verified = walker::read_window(&source, 5, 8, &groups, &mut chunk, &mut None, None)
         .await
         .unwrap();
-    assert_eq!((verified.requests, verified.times[&6]), (5, time_of(6)));
+    assert_eq!((verified.requests, verified.times[&6]), (6, time_of(6)));
     assert_eq!(
         *chain.calls.lock(),
         [
             "header 8",
             "logs 5..8 x1",
             "logs 5..6 x1",
+            "header 6",
             "header 6",
             "header 8"
         ]

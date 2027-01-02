@@ -34,6 +34,7 @@ test-support = ["catalyst-shared/test-support", "catalyst-chain-index/test-suppo
 catalyst-shared = { path = "../shared", features = ["test-support"] }
 catalyst-chain-index = { path = "../chain-index", features = ["test-support"] }
 catalyst-db = { path = "../db", features = ["test-support"] }
+dcl-metrics.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 

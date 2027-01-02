@@ -12,8 +12,8 @@ use crate::rpc::{BlockHeader, RpcLog, hex_to_i64};
 /// The end hash is accepted only after the closing witness. A stable window
 /// with a changed predecessor sets `diverged`. The caller must recover
 /// before committing any returned logs. When adding verification fields,
-/// audit `shop::market::chain_walk` and `shop::market::chain_group`. Both
-/// destructure the result with `..`.
+/// audit `shop::market::chain_walk`, `shop::market::chain_group` and
+/// `land_authz::indexer`, which each read only the fields they know.
 #[non_exhaustive]
 pub struct VerifiedWindow {
     pub window: Window,
@@ -217,6 +217,18 @@ pub async fn read_window(
         requests += read.requests;
         read.value
     });
+    // The closing header says nothing about a shortened end, whose hash becomes
+    // the cursor's. Read from one node on another branch, it would make the
+    // chain's own hash look like a reorg.
+    if let Some(end) = &reached {
+        let again = source.header(end.number).await?;
+        requests += again.requests;
+        anyhow::ensure!(
+            end.same_block(&again.value),
+            "block {} answered two hashes or times",
+            end.number
+        );
+    }
     // A fresh closing observation must follow every successful interior read.
     let after = source.header(to).await?;
     requests += after.requests;
@@ -484,7 +496,15 @@ mod tests {
             time_requests: 1,
             fail_times,
             predecessor_ms: Some(predecessor_ms),
-            headers: Mutex::new([at(6, "prefix"), at(1, "previous"), at(9, "tip")].into()),
+            headers: Mutex::new(
+                [
+                    at(6, "prefix"),
+                    at(1, "previous"),
+                    at(6, "prefix"),
+                    at(9, "tip"),
+                ]
+                .into(),
+            ),
         }
     }
 
@@ -503,10 +523,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn shortened_window_closes_after_the_slower_lane() {
-        for (predecessor_ms, expected) in [(100, 400), (500, 600)] {
+        for (predecessor_ms, expected) in [(100, 500), (500, 700)] {
             let source = shortened_source(predecessor_ms, false);
             let start = tokio::time::Instant::now();
-            assert_eq!(shortened(&source).await.unwrap().requests, 7);
+            assert_eq!(shortened(&source).await.unwrap().requests, 8);
             assert!((expected..expected + 10).contains(&start.elapsed().as_millis()));
         }
     }
@@ -518,7 +538,7 @@ mod tests {
         let error = shortened(&source).await.err().unwrap();
         assert!(format!("{error:#}").contains("times unavailable"));
         assert!((300..310).contains(&start.elapsed().as_millis()));
-        assert_eq!(source.headers.lock().unwrap().len(), 1);
+        assert_eq!(source.headers.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -587,6 +607,7 @@ mod tests {
                     at(9, "tip"),
                     at(6, "prefix"),
                     at(1, "replacement"),
+                    at(6, "prefix"),
                     at(9, "tip"),
                 ]
                 .into(),
@@ -606,9 +627,26 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(read.header, header(6, "prefix"));
-        assert_eq!(read.requests, 7);
+        assert_eq!(read.requests, 8);
         assert!(read.diverged);
         assert_eq!(finalized, Some(header(10, "later")));
+    }
+
+    /// No log or closing header witnesses the end of a shortened range. One
+    /// answer from another branch must not become a cursor's hash.
+    #[tokio::test]
+    async fn a_shortened_end_that_answers_two_hashes_rejects_the_window() {
+        for hashes in [["stray", "prefix"], ["prefix", "stray"]] {
+            let source = Source {
+                reached: 6,
+                headers: Mutex::new([at(6, hashes[0]), at(6, hashes[1]), at(9, "tip")].into()),
+                ..Default::default()
+            };
+            let opening = &mut Some(header(9, "tip"));
+            let result = read_window(&source, 2, 9, &[], &mut 1, opening, None).await;
+            let error = result.err().expect("a hash of two answers").to_string();
+            assert!(error.contains("two hashes"), "{error}");
+        }
     }
 
     #[test]

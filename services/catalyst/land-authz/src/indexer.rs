@@ -737,7 +737,7 @@ pub(crate) async fn fill_token_times_while(
 }
 
 /// The widest block range one transfer-repair read asks for; the endpoint
-/// may narrow it ([`Rpc::get_logs_bounded`]).
+/// may narrow it ([`checked_logs`]).
 pub const TRANSFER_REPAIR_WINDOW: u64 = 50_000;
 
 /// The three `Transfer` shapes, the only logs the transfer repair reads.

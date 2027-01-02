@@ -134,8 +134,10 @@ pub trait LogSource: Send + Sync {
         sent.fetch_add(w.requests, Ordering::SeqCst);
         Ok(w)
     }
-    /// A historical RPC window with a hard send ceiling. Sources without a
-    /// bounded transport can leave the optional replay pending.
+    /// A window read from the RPC with at most `budget` requests: LAND's walk
+    /// and transfer repair, and the Shop's repair of old sales. A source
+    /// without a bounded transport answers [`RpcError::Budget`], which leaves
+    /// the read for a later pass.
     async fn archive_window(
         &self,
         from: u64,

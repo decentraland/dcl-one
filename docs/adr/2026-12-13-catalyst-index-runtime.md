@@ -117,6 +117,8 @@ flowchart TB
   checkpoint header must match the requested height. At the end of the
   returned prefix, even if shortened, every supplied log hash and
   timestamp and the resolved block time must agree with the end header.
+  The header of a shortened end is read twice and both answers must agree,
+  since the closing header says nothing about it.
   A contradiction stops the read before routing or publication. The
   [router](../../services/catalyst/chain-index/src/runtime/routing.rs)
   combines compatible filters and returns an ordered log batch per member.
@@ -239,9 +241,9 @@ checks whether the projections can share this window.
    `walker::read_window`. The reader checks the returned prefix and the
    headers around the read. After coverage validation the checkpoint
    header can overlap timestamp resolution and the shortened prefix header.
-   The reader fetches the closing header after both lanes finish. If the
-   checkpoint hash has changed, Shop withdraws each affected publication
-   and schedules independent recovery.
+   After both lanes finish, the reader repeats the shortened prefix header and
+   fetches the closing header. If the checkpoint hash has changed, Shop
+   withdraws each affected publication and schedules independent recovery.
 3. On a matching branch, `routing::route` tests each log against the
    original filters in the same member order. A transfer matching both
    reaches both. A sale matching only Sales reaches Sales.

@@ -2131,6 +2131,8 @@ struct FakeChain {
     hold_next_logs: AtomicBool,
     logs_held: tokio::sync::Notify,
     release_logs: tokio::sync::Notify,
+    /// Requests for logs time out at the gateway.
+    logs_unavailable: AtomicBool,
     /// Header requests for blocks in `header_block_from..header_block_until`
     /// wait for `header_release`.
     header_block_from: AtomicU64,
@@ -2177,6 +2179,7 @@ impl FakeChain {
             hold_next_logs: AtomicBool::new(false),
             logs_held: Default::default(),
             release_logs: Default::default(),
+            logs_unavailable: AtomicBool::new(false),
             header_block_from: AtomicU64::new(u64::MAX),
             header_block_until: AtomicU64::new(u64::MAX),
             fork_from: AtomicU64::new(u64::MAX),
@@ -2231,6 +2234,9 @@ async fn rpc(
     axum::Json(body): axum::Json<Value>,
 ) -> axum::response::Response {
     chain.requests.fetch_add(1, Ordering::SeqCst);
+    if chain.logs_unavailable.load(Ordering::SeqCst) && body.to_string().contains("eth_getLogs") {
+        return StatusCode::GATEWAY_TIMEOUT.into_response();
+    }
     if let Some(batch) = body.as_array() {
         if batch.iter().any(|request| {
             chain.header_gated(hex_to_i64(request["params"][0].as_str().unwrap()).unwrap() as u64)
@@ -2614,7 +2620,7 @@ async fn the_indexer_catches_up_under_a_budget_resumes_after_a_kill_and_publishe
         "{out:?}"
     );
     assert_eq!(out.rpc_sends, chain.requests.load(Ordering::SeqCst));
-    assert_eq!(out.rpc_sends, 6, "head, two log attempts and three headers");
+    assert_eq!(out.rpc_sends, 7, "head, two log attempts and four headers");
     let row = cursor(&db.pool, NETWORK_MAINNET).await.unwrap().unwrap();
     assert_eq!(row.last_block, out.indexed_to);
     assert!(
@@ -4663,7 +4669,21 @@ async fn a_filter_of_both_registries_is_tried_again_after_a_refusal() {
     db.drop().await;
 }
 
-/// The operator needs the blocks to check an endpoint's answer by hand.
+/// The refusals that the shared RPC client counted while `read` ran.
+async fn refusals_of<T>(read: impl Future<Output = T>) -> (T, String) {
+    let recorder = dcl_metrics::Registry::new(&[crate::chain_index::rpc::FAMILIES])
+        .unwrap()
+        .builder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap()
+        .build_recorder();
+    let recording = dcl_metrics::set_default_local_recorder(&recorder);
+    let out = read.await;
+    drop(recording);
+    (out, recorder.handle().render())
+}
+
+/// The operator needs the blocks to check an endpoint's answer by hand, and
+/// the alert its own reason.
 #[tokio::test]
 async fn an_unreadable_answer_names_the_blocks_it_was_for() {
     let Some(db) = ScratchDb::create().await else {
@@ -4676,9 +4696,33 @@ async fn an_unreadable_answer_names_the_blocks_it_was_for() {
     settings.rpc_url = Some(serve(chain.clone()).await);
     let state = state_over(db.pool.clone(), settings);
     let (_jobs, ctx) = job_ctx().await;
-    let error = indexer::run_pass(&state, &ctx).await.unwrap_err();
+    let (pass, counted) = refusals_of(indexer::run_pass(&state, &ctx)).await;
+    let error = format!("{:#}", pass.unwrap_err());
     let named = format!("reading blocks {START}..={}: invalid log", START + 300);
-    assert!(format!("{error:#}").contains(&named), "{error:#}");
+    assert!(error.contains(&named), "{error}");
+    let one = r#"catalyst_chain_rpc_refusals_total{reason="land_log_coverage"} 1"#;
+    assert!(counted.contains(one), "{counted}");
+    db.drop().await;
+}
+
+/// A log read that the endpoint's gateway fails names its blocks too.
+#[tokio::test]
+async fn a_failed_log_read_names_the_blocks_it_was_for() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let chain = FakeChain::new(START + 300, vec![], 1000, u64::MAX);
+    chain.logs_unavailable.store(true, Ordering::SeqCst);
+    let mut settings = Settings::for_tests();
+    settings.rpc_url = Some(serve(chain.clone()).await);
+    let state = state_over(db.pool.clone(), settings);
+    let (_jobs, ctx) = job_ctx().await;
+    let error = indexer::run_pass(&state, &ctx).await.unwrap_err();
+    let named = format!("reading blocks {START}..={}: ", START + 300);
+    assert!(
+        matches!(error.downcast_ref(), Some(indexer::IndexError::Transport(said)) if said.contains(&named)),
+        "{error:#}"
+    );
     db.drop().await;
 }
 

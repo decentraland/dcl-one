@@ -2166,6 +2166,7 @@ dependencies = [
  "catalyst-shared",
  "chrono",
  "dcl-http",
+ "dcl-metrics",
  "parking_lot",
  "serde",
  "serde_json",
