@@ -387,7 +387,6 @@ struct SettingsRow {
     notify_by_browser: bool,
     permissions: Value,
     permissions_granted: bool,
-    created_at: NaiveDateTime,
 }
 
 fn granted_permissions(permissions: &Value, granted: bool) -> Vec<String> {
@@ -404,13 +403,14 @@ fn granted_permissions(permissions: &Value, granted: bool) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Applies `patch` to `target`'s row (locked, or the defaults when absent)
-/// with the old email lifecycle (`updateMyProfileSettings.ts:33-63`): the
-/// body's `email_verified: true` is discarded, a changed email is unverified
-/// and loses `notify_by_email`, `email_verified: false` on the same email
-/// un-verifies it, no email clears both marks; a `permissions` value becomes
-/// authority (`permissions_granted`). Answers the stored settings and whether
-/// the effective permission set changed (the old Slack trigger,
+/// Applies `patch` to `target`'s row (locked, and created with the defaults
+/// when absent) with the old email lifecycle
+/// (`updateMyProfileSettings.ts:33-63`): the body's `email_verified: true` is
+/// discarded, a changed email is unverified and loses `notify_by_email`,
+/// `email_verified: false` on the same email un-verifies it, no email clears
+/// both marks; a `permissions` value becomes authority
+/// (`permissions_granted`). Answers the stored settings and whether the
+/// effective permission set changed (the old Slack trigger,
 /// `updateProfileSettings.ts:31-33,43-48`).
 async fn save_settings(
     conn: &mut PgConnection,
@@ -419,28 +419,30 @@ async fn save_settings(
 ) -> Result<(Value, bool), ApiError> {
     let target = target.to_ascii_lowercase();
     let now = Utc::now().naive_utc();
-    let existing: Option<SettingsRow> = sqlx::query_as(
-        "SELECT email, email_verified, email_verified_at, email_updated_at, use_local_time, notify_by_email, \
-                notify_by_browser, permissions, permissions_granted, created_at \
-         FROM explore.event_profile_settings WHERE \"user\" = $1 FOR UPDATE",
+    // A first write inserts the default row's `created_at` and `updated_at`
+    // (both the epoch) and answers them; the old service spread
+    // `findOrGetDefault` / `getDefault` into the new row and never bumped
+    // `updated_at` (`updateMyProfileSettings.ts:28-35,66-71`,
+    // `updateProfileSettings.ts:24-31`, `types.ts:25-26`). Fixture
+    // `events.profiles.me_patch_success`. The update that changes nothing locks
+    // the row that is there, so two first writes take turns.
+    let existing: SettingsRow = sqlx::query_as(
+        "INSERT INTO explore.event_profile_settings (\"user\", created_at, updated_at) VALUES ($1, 'epoch', 'epoch') \
+         ON CONFLICT (\"user\") DO UPDATE SET \"user\" = EXCLUDED.\"user\" \
+         RETURNING email, email_verified, email_verified_at, email_updated_at, use_local_time, notify_by_email, \
+                   notify_by_browser, permissions, permissions_granted",
     )
     .bind(&target)
-    .fetch_optional(&mut *conn)
+    .fetch_one(&mut *conn)
     .await?;
-    let previous = existing.as_ref().map(|row| {
-        (
-            row.email.clone(),
-            granted_permissions(&row.permissions, row.permissions_granted),
-        )
-    });
-    let (previous_email, previous_permissions) = previous.unwrap_or_default();
+    let previous_email = existing.email;
+    let previous_permissions =
+        granted_permissions(&existing.permissions, existing.permissions_granted);
     let mut email = patch.email.clone().or_else(|| previous_email.clone());
-    let mut email_verified = existing.as_ref().is_some_and(|row| row.email_verified);
-    let mut email_verified_at = existing.as_ref().and_then(|row| row.email_verified_at);
-    let mut email_updated_at = existing.as_ref().and_then(|row| row.email_updated_at);
-    let mut notify_by_email = patch
-        .notify_by_email
-        .unwrap_or_else(|| existing.as_ref().is_some_and(|row| row.notify_by_email));
+    let mut email_verified = existing.email_verified;
+    let mut email_verified_at = existing.email_verified_at;
+    let mut email_updated_at = existing.email_updated_at;
+    let mut notify_by_email = patch.notify_by_email.unwrap_or(existing.notify_by_email);
     if email.as_deref().is_some_and(str::is_empty) {
         email = None;
     }
@@ -461,40 +463,19 @@ async fn save_settings(
         email_updated_at = Some(now);
         notify_by_email = false;
     }
-    let use_local_time = patch
-        .use_local_time
-        .unwrap_or_else(|| existing.as_ref().is_none_or(|row| row.use_local_time));
+    let use_local_time = patch.use_local_time.unwrap_or(existing.use_local_time);
     let notify_by_browser = patch
         .notify_by_browser
-        .unwrap_or_else(|| existing.as_ref().is_some_and(|row| row.notify_by_browser));
+        .unwrap_or(existing.notify_by_browser);
     let (permissions, granted) = match &patch.permissions {
         Some(permissions) => (json!(permissions), true),
-        None => existing
-            .as_ref()
-            .map(|row| (row.permissions.clone(), row.permissions_granted))
-            .unwrap_or_else(|| (json!([]), false)),
+        None => (existing.permissions, existing.permissions_granted),
     };
-    // A first write inserts the default row's `created_at` and `updated_at`
-    // (both the epoch) and answers them; the old service spread
-    // `findOrGetDefault` / `getDefault` into the new row and never bumped
-    // `updated_at` (`updateMyProfileSettings.ts:28-35,66-71`,
-    // `updateProfileSettings.ts:24-31`, `types.ts:25-26`). Fixture
-    // `events.profiles.me_patch_success`.
-    let created_at = existing
-        .as_ref()
-        .map(|row| row.created_at)
-        .unwrap_or(DateTime::UNIX_EPOCH.naive_utc());
     sqlx::query(
-        r#"INSERT INTO explore.event_profile_settings
-               ("user", email, email_verified, email_verified_at, email_updated_at, use_local_time, notify_by_email,
-                notify_by_browser, permissions, permissions_granted, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-           ON CONFLICT ("user") DO UPDATE SET
-               email = EXCLUDED.email, email_verified = EXCLUDED.email_verified,
-               email_verified_at = EXCLUDED.email_verified_at, email_updated_at = EXCLUDED.email_updated_at,
-               use_local_time = EXCLUDED.use_local_time, notify_by_email = EXCLUDED.notify_by_email,
-               notify_by_browser = EXCLUDED.notify_by_browser, permissions = EXCLUDED.permissions,
-               permissions_granted = EXCLUDED.permissions_granted"#,
+        r#"UPDATE explore.event_profile_settings SET
+               email = $2, email_verified = $3, email_verified_at = $4, email_updated_at = $5, use_local_time = $6,
+               notify_by_email = $7, notify_by_browser = $8, permissions = $9, permissions_granted = $10
+           WHERE "user" = $1"#,
     )
     .bind(&target)
     .bind(&email)
@@ -506,8 +487,6 @@ async fn save_settings(
     .bind(notify_by_browser)
     .bind(&permissions)
     .bind(granted)
-    .bind(created_at)
-    .bind(DateTime::UNIX_EPOCH.naive_utc())
     .execute(&mut *conn)
     .await?;
     let changed = patch.permissions.as_ref().is_some_and(|after| {
@@ -1141,13 +1120,14 @@ async fn apply_schedule(
         },
     )
     .await?;
-    sqlx::query(
-        r#"INSERT INTO explore.schedules_local (id, name, description, image, theme, background, active_since, active_until, active, created_at, updated_at)
+    let row: Value = sqlx::query_scalar(
+        r#"INSERT INTO explore.schedules_local AS s (id, name, description, image, theme, background, active_since, active_until, active, created_at, updated_at)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
            ON CONFLICT (id) DO UPDATE SET
                name = EXCLUDED.name, description = EXCLUDED.description, image = EXCLUDED.image, theme = EXCLUDED.theme,
                background = EXCLUDED.background, active_since = EXCLUDED.active_since, active_until = EXCLUDED.active_until,
-               active = EXCLUDED.active, updated_at = EXCLUDED.updated_at"#,
+               active = EXCLUDED.active, updated_at = EXCLUDED.updated_at
+           RETURNING to_jsonb(s)"#,
     )
     .bind(&id)
     .bind(&m.name)
@@ -1159,16 +1139,11 @@ async fn apply_schedule(
     .bind(at(m.active_until))
     .bind(m.active)
     .bind(now)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
     state.schedules.invalidate();
-    let schedule = state
-        .schedules
-        .get(&id)
-        .await?
-        .ok_or_else(|| ApiError::internal("schedule vanished after write"))?;
-    Ok(Json(json!(ApiData::ok(schedule))))
+    Ok(Json(json!(ApiData::ok(stored_schedule(row)?))))
 }
 
 /// The stored row as `pick(schedule, keys)` (`Schedule/routes.ts:91`).
@@ -1269,9 +1244,9 @@ async fn apply_legacy_schedule(
     .await?;
     let answer = match existing {
         None => {
-            sqlx::query(
-                "INSERT INTO explore.schedules_local (id,name,description,image,theme,background,active_since,active_until,active) \
-                 VALUES ($1,$2,$3,$4,NULL,$5,$6,$7,$8)",
+            let row: Value = sqlx::query_scalar(
+                "INSERT INTO explore.schedules_local AS s (id,name,description,image,theme,background,active_since,active_until,active) \
+                 VALUES ($1,$2,$3,$4,NULL,$5,$6,$7,$8) RETURNING to_jsonb(s)",
             )
             .bind(&id)
             .bind(patch.name.as_deref().unwrap_or_default())
@@ -1281,9 +1256,9 @@ async fn apply_legacy_schedule(
             .bind(patch.active_since.map(|at| at.naive_utc()))
             .bind(patch.active_until.map(|at| at.naive_utc()))
             .bind(patch.active.unwrap_or(true))
-            .execute(&mut *tx)
+            .fetch_one(&mut *tx)
             .await?;
-            None
+            json!(stored_schedule(row)?)
         }
         Some(stored) => {
             let merged = merge_schedule(&stored, &patch);
@@ -1308,22 +1283,12 @@ async fn apply_legacy_schedule(
             .bind(merged.get("active").and_then(Value::as_bool).unwrap_or(true))
             .execute(&mut *tx)
             .await?;
-            Some(Value::Object(merged))
+            Value::Object(merged)
         }
     };
     tx.commit().await?;
     state.schedules.invalidate();
-    match answer {
-        Some(merged) => Ok(ok(merged)),
-        None => {
-            let schedule = state
-                .schedules
-                .get(&id)
-                .await?
-                .ok_or_else(|| ApiError::internal("schedule vanished after write"))?;
-            Ok(Json(json!(ApiData::ok(schedule))))
-        }
-    }
+    Ok(ok(answer))
 }
 
 /// A `to_jsonb(schedules_local)` row as the record the reads answer.
@@ -1897,6 +1862,53 @@ mod tests {
         assert!(!is_email("@example.org"));
     }
 
+    /// The second of two first writes waits for the other one and keeps what it set.
+    #[tokio::test]
+    async fn two_first_settings_writes_at_once_keep_both_changes() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let user = address(&Wallet::random());
+        let grant = SettingsPatch {
+            permissions: Some(vec!["edit_any_event".into()]),
+            ..SettingsPatch::default()
+        };
+        let email = SettingsPatch {
+            email: Some("someone@example.org".into()),
+            ..SettingsPatch::default()
+        };
+        let mut first = pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *first)
+            .await
+            .unwrap();
+        save_settings(&mut first, &user, &grant).await.unwrap();
+        let second = tokio::spawn({
+            let (pool, user) = (pool.clone(), user.clone());
+            async move {
+                let mut tx = pool.begin().await.unwrap();
+                let (saved, _) = save_settings(&mut tx, &user, &email).await.unwrap();
+                tx.commit().await.unwrap();
+                saved
+            }
+        });
+        let waits = crate::shared::test_wait::until(async || {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(pid)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        })
+        .await;
+        assert!(waits, "the second write waits for the first");
+        first.commit().await.unwrap();
+        let saved = second.await.unwrap();
+        assert_eq!(saved["email"], "someone@example.org");
+        assert_eq!(saved["permissions"], json!(["edit_any_event"]));
+    }
+
     /// A plain signed fetch without `x-identity-metadata`
     /// writes; a signed `body_sha256` must match (400) and a signed `nonce`
     /// is replay-protected (409); every write is audited once.
@@ -2208,6 +2220,66 @@ mod tests {
         }
         let audits: i64 = sqlx::query_scalar("SELECT count(*) FROM explore.signed_actions WHERE signer=$1 AND action_type='ScheduleUpsert'").bind(&signer).fetch_one(&pool).await.unwrap();
         assert_eq!(audits, 8, "only authorized creates and patches are applied");
+    }
+
+    /// A list read before the write can come back into the memo after it, as
+    /// the other thread here does all the time; the answer is the written row.
+    #[tokio::test]
+    async fn a_created_schedule_is_answered_from_its_row() {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let editor = moderator(&pool).await;
+        let state = Arc::new(crate::ExploreState::new(
+            pool.clone(),
+            crate::Settings {
+                user_writes_enabled: true,
+                operator_writes_enabled: true,
+                ..crate::Settings::for_tests()
+            },
+            None,
+        ));
+        let app = crate::router(state.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        let older = std::thread::spawn({
+            let stop = stop.clone();
+            move || {
+                while !stop.load(Relaxed) {
+                    state.schedules.keep(vec![]);
+                    std::thread::yield_now();
+                }
+            }
+        });
+        let mut answers = Vec::new();
+        for round in 0..30 {
+            let now = Utc::now().timestamp();
+            let name = format!("Season {round}");
+            let message: ScheduleUpsert = serde_json::from_value(
+                json!({"name":name,"active_since":now,"active_until":now+3600,"signed_at":now}),
+            )
+            .unwrap();
+            let envelope = serde_json::to_value(catalyst_fed::test_support::sign(
+                &editor,
+                catalyst_fed::domains::events(),
+                message,
+                now,
+            ))
+            .unwrap();
+            let plain = json!({"name":name,"active_since":"2031-01-01T00:00:00Z","active_until":"2031-02-01T00:00:00Z"});
+            for body in [plain, envelope] {
+                let (metadata, path) = (with_nonce(&body), "/api/schedules");
+                let answer = call_with(&app, &editor, "post", path, Some(&body), &metadata).await;
+                answers.push((name.clone(), answer));
+            }
+        }
+        stop.store(true, Relaxed);
+        older.join().unwrap();
+        for (name, (status, body)) in answers {
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            assert_eq!(body["data"]["name"], name);
+            assert!(body["data"]["created_at"].is_string(), "{body}");
+        }
     }
 
     /// The signed envelope passes the asset checks of the JSON body: an

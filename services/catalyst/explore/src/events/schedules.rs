@@ -81,6 +81,12 @@ impl SchedulesComponent {
             .clear();
     }
 
+    /// Keeps `list` as a read that began before the last write does.
+    #[cfg(test)]
+    pub(super) fn keep(&self, list: Vec<ScheduleRecord>) {
+        cache_put(&self.cache, "all".to_string(), list, SCHEDULE_CACHE_TTL);
+    }
+
     /// Every schedule row, in the old order (`active_since`, then id).
     pub async fn all(&self) -> Result<Vec<ScheduleRecord>, ApiError> {
         if let Some(list) = cache_get(&self.cache, "all") {
