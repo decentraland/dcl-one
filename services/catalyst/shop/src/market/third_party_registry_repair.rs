@@ -1,8 +1,8 @@
 //! Classify old provider versions without withdrawing the current registry.
 //! Checkpoints near the head are the only ones kept, so an old event has none
 //! of its own. The archive must hold every one in the window, at its provider
-//! and block time, in blocks whose headers match the logs, between two reads
-//! of the published tip.
+//! and block time and with a review's own approval and root, in blocks whose
+//! headers match the logs, between two reads of the published tip.
 
 use std::time::Duration;
 
@@ -11,7 +11,7 @@ use sqlx::PgPool;
 
 use super::{Change, LogSource, Owner, ThirdPartyRegistryIndex, decode, log_group, valid_id};
 use crate::chain_index::rpc::RpcError;
-use crate::market::chain_walk::{ChainIndex, INDEXER_THIRD_PARTY_REGISTRY, log_position};
+use crate::market::chain_walk::{ChainIndex, Fenced, INDEXER_THIRD_PARTY_REGISTRY, log_position};
 use crate::market::sale_history::{RepairAttempt, error_requests, remember_upper};
 
 /// The walk waits for a run's reads.
@@ -48,15 +48,17 @@ pub(super) async fn backfill_reviews(
     };
     let from = u64::try_from(from)?;
     let mut used = 0;
-    let full = from.saturating_add(window_blocks.saturating_sub(1));
-    // A run that was cut left a narrower end for the same range, in the column
-    // the sales repair uses on its own cursors.
+    let full = from
+        .saturating_add(window_blocks.saturating_sub(1))
+        .min(u64::try_from(head)?);
+    // The last run left a narrower end for this range when its reads were cut,
+    // or when it asked for less itself. The sales repair uses the same column
+    // on its own cursors.
     let to = upper
         .and_then(|upper| u64::try_from(upper).ok())
         .filter(|upper| *upper >= from)
-        .map_or(full, |upper| upper.min(full))
-        .min(u64::try_from(head)?);
-    let window = (from, to, remaining);
+        .map_or(full, |upper| upper.min(full));
+    let window = (from, to, full, remaining);
     match classify(index, pool, source, owner, (head, hash), window, &mut used).await {
         Ok(()) => Ok(used),
         Err(error) => {
@@ -73,23 +75,49 @@ pub(super) async fn backfill_reviews(
 /// The versions an archive window holds through `reached`, a column each.
 #[derive(Default)]
 struct Archived {
+    /// Where the log read ended. The request budget can end `reached` before.
+    answered: u64,
     reached: u64,
     blocks: Vec<i64>,
     logs: Vec<i32>,
     ids: Vec<String>,
-    reviews: Vec<bool>,
+    /// What each review sets. Another event has no approval.
+    approvals: Vec<Option<bool>>,
+    roots: Vec<Option<String>>,
     times: Vec<i64>,
 }
 
+/// Keep a narrower end for the next run. The caller reports the read that was
+/// cut, so only a lost lease is an error here.
+async fn narrow(
+    pool: &PgPool,
+    owner: &Owner,
+    from: u64,
+    to: u64,
+    upper: u64,
+) -> anyhow::Result<()> {
+    match remember_upper(pool, owner, from, to, upper).await {
+        Err(error)
+            if !error
+                .chain()
+                .any(|cause| cause.downcast_ref::<Fenced>().is_some()) =>
+        {
+            tracing::warn!(from, upper, error = %format!("{error:#}"), "registry review repair: the narrower range was not kept");
+            Ok(())
+        }
+        kept => kept,
+    }
+}
+
 /// One window, its requests added to `used`. When its reads are cut, the next
-/// run takes a narrower one.
+/// run takes a narrower one, and each answer lets the next one grow again.
 async fn classify(
     index: ThirdPartyRegistryIndex,
     pool: &PgPool,
     source: &dyn LogSource,
     owner: &Owner,
     (head, hash): (i64, String),
-    (from, to, remaining): (u64, u64, usize),
+    (from, to, full, remaining): (u64, u64, u64, usize),
     used: &mut usize,
 ) -> anyhow::Result<()> {
     let anchor = (u64::try_from(head)?, hash.as_str());
@@ -97,13 +125,13 @@ async fn classify(
     let found = match tokio::time::timeout(READ_TIMEOUT, reads).await {
         Ok(Err(error)) => {
             if let Some(RpcError::Budget { upper, .. }) = error.downcast_ref() {
-                remember_upper(pool, owner, from, to, *upper).await?;
+                narrow(pool, owner, from, to, *upper).await?;
             }
             return Err(error);
         }
         Ok(found) => found?,
         Err(late) => {
-            remember_upper(pool, owner, from, to, to).await?;
+            narrow(pool, owner, from, to, to).await?;
             return Err(late).context("registry review reads timed out");
         }
     };
@@ -129,20 +157,23 @@ async fn classify(
     );
     let missing: Option<(i64, i32)> = sqlx::query_as(
         "WITH fixed AS (
-             UPDATE shop.third_party_registry_event e SET is_review=a.is_review
-             FROM unnest($1::bigint[],$2::integer[],$3::text[],$4::boolean[],$5::bigint[])
-                 AS a(block_number,log_index,provider_id,is_review,block_time)
+             UPDATE shop.third_party_registry_event e SET is_review=a.approved IS NOT NULL
+             FROM unnest($1::bigint[],$2::integer[],$3::text[],$4::boolean[],$5::text[],$6::bigint[])
+                 AS a(block_number,log_index,provider_id,approved,root,block_time)
              WHERE (e.block_number,e.log_index,e.provider_id,e.block_time)
                    =(a.block_number,a.log_index,a.provider_id,a.block_time)
-               AND e.block_number BETWEEN $6 AND $7 AND e.is_review IS NULL
+               -- A review without a root keeps the provider's older one.
+               AND e.state @> jsonb_strip_nulls(jsonb_build_object('approved',a.approved,'root',a.root))
+               AND e.block_number BETWEEN $7 AND $8 AND e.is_review IS NULL
              RETURNING e.block_number,e.log_index
          )
          SELECT e.block_number,e.log_index FROM shop.third_party_registry_event e
-         WHERE e.block_number BETWEEN $6 AND $7 AND e.is_review IS NULL
+         WHERE e.block_number BETWEEN $7 AND $8 AND e.is_review IS NULL
            AND NOT EXISTS (SELECT 1 FROM fixed f WHERE (f.block_number,f.log_index)=(e.block_number,e.log_index))
          ORDER BY 1,2 LIMIT 1",
     )
-    .bind(found.blocks).bind(found.logs).bind(found.ids).bind(found.reviews).bind(found.times)
+    .bind(found.blocks).bind(found.logs).bind(found.ids)
+    .bind(found.approvals).bind(found.roots).bind(found.times)
     .bind(i64::try_from(from)?).bind(i64::try_from(found.reached)?)
     .fetch_optional(&mut *tx).await?;
     if let Some((block, log)) = missing {
@@ -151,6 +182,23 @@ async fn classify(
         );
     }
     owner.check(&mut tx).await?;
+    // After a narrower range the next one is a quarter wider, so that a fixed
+    // limit of the endpoint cuts few runs. A full one leaves no limit.
+    let width = found.answered - from + 1;
+    let wider = (found.answered < full).then(|| width + (width / 4).max(1));
+    sqlx::query(
+        "UPDATE shop.chain_cursor SET sale_repair_upper=(
+             SELECT block_number+$3::bigint-1 FROM shop.third_party_registry_event
+             WHERE is_review IS NULL AND block_number>$4 ORDER BY block_number LIMIT 1
+         )
+         WHERE indexer=$1 AND network=$2",
+    )
+    .bind(owner.indexer)
+    .bind(owner.net.db_name())
+    .bind(wider.map(i64::try_from).transpose()?)
+    .bind(i64::try_from(found.reached)?)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -177,6 +225,7 @@ async fn read(
         .await?;
     *used += batch.requests;
     let mut found = Archived {
+        answered: batch.reached,
         reached: batch.reached,
         ..Archived::default()
     };
@@ -203,9 +252,12 @@ async fn read(
                 found.blocks.push(event.block);
                 found.logs.push(event.index);
                 found.ids.push(event.id);
-                found
-                    .reviews
-                    .push(matches!(event.change, Change::Reviewed { .. }));
+                let (approved, root) = match event.change {
+                    Change::Reviewed { approved, root } => (Some(approved), root),
+                    _ => (None, None),
+                };
+                found.approvals.push(approved);
+                found.roots.push(root.map(|root| format!("{root:#x}")));
                 found.times.push(header.value.timestamp);
             }
         }

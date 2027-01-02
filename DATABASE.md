@@ -10530,14 +10530,19 @@ registry job classifies them from an archive window, read between two headers
 of the published block that match its checkpoint. Only the newest 64
 checkpoints are kept, so old event blocks have none. Each archived log must
 instead name its block's canonical hash, and the window must hold every
-pending event, at the same provider and block time, or nothing is written.
-Those headers come from the same endpoint as the logs: one that answers for an
-old block from another branch, with the same block time, while agreeing on the
-published block could set a wrong flag. The reads of a run have 30 seconds.
+pending event, at the same provider and block time, or nothing is written. A
+review must also have the approval of the stored version, and its root when it
+sets one. Those headers come from the same endpoint as the logs. One that
+answers for an old block from another branch while agreeing on the published
+block could set a wrong flag, if that block has the same time and its event is
+not a review with another approval or root. The reads of a run have 30 seconds.
 When they or a log read run out of time, the next run starts at the same block
-with a narrower range, kept in the cursor's `sale_repair_upper`. A failed run
-writes no flag, is counted in `catalyst_index_published_repair_failures_total`
-and is tried again after the next publication. Existing
+with a narrower range, kept in the cursor's `sale_repair_upper`. After a range
+narrower than the window is answered, the next one is a quarter wider. One
+block cannot narrow: while its reads take longer than 30 seconds, the repair
+stays there. A failed run writes no flag, is counted in
+`catalyst_index_published_repair_failures_total` and is tried again after the
+next publication. Existing
 current-provider readers continue using the same state snapshots. Historical
 readers require every relevant version through their block to be classified.
 A review without a stored root reads as unapproved, as in the registry squid.

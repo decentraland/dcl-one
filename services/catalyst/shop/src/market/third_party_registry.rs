@@ -1258,6 +1258,14 @@ mod tests {
             }
         }
 
+        /// The end the next run may ask for, as the last run left it.
+        async fn upper(&self) -> Option<i64> {
+            sqlx::query_scalar("SELECT sale_repair_upper FROM shop.chain_cursor")
+                .fetch_one(&self.db.pool)
+                .await
+                .unwrap()
+        }
+
         async fn flags(&self) -> Vec<Option<bool>> {
             sqlx::query_scalar(
                 "SELECT is_review FROM shop.third_party_registry_event ORDER BY block_number",
@@ -1323,24 +1331,25 @@ mod tests {
 
     /// A slow endpoint ends a log read before it answers, or the run's deadline
     /// cuts it. Either way the next run asks for less, so the repair goes on.
+    /// The run after the first answer asks for a quarter more than that one.
     #[tokio::test]
     async fn a_cut_review_repair_asks_for_less_in_the_next_run() {
         for (stalls, asked, spent) in [
-            (false, &[(100, 17), (25, 17)][..], 3),
-            (true, &[(100, 17), (50, 17), (25, 17)], 1),
+            (false, &[(100, 17), (25, 17), (31, 17)][..], 3),
+            (true, &[(100, 17), (50, 17), (25, 17), (31, 17)], 1),
         ] {
             let Some(pending) = PendingReviews::create("registry_repair_slow").await else {
                 return;
             };
             let source = RepairArchive {
                 stalls,
-                ..pending.archive(25, false)
+                ..pending.archive(40, false)
             };
             let run = || {
                 let (pool, owner) = (&pending.db.pool, &pending.owner);
                 POLYGON.after_publish(pool, &source, owner, 100, 20)
             };
-            for _ in 1..asked.len() {
+            for _ in 2..asked.len() {
                 let error = format!("{:#}", run().await.unwrap_err());
                 let place = format!("starting at block {START} after {spent} requests");
                 assert!(error.contains(&place), "{error}");
@@ -1349,10 +1358,110 @@ mod tests {
             }
             // The tip, the answer, one event block, the tip.
             assert_eq!(run().await.unwrap(), 4);
-            assert_eq!(*source.asked.lock().unwrap(), asked);
             assert_eq!(pending.flags().await, [Some(true), None]);
+            assert_eq!(pending.upper().await, Some(START + 50 + 31 - 1));
+            assert_eq!(run().await.unwrap(), 4);
+            assert_eq!(*source.asked.lock().unwrap(), asked);
+            assert_eq!(pending.flags().await, [Some(true), Some(true)]);
+            assert_eq!(pending.upper().await, None);
             pending.db.drop().await;
         }
+    }
+
+    /// The range could not be stored. The failure still names the read's error
+    /// and its requests, and a lost lease ends the pass.
+    #[tokio::test]
+    async fn a_review_repair_that_cannot_keep_its_range_reports_the_read() {
+        let Some(pending) = PendingReviews::create("registry_repair_unsaved").await else {
+            return;
+        };
+        let pool = &pending.db.pool;
+        sqlx::query("ALTER TABLE shop.chain_cursor ADD CHECK (sale_repair_upper IS NULL)")
+            .execute(pool)
+            .await
+            .unwrap();
+        let run = async |stalls| {
+            let source = RepairArchive {
+                stalls,
+                ..pending.archive(0, false)
+            };
+            let run = POLYGON.after_publish(pool, &source, &pending.owner, 100, 20);
+            format!("{:#}", run.await.unwrap_err())
+        };
+        for (stalls, requests, cause) in [(false, 3, "range ending"), (true, 1, "timed out")] {
+            let error = run(stalls).await;
+            let place = format!("starting at block {START} after {requests} requests");
+            assert!(error.contains(&place) && error.contains(cause), "{error}");
+        }
+        assert_eq!(pending.upper().await, None);
+        crate::market::chain_walk::Holdings::default()
+            .owner(pool, None, &POLYGON, &pending.settings)
+            .await
+            .unwrap();
+        for stalls in [false, true] {
+            let error = run(stalls).await;
+            assert!(error.contains("another job took it"), "{error}");
+        }
+        pending.db.drop().await;
+    }
+
+    /// Two reviews of one provider can share a block time. The stored version
+    /// says which one it is, and a review without a root keeps an older one.
+    #[tokio::test]
+    async fn a_review_repair_refuses_another_approval_or_root() {
+        let Some(mut pending) = PendingReviews::create("registry_repair_state").await else {
+            return;
+        };
+        let rooted = RpcLog {
+            block_hash: pending.logs[0].block_hash.clone(),
+            ..log(
+                Registry::ThirdPartyReviewedWithRoot {
+                    id: ID.into(),
+                    root: B256::repeat_byte(1),
+                    approved: true,
+                    sender: MANAGER,
+                },
+                START,
+                0,
+            )
+        };
+        let plain = std::mem::replace(&mut pending.logs[0], rooted);
+        let (one, two) = (B256::repeat_byte(1), B256::repeat_byte(2));
+        for (log, state, same) in [
+            (None, json!({"approved": false, "root": one}), false),
+            (None, json!({"approved": true, "root": two}), false),
+            (None, json!({"approved": true, "root": null}), false),
+            (None, json!({"approved": true, "root": one}), true),
+            (Some(&plain), json!({"approved": false, "root": two}), false),
+            (Some(&plain), json!({"approved": true, "root": two}), true),
+        ] {
+            let pool = &pending.db.pool;
+            sqlx::query(
+                "UPDATE shop.third_party_registry_event SET is_review=NULL,
+                 state=CASE block_number WHEN $1 THEN $2 ELSE state END",
+            )
+            .bind(START)
+            .bind(&state)
+            .execute(pool)
+            .await
+            .unwrap();
+            let mut source = pending.archive(u64::MAX, false);
+            if let Some(log) = log {
+                source.logs[0] = log.clone();
+            }
+            let run = POLYGON.after_publish(pool, &source, &pending.owner, 100, 20);
+            let result = run.await;
+            if same {
+                result.unwrap();
+                assert_eq!(pending.flags().await, [Some(true), Some(true)], "{state}");
+                continue;
+            }
+            let error = format!("{:#}", result.unwrap_err());
+            let place = format!("does not match the indexed event at block {START}, log 0");
+            assert!(error.contains(&place), "{state}: {error}");
+            assert_eq!(pending.flags().await, [None, None], "{state}");
+        }
+        pending.db.drop().await;
     }
 
     async fn assert_registry_unavailable(state: &SharedState, path: &str, message: &str) {
