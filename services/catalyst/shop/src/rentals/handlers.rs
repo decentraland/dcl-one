@@ -413,10 +413,14 @@ pub async fn create_rentals_listing(
     let now_naive = now.naive_utc();
     let mut tx = state.db.pool().begin().await?;
     let write_time = chrono::Utc::now();
-    if let Some(expected) = nft.land_cursor_updated_at
-        && !super::status::land_publication_matches(&mut tx, chain.land(), expected).await?
-    {
-        return Ok(reader_unavailable(NftReadError::Unavailable));
+    let read_from = ReadFrom {
+        chain,
+        land: nft.land_cursor_updated_at,
+        rentals: rent_evidence.as_ref(),
+        write_time,
+    };
+    if let Some(moved) = read_from.moved(&mut tx, false).await? {
+        return Ok(moved);
     }
     if signer_owns
         && !venue_owned
@@ -436,19 +440,6 @@ pub async fn create_rentals_listing(
             "An open rental already exists for this token",
         ));
     }
-    if let Some(evidence) = &rent_evidence {
-        let cursor = super::index::lock_cursor(&mut tx, chain).await?;
-        if cursor != evidence.cursor
-            || !cursor.as_ref().is_some_and(|c| {
-                crate::market::chain_walk::fresh_fold_on(c, chain.id(), write_time).is_some()
-            })
-        {
-            return Ok(unavailable(
-                Source::RentalsIndex,
-                "The Rentals publication changed before the listing could be created",
-            ));
-        }
-    }
     let inserted = Database::insert_listing_on(
         &mut tx,
         &nft.nft_id,
@@ -459,20 +450,101 @@ pub async fn create_rentals_listing(
         now_naive,
     )
     .await;
-
-    match inserted {
-        Ok(listing) => {
-            tx.commit().await?;
-            crate::jobs::hint(
-                state.db.pool(),
-                crate::shared::notifications::wake::MAP_INPUTS,
-            );
-            Ok(Ok2(StatusCode::CREATED, listing).into_response())
+    let listing = match inserted {
+        Ok(listing) => listing,
+        // The error ended the transaction, but a changed publication answers
+        // first. When that cannot be read, the error is the answer.
+        Err(error) => {
+            let moved = async {
+                tx.rollback().await?;
+                let mut conn = state.db.pool().acquire().await?;
+                read_from.moved(&mut conn, false).await
+            };
+            return match moved.await {
+                Ok(Some(moved)) => Ok(moved),
+                Ok(None) | Err(_) => Err(insert_refusal(error)),
+            };
         }
-        Err(e) => match Database::conflict(&e) {
-            Some(conflict) => Err(ApiError::conflict(conflict.message())),
-            None => Err(ApiError::from(e)),
-        },
+    };
+    let id = uuid::Uuid::parse_str(&listing.id).map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
+    // Without the locks first: overlapping refusals that took them would hold
+    // the walks back. Then with them, after the insert, in the fold's order:
+    // listings, then the cursors.
+    for lock in [false, true] {
+        if let Some(moved) = read_from.moved(&mut tx, lock).await? {
+            return Ok(moved);
+        }
+        if super::index::already_closed(&mut tx, chain, id).await? {
+            return Err(ApiError::bad_request(
+                "The Rentals contract no longer accepts this signature: it was used, or one of its nonces was raised",
+            ));
+        }
+    }
+    tx.commit().await?;
+    crate::jobs::hint(
+        state.db.pool(),
+        crate::shared::notifications::wake::MAP_INPUTS,
+    );
+    Ok(Ok2(StatusCode::CREATED, listing).into_response())
+}
+
+/// The publications a new listing's asset and rent were read from.
+struct ReadFrom<'a> {
+    chain: super::index::RentalsChain,
+    land: Option<chrono::NaiveDateTime>,
+    rentals: Option<&'a super::index::RentEvidence>,
+    write_time: chrono::DateTime<chrono::Utc>,
+}
+
+impl ReadFrom<'_> {
+    /// The 503 of a publication that is no longer the one read. `lock` keeps
+    /// both as they are until the caller's transaction ends.
+    async fn moved(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        lock: bool,
+    ) -> Result<Option<Response>, sqlx::Error> {
+        use super::{index, status};
+        use crate::market::chain_walk::{self, ChainNet};
+        let chain = self.chain;
+        if let Some(read) = self.land {
+            let stands = if lock {
+                status::land_publication_matches(conn, chain.land(), read).await?
+            } else {
+                status::land_publication(conn, chain.land())
+                    .await?
+                    .is_some_and(|cursor| cursor.updated_at == read)
+            };
+            if !stands {
+                return Ok(Some(reader_unavailable(NftReadError::Unavailable)));
+            }
+        }
+        // Locked even with nothing to compare: no window may land between
+        // the caller's last check of the nonces and its commit.
+        let cursor = if lock {
+            index::lock_cursor(conn, chain).await?
+        } else {
+            chain_walk::cursor(conn, chain.indexer(), ChainNet::Ethereum).await?
+        };
+        let stands = self.rentals.is_none_or(|evidence| {
+            cursor == evidence.cursor
+                && cursor.as_ref().is_some_and(|c| {
+                    chain_walk::fresh_fold_on(c, chain.id(), self.write_time).is_some()
+                })
+        });
+        Ok((!stands).then(|| {
+            unavailable(
+                Source::RentalsIndex,
+                "The Rentals publication changed before the listing could be created",
+            )
+        }))
+    }
+}
+
+fn insert_refusal(error: sqlx::Error) -> ApiError {
+    match Database::conflict(&error) {
+        Some(conflict) => ApiError::conflict(conflict.message()),
+        None => ApiError::from(error),
     }
 }
 

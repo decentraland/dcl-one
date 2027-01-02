@@ -715,6 +715,27 @@ pub(super) async fn fold(
     Ok(written)
 }
 
+/// Whether the venue's log already closes `listing`, inserted in the caller's
+/// open transaction: a nonce it was signed with is spent, or it was rented.
+/// Folds look at a listing only when a later event touches it, so none would
+/// close it.
+///
+/// Like the folds, it reads every stored event, published or not. A `true` is
+/// final. A `false` is final only under the cursor lock ([`lock_cursor`]),
+/// taken after the insert: the fold locks the listings' rows before the cursor.
+/// The lock holds the walk's next window back until the caller commits, and
+/// that window's fold sees the listing.
+pub(super) async fn already_closed(
+    conn: &mut PgConnection,
+    chain: RentalsChain,
+    listing: uuid::Uuid,
+) -> Result<bool, sqlx::Error> {
+    plan_for_values(conn).await?;
+    let verdicts =
+        changed_verdicts(conn, chain, chain.venue(), 0, Some((listing, i64::MAX))).await?;
+    Ok(!verdicts.is_empty())
+}
+
 /// The fold of one listing (the refresh route) over every indexed event of
 /// `venue`, as an incremental fold sees it: only an `open` or `executed`
 /// listing moves. Run only while the index is [`ready`].
@@ -1029,7 +1050,8 @@ pub(super) async fn rent_evidence_at(
 
 /// A direct LAND owner can already have rented out the token beyond the LAND
 /// fold. Only use observed events to refuse a new listing. No Rentals cursor
-/// is needed to accept one. The caller holds the observed LAND revision.
+/// is needed to accept one. The caller checks once more, before it commits,
+/// that the LAND revision it read still stands.
 pub(super) async fn observed_running_rent(
     conn: &mut PgConnection,
     chain: RentalsChain,
