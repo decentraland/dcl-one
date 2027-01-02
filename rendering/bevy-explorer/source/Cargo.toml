@@ -364,6 +364,10 @@ wasmtime = { version = "50.0.5", default-features = false, features = [
   "anyhow",
   "profiling",
 ] }
+# without its `wasmtime` feature, which has a ready-made `Prepared` (crates/dcl_wasmtime) but also
+# turns on wasmtime's `gc`, `threads` and `async`, which the scene host is built without
+wasmtime-wizer = { version = "50.0.5", default-features = false }
+wat = "1"
 sysinfo = { version = "0.34.2", default-features = false, features = [
   "system",
 ] }

@@ -8,7 +8,8 @@ handed where the scene's time went. How the hosts run it and what it can call is
 
 - `src/api.rs`: every function of every `~system` module, from the services' descriptors. It
   turns the object a scene passes into the request message and the reply into an object, so a
-  new method on the host needs nothing here but a rebuild.
+  new method on the host needs nothing here but a rebuild. A host that precompiles the guest
+  has it read those descriptors then (`dcl_prepare`), and not in each scene.
   The host's own services (`Http`, `WebSocket`, `Intl`, `LocalStorage`) are called the same
   way by this runtime, and a scene is given no module for them. `Host`, which has no messages,
   is called from `src/prelude.js` for `setImmediate`.

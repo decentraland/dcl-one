@@ -617,6 +617,14 @@ pub extern "C" fn dcl_abi_version() -> i32 {
     1
 }
 
+/// Optional host hook: works out what is the same for every scene, so that a host that
+/// precompiles the guest can keep the memory this leaves as the one scenes start with. It may
+/// call nothing of the host's: the answer would be kept too.
+#[no_mangle]
+pub extern "C" fn dcl_prepare() {
+    api::API.with(|_| ());
+}
+
 #[no_mangle]
 pub extern "C" fn dcl_on_start() -> i32 {
     std::panic::set_hook(Box::new(|info| {

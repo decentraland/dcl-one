@@ -193,6 +193,12 @@ packages) or where the host cannot run them. They use the CPU features `PRECOMPI
 names in `crates/dcl_wasmtime` and no other the building machine has. The command loads what it
 wrote, so that machine needs those features too: x86-64-v3 for an x86-64 image.
 
+Before it compiles the guest, the command runs the guest's `dcl_prepare` and keeps the memory
+that leaves as the one the module starts with. What `dcl_prepare` works out, the descriptors of
+the scene API, is then in the mapped file, shared and read when it is used, where each scene
+would make its own copy. It is the same for every scene and asks the host for nothing: a guest
+that does is refused, and the image is not built.
+
 ## Debugging a scene's JavaScript
 
 Run scenes outside the container:
