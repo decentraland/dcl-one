@@ -1,6 +1,19 @@
 import { defineConfig, mergeConfig } from "vitest/config";
 import viteConfig from "./vite.config.ts";
 
+const setupFiles = ["./test/unit/email-account-copy.ts", "../../library/ui/apps/shop/checkout/attempts-setup.ts"];
+// The affected-test runner selects the "sites" project directly. Keep every
+// file in that project outside CI's pnpm test command.
+const useThreads = process.env.CI === "true" && process.env.npm_lifecycle_event === "test";
+// Node only applies TZ changes to Date in a process's main thread.
+const timeZoneTests = useThreads
+  ? [
+      "src/data/lib/catalyst/social/photos.test.ts",
+      "src/features/shop/market/pages/tokenActionUi.test.ts",
+      "src/routes/routes/events.hydration.test.tsx",
+    ]
+  : [];
+
 export default mergeConfig(
   {
     ...viteConfig,
@@ -21,8 +34,18 @@ export default mergeConfig(
           extends: true,
           test: {
             name: "sites",
-            setupFiles: ["./test/unit/email-account-copy.ts", "../../library/ui/apps/shop/checkout/attempts-setup.ts"],
-            exclude: ["**/node_modules/**", "**/dist/**", "test/e2e/**", "src/**/*.browser.test.ts"],
+            setupFiles,
+            pool: useThreads ? "threads" : "forks",
+            exclude: ["**/node_modules/**", "**/dist/**", "test/e2e/**", "src/**/*.browser.test.ts", ...timeZoneTests],
+          },
+        },
+        {
+          extends: true,
+          test: {
+            name: "sites-timezone",
+            setupFiles,
+            pool: "forks",
+            include: timeZoneTests,
           },
         },
         {
