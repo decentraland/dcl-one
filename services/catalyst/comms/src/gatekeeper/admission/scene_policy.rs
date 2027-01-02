@@ -319,6 +319,28 @@ pub async fn get_lease_holders_for_parcels(
     }
 }
 
+/// The entries of the lease document. The text of a body error leaves the URL
+/// out, as that of a send error does.
+async fn read_lease_document(
+    state: &CommsState,
+    url: &str,
+) -> Result<Arc<Vec<LeaseAuthorization>>, String> {
+    let resp = state
+        .http
+        .get(url)
+        .timeout(UPSTREAM_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("lease authorizations returned {}", resp.status()));
+    }
+    resp.json::<Vec<serde_json::Value>>()
+        .await
+        .map(|entries| Arc::new(lease_entries(entries)))
+        .map_err(|e| e.without_url().to_string())
+}
+
 /// Metadata refresh must preserve its previous roles when a configured reader
 /// fails. Other listings retain the best-effort wrapper above.
 pub(crate) async fn try_get_lease_holders_for_parcels(
@@ -336,31 +358,15 @@ pub(crate) async fn try_get_lease_holders_for_parcels(
         .caches
         .lease_holders
         .get_or_fetch_shared("leases".to_string(), || async {
-            let resp = state
-                .http
-                .get(url)
-                .timeout(UPSTREAM_TIMEOUT)
-                .send()
-                .await
-                .map_err(|e| e.to_string())?;
-            if !resp.status().is_success() {
-                return Err(format!("lease authorizations returned {}", resp.status()));
+            let read = read_lease_document(state, url).await;
+            if let Err(error) = &read {
+                tracing::warn!(%error, "lease authorizations could not be read");
             }
-            resp.json::<Vec<serde_json::Value>>()
-                .await
-                .map(|entries| Arc::new(lease_entries(entries)))
-                .map_err(|e| e.to_string())
+            read
         })
         .await;
-    let auths = match fetched {
-        Ok(auths) => auths,
-        Err(e) => {
-            tracing::debug!(error = %e, "lease authorizations unavailable");
-            return Err(service_unavailable(
-                "Lease authorizations are temporarily unavailable",
-            ));
-        }
-    };
+    let auths = fetched
+        .map_err(|_| service_unavailable("Lease authorizations are temporarily unavailable"))?;
     let parcel_set: BTreeSet<&str> = parcels.iter().map(String::as_str).collect();
     let now = chrono::Utc::now();
     for auth in auths.iter() {

@@ -332,7 +332,7 @@ impl Live {
         match self.read_counts_by_id(headcount, listing).await {
             Ok(counts) => counts,
             Err(e) => {
-                tracing::debug!(error = %e, "headcount candidates read failed");
+                tracing::warn!(error = %e, "headcount candidates read failed");
                 Vec::new()
             }
         }
