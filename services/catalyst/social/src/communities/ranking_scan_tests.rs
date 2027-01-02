@@ -1663,3 +1663,131 @@ async fn stale_score_batches_roll_back_and_stop_before_the_next_page_or_retry() 
     );
     regained.release().await;
 }
+
+/// The rows of `table` that a plan's scans returned or filtered out.
+fn scanned(plan: &Value, table: &str) -> f64 {
+    let here = if plan["Relation Name"] == table {
+        let field = |name: &str| plan[name].as_f64().unwrap_or(0.0);
+        (field("Actual Rows") + field("Rows Removed by Filter")) * field("Actual Loops")
+    } else {
+        0.0
+    };
+    let nested = plan["Plans"].as_array().into_iter().flatten();
+    here + nested.map(|child| scanned(child, table)).sum::<f64>()
+}
+
+#[tokio::test]
+async fn bounded_contributions_match_exact_counts_either_side_of_each_limit() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let now = seconds(Utc::now().naive_utc());
+    let mut cases = Vec::new();
+    for offset in [-1_i64, 0, 1, 1000] {
+        let id = community(&pool, now).await;
+        sqlx::query(
+            "WITH members AS (
+                INSERT INTO social.community_members(community_id,member_address,role,joined_at)
+                SELECT $1,i::text,'member',$2::timestamp - interval '7 days'
+                    - CASE WHEN i=0 THEN interval '1 microsecond' ELSE interval '0' END
+                FROM generate_series(0,50+$3::bigint) i
+            ), posts AS (
+                INSERT INTO social.community_posts(community_id,author_address,content)
+                SELECT $1,'a','body' FROM generate_series(1,100+$3) i
+            )
+            INSERT INTO social.community_places(community_id,place_id,added_by)
+            SELECT $1,i::text,'a' FROM generate_series(1,10+$3) i",
+        )
+        .bind(id)
+        .bind(now)
+        .bind(offset)
+        .execute(&pool)
+        .await
+        .unwrap();
+        cases.push((id, offset));
+    }
+    let ids: Vec<_> = cases.iter().map(|(id, _)| *id).collect();
+    // Four communities hold 1,400 posts and 1,040 places. The query stops at
+    // the limits, through each table's index.
+    sqlx::raw_sql("ANALYZE social.community_posts, social.community_places")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(
+        "SET LOCAL enable_seqscan=off; SET LOCAL enable_bitmapscan=off; SET LOCAL enable_sort=off",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let explain = format!("EXPLAIN (ANALYZE, FORMAT JSON) {SCORE_BATCH}");
+    let plan: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(explain))
+        .bind(&ids)
+        .bind(now)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    let plan = &plan[0]["Plan"];
+    assert_eq!(scanned(plan, "community_posts"), 399.0, "{plan}");
+    assert_eq!(scanned(plan, "community_places"), 39.0, "{plan}");
+    recalculate_ids(&pool, &ids, now, None).await.unwrap();
+    for (id, offset) in cases {
+        let (actual, members, posts, places): (f32, i64, i64, i64) = sqlx::query_as(
+            "SELECT ranking_score,
+             (SELECT count(*) FROM social.community_members WHERE community_id=$1),
+             (SELECT count(*) FROM social.community_posts WHERE community_id=$1),
+             (SELECT count(*) FROM social.community_places WHERE community_id=$1)
+             FROM social.communities WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (members, posts, places),
+            (51 + offset, 100 + offset, 10 + offset)
+        );
+        assert_eq!(
+            actual,
+            crate::casts::narrow_f32(score(&Metrics {
+                new_members_count: members - 1,
+                posts_count: posts,
+                places_count: places,
+                ..Default::default()
+            }))
+        );
+    }
+}
+
+/// With most communities empty, the default plan of an unordered limit reads
+/// every post and place.
+#[tokio::test]
+async fn skewed_contributions_are_read_through_their_indexes() {
+    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    sqlx::raw_sql(
+        "INSERT INTO social.communities(id,name,owner_address)
+            SELECT lpad(to_hex(i),32,'0')::uuid,'test','0x'||repeat('a',40) FROM generate_series(1,100) i;
+         INSERT INTO social.community_posts(community_id,author_address,content)
+            SELECT lpad(to_hex(c),32,'0')::uuid,'a','body' FROM generate_series(1,3) c, generate_series(1,1500);
+         INSERT INTO social.community_places(community_id,place_id,added_by)
+            SELECT lpad(to_hex(c),32,'0')::uuid,i::text,'a' FROM generate_series(1,3) c, generate_series(1,1500) i;
+         ANALYZE social.communities, social.community_posts, social.community_places",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let ids: Vec<_> = (1..=100).map(Uuid::from_u128).collect();
+    let explain = format!("EXPLAIN (ANALYZE, FORMAT JSON) {SCORE_BATCH}");
+    let plan: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(explain))
+        .bind(&ids)
+        .bind(Utc::now().naive_utc())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let plan = &plan[0]["Plan"];
+    assert_eq!(scanned(plan, "community_posts"), 300.0, "{plan}");
+    assert_eq!(scanned(plan, "community_places"), 30.0, "{plan}");
+}
