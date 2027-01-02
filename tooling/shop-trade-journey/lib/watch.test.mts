@@ -792,6 +792,18 @@ describe("a page after a transaction on Ethereum", () => {
     assert.ok(now >= 60_000);
     assert.equal(late.said(), "The page showed it 0s after the confirmation");
   });
+  it("fails at the first sight of what may not show at all, and gives a page that loads again its five seconds", async () => {
+    let now = 0;
+    const shots: unknown[] = [], at = { first: () => at } as never;
+    const time = { now: () => now, pause: async (ms: number) => void (now += ms) };
+    const look = (never: boolean, goneAt: number) => observe(async () => now < goneAt ? { ok: false, shown: "Accept", again: "Accept", at, never } : { ok: true, shown: "no sale price" },
+      { note: () => {}, shot: async (_caption, _settle, wrong) => void shots.push(wrong) }, "land", false, time, 60_000, { since: 0 });
+    await assert.rejects(look(true, 1_000), /offers “Accept”, which shouldn't be there any more/);
+    assert.ok(now < 1_000, String(now));
+    assert.ok(shots.length && shots.every((wrong) => wrong === at));
+    now = 0;
+    await look(false, 2_000);
+  });
   it("fails when it still offers the same thing five seconds after it is first seen", async () => {
     const offers = { ok: false, shown: "1 MANA, Accept", again: "Accept" };
     const { failures } = await watch((at) => at < 12_000 ? { ok: false, shown: "1 MANA" } : offers);
