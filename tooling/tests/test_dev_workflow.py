@@ -338,6 +338,28 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         key = step('Select a Linux Rust test snapshot')
         fetch = step('Look up the Rust test snapshot')
         use = step('Install the exact Rust test snapshot')
+        stage_inputs = step('Stage public Cargo inputs')
+        fetch_inputs = step('Restore public Cargo inputs')
+        save_inputs = step('Save public Cargo inputs')
+        install_inputs = step('Install public Cargo inputs')
+        validate = step('Validate the exact Rust test snapshot')
+        self.assertIn("if: github.event_name == 'pull_request' && steps.test-cache.outputs.cache-hit == 'true'", validate)
+        self.assertIn("steps.valid-snapshot.outputs.valid == 'true'", fetch_inputs)
+        self.assertIn("steps.public-inputs.outputs.cache-hit == 'true'", install_inputs)
+        self.assertIn("if: steps.installed-inputs.outputs.ready != 'true'", step('Restore the Rust dependency cache'))
+        self.assertLess(rust.index('Install public Cargo inputs'), rust.index('Swatinem/rust-cache@'))
+        self.assertIn("steps.staged-inputs.outputs.ready == 'true'", save_inputs)
+        self.assertIn("github.ref == 'refs/heads/main'", save_inputs)
+        self.assertIn("matrix.shard == 1", stage_inputs)
+        self.assertIn("steps.public-inputs.outputs.cache-hit != 'true'", stage_inputs)
+        self.assertIn("lookup-only: ${{ github.event_name == 'push' }}", fetch_inputs)
+        self.assertIn("steps.valid-snapshot.outputs.valid == 'true'", install_inputs)
+        self.assertIn("github.run_attempt == '1'", stage_inputs)
+        self.assertIn("github.event_name == 'push'", stage_inputs)
+        self.assertNotIn('restore-keys:', fetch_inputs)
+        for part in (fetch_inputs,save_inputs):
+            self.assertIn("key: v0-rust-catalyst-public-inputs-v1-Linux-x64-${{ hashFiles('services/catalyst/Cargo.lock') }}", part)
+            self.assertIn("path: ${{ runner.temp }}/catalyst-public-cargo", part)
         stage = step('Stage the successful Rust test build')
         save = step('Save the Rust test snapshot')
         for guard in ("runner.os == 'Linux'", "runner.arch == 'X64'", "runner.environment == 'github-hosted'",
@@ -372,7 +394,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             lock = project / 'Cargo.lock'
             lock.write_text('one')
             env = dict(os.environ, RUNNER_TEMP=str(root / 'tmp'), GITHUB_OUTPUT=str(root / 'output'),
-                       GITHUB_REPOSITORY='decentraland/dcl-one', SHARD='1', GITHUB_WORKSPACE=tmp)
+                       GITHUB_REPOSITORY='decentraland/dcl-one', SHARD='1', GITHUB_WORKSPACE=tmp, CARGO_HOME=str(root / 'input-home'))
             (root / 'tmp').mkdir()
 
             def run(*command):
@@ -404,6 +426,39 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             (debug / 'deps').mkdir(parents=True)
             (debug / 'deps/tests').write_text('built')
             execute(stage)
+            home = root / 'input-home'
+            index = 'index.crates.io-1949cf8c6b5b557f'
+            db = home / 'git/db/dcl-one-0123456789abcdef'
+            for name in ['credentials.toml', 'config.toml', 'bin/cargo', 'registry/src/private',
+                         'registry/cache/private/a.crate', 'registry/index/private/config.json',
+                         f'registry/cache/{index}/a-1.0.0.crate', f'registry/index/{index}/config.json',
+                         f'registry/index/{index}/.cache/1/a']:
+                entry = home / name
+                entry.parent.mkdir(parents=True, exist_ok=True)
+                entry.write_text(name)
+            run('git', 'clone', '-q', '--bare', str(root), str(db))
+            run('git', '-C', str(db), 'config', 'test.private', 'discarded')
+            rev = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+            lock.write_text(f'source = "git+https://github.com/decentraland/dcl-one?rev={rev}#{rev}"\n')
+            execute(stage_inputs)
+            lock.write_text('one')
+            inputs = root / 'tmp/catalyst-public-cargo'
+            self.assertEqual((root / 'output').read_text().splitlines()[-1], 'ready=true')
+            self.assertEqual(sorted(str(x.relative_to(inputs)) for x in inputs.rglob('*')
+                                    if x.is_file() and 'git' not in x.relative_to(inputs).parts),
+                             [f'registry/cache/{index}/a-1.0.0.crate', f'registry/index/{index}/.cache/1/a',
+                              f'registry/index/{index}/config.json'])
+            self.assertNotIn('discarded', (inputs / 'git/db' / db.name / 'config').read_text())
+            run('git', '-C', str(inputs / 'git/db' / db.name), 'cat-file', '-e', rev)
+            (root / 'output').write_text('')
+            execute(install_inputs)
+            self.assertNotIn('ready=true', (root / 'output').read_text())
+            self.assertTrue((home / 'credentials.toml').is_file())
+            with patch.dict(env, {'CARGO_HOME': str(root / 'output-home')}):
+                execute(install_inputs)
+                self.assertEqual((root / 'output').read_text().splitlines()[-1], 'ready=true')
+                self.assertTrue((root / 'output-home/registry/cache' / index / 'a-1.0.0.crate').is_file())
+                self.assertFalse((root / 'output-home/credentials.toml').exists())
             source.write_text('two')
             commit()
             self.assertEqual(first, identity())
@@ -412,13 +467,21 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             manifest = root / 'tmp/catalyst-tests/cargo-mtimes.json'
             times = manifest.read_bytes()
             manifest.write_bytes(b'')
+            (root / 'output').write_text('')
+            execute(validate)
+            self.assertNotIn('valid=true', (root / 'output').read_text())
             execute(use)
             self.assertTrue((debug / 'deps/cold').exists())
             manifest.write_bytes(b'incomplete')
+            (root / 'output').write_text('')
+            execute(validate)
+            self.assertNotIn('valid=true', (root / 'output').read_text())
             execute(use)
             self.assertTrue((debug / 'deps/cold').exists())
             manifest.write_bytes(times)
-            execute(use)
+            execute(validate)
+            self.assertIn('valid=true', (root / 'output').read_text())
+            execute(use, 'VALID=true\n')
             self.assertEqual(source.stat().st_mtime_ns, changed)
             self.assertEqual((debug / 'deps/tests').read_text(), 'built')
             self.assertFalse((debug / 'deps/cold').exists())
@@ -441,7 +504,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertIn("      CATALYST_TEST_DOC_SHARD: '2'\n", rust)
         self.assertEqual(rust.count('CATALYST_TEST_DOC_SHARD:'), 1)
         # The dependency cache: the action prunes workspace output before saving, main writes, PRs read.
-        self.assertEqual(rust.count('actions/cache'), 2)
+        self.assertEqual(rust.count('actions/cache'), 4)
         cache = re.search(r'(?ms)^      - name: Restore the Rust dependency cache\n(.*?)(?=^      - |\Z)', rust).group(1)
         self.assertIn('uses: Swatinem/rust-cache@', cache)
         self.assertIn('workspaces: services/catalyst', cache)
@@ -874,6 +937,8 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                  'key': f'catalyst-clippy-v1-decentraland/dcl-one-Linux-X64-{i}-' + 'b' * 64}
                 for i in (42, 43)
             ],
+            {'id': 44, 'ref': 'refs/heads/main', 'key': 'v0-rust-catalyst-public-inputs-v1-Linux-x64-' + 'a' * 64},
+            {'id': 45, 'ref': 'refs/heads/main', 'key': 'v0-rust-catalyst-public-inputs-v1-Linux-x64-' + 'b' * 64},
         ]
         with patch.dict(os.environ, {'GITHUB_EVENT_NAME': 'schedule', 'PR_NUMBER': '',
                                      'GITHUB_REPOSITORY': 'decentraland/dcl-one'}), \
@@ -898,6 +963,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             'repos/decentraland/dcl-one/actions/caches/37',
             'repos/decentraland/dcl-one/actions/caches/38',
             'repos/decentraland/dcl-one/actions/caches/42',
+            'repos/decentraland/dcl-one/actions/caches/44',
         ])
         self.assertEqual(sum('graphql' in call.args[0] for call in cli.call_args_list), 1)
 
