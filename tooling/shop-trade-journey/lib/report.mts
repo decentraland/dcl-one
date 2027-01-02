@@ -40,6 +40,7 @@ export type RunRecord = UseCase & {
   measurements?: import("./moments.mts").Measurement[];
   emailFailures?: string[];
   emailOffer?: { until: string; published: boolean };
+  emailListing?: { price: string; until: string; published: boolean; state: "bought" | "open" | "unknown"; id?: string };
   emailGuard?: ReturnType<typeof import("./email-gate.mts").emailDiagnostics>;
   scenario: string;
   /** The testnet it runs on: Amoy, unless it says so. */
@@ -223,6 +224,9 @@ ${restoredHtml(run.restored)}
 ${run.steps.map((s, n) => stepHtml(s, n, filmed, at, testnetOf(run))).join("\n")}
 ${left.length ? `<section class="card"><h2>${notRun(run.steps)}</h2><ul>${left.map((p) => `<li>${shown(p.name)}</li>`).join("")}</ul></section>` : ""}
 ${run.emailOffer ? `<section class="card no"><h2>Check My offers</h2><p>A 1 MANA offer ${run.emailOffer.published ? "is still open" : "may still be open"}. It expires at ${shown(run.emailOffer.until)}. Check it in the Shop and cancel it manually if still open.</p></section>` : ""}
+${run.emailListing ? `<section class="card no"><h2>Check the LAND's sale</h2><p>${shown(run.emailListing.state === "bought"
+    ? `Somebody bought the LAND for ${run.emailListing.price} MANA while it was listed.`
+    : `The listing at ${run.emailListing.price} MANA ${run.emailListing.state === "open" && run.emailListing.published ? "is still open" : "may still be open"}. Anyone can buy the LAND until ${run.emailListing.until}. Check it in the Shop and remove it by hand if it is still open.`)}${run.emailListing.id ? ` Trade ${shown(run.emailListing.id)}.` : ""}</p></section>` : ""}
 ${run.emailFailures ? `<section class="card no"><h2>Final checks</h2><p>${shown(run.emailFailures.join(", "))}</p></section>` : ""}
 ${run.late ? `<section class="card no"><h2>After the last step</h2><p>The Shop asked for something that no step expects. ${shown(run.late)}</p></section>` : ""}
 ${run.unsent ? `<section class="card${run.unsent.moved ? " no" : ""}"><h2>Gas</h2>${unsentHtml(run.unsent, testnetOf(run))}</section>` : run.spend ? `<section class="card"><h2>Gas</h2>${spendHtml(run.spend, testnetOf(run))}</section>` : ""}`;

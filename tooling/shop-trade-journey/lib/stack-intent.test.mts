@@ -25,6 +25,11 @@ test("the trade expires at the end of the local day reached after 720 hours acro
   assert.equal(walletDeadline(), Date.parse("2027-03-29T23:59:59+02:00") / 1000);
   t.mock.timers.setTime(Date.parse("2027-10-02T00:30:00+02:00"));
   assert.equal(walletDeadline(), Date.parse("2027-10-31T23:59:59+01:00") / 1000);
+  // Near the hour at which the expiry passes to the next day, which a clock change moves.
+  for (const near of ["2027-02-26T22:50:00+01:00", "2027-10-02T00:50:00+02:00"]) {
+    t.mock.timers.setTime(Date.parse(near));
+    assert.throws(() => walletDeadline(), /Local trade refused/);
+  }
 });
 
 for (const action of ["list", "offer"] as const) test("exact local wallet " + action + " and independent stored trade", async t => {

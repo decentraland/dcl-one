@@ -4,8 +4,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { readJson } from "./response.mts";
 import { TransactionReceiptNotFoundError, erc20Abi, parseEther, verifyTypedData, decodeFunctionData, encodeFunctionData, isAddress, keccak256, parseGwei, parseTransaction, recoverTransactionAddress, serializeTransaction, toHex, type Hex } from "viem";
 import type { APIResponse, BrowserContext, Page, Request, Route } from "playwright-core";
-import { cancellation, offerBudget, payableEmail, leftForPayment, nextCall, paymentGas, receiptCost } from "./email-budget.mts";
-import { offerTerms } from "./email-offer.mts";
+import { cancellation, listingPrices, offerBudget, payableEmail, leftForPayment, nextCall, paymentGas, receiptCost } from "./email-budget.mts";
+import { offerTerms, saleTerms } from "./email-offer.mts";
 import { askedOfWallet } from "./email.mts";
 import type { EmailAudit } from "./email-funds.mts";
 import type { ChainClient } from "./funding.mts";
@@ -58,10 +58,14 @@ async function checkSignature(raw: Hex, tx: Approval, address: Hex) {
     throw new Error("the signature does not match the approved transaction and sender");
 }
 
-export type EmailLimits = { audit?: EmailAudit; caseId?: string; mainnets?(): Promise<void>; chain?: ChainClient; clear?(): boolean; nonce: number; budget: bigint; pending(): Promise<number>; lag?: { ms: number; every: number } };
+export type EmailLimits = { audit?: EmailAudit; caseId?: string; land?: string; mainnets?(): Promise<void>; chain?: ChainClient; clear?(): boolean; nonce: number; budget: bigint; pending(): Promise<number>; lag?: { ms: number; every: number } };
 export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
   let { nonce, budget } = limits;
-  const offer = limits.caseId === "UC-43h" || limits.caseId === "UC-27c";
+  const prices = listingPrices(limits.caseId ?? "");
+  const offer = limits.caseId === "UC-43h" || limits.caseId === "UC-27c" || !!prices;
+  /** The listings of this run whose cancellation the chain has confirmed. */
+  let ended = 0;
+  const cancels = () => (prices?.length ?? 1) - ended;
   let busy = false;
   let closed = false;
   let signing = false;
@@ -88,6 +92,16 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
       await sleep(every);
     }
   }
+  /** The account's own read may be a block behind the receipt that it waited for. */
+  async function cancelledSale({ terms }: NonNullable<typeof trade>) {
+    for (const until = Date.now() + ms;;) {
+      const now = await terms.ended(limits.chain!);
+      if (now === "bought") throw new Error("email-listing-bought");
+      if (now === "cancelled") return;
+      if (Date.now() >= until) throw new Error("email-offer-still-open");
+      await sleep(every);
+    }
+  }
   async function settled() {
     if (wallet.lost || reservations.length !== wallet.sent.length || wallet.submissions !== reservations.length) throw new Error("email-submission-missing");
     for (const [i, { hash, cost }] of reservations.entries()) {
@@ -103,18 +117,30 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
       await settled();
       if (trade) {
         if (!limits.chain || !trade.posted || !cancelling) throw new Error("email-cancellation-missing");
-        await trade.terms.cancelled(limits.chain, trade.signature);
-        if (limits.audit) delete limits.audit.expires;
+        if (prices) await cancelledSale(trade);
+        else await trade.terms.cancelled(limits.chain, trade.signature);
+        if (limits.audit) { delete limits.audit.expires; delete limits.audit.listing; }
       }
     },
     async offer(body: Fields, sign: () => Promise<Hex>) {
       const step = wallet.allows;
       const chain = limits.chain;
-      if (!offer || !step || busy || !ready() || approved || trade || budget < cancellation || !chain ||
+      const again = prices && trade?.posted && cancelling && ended + 1 < prices.length;
+      if (!offer || !step || busy || !ready() || approved || (trade && !again) || !chain ||
           wallet.holds || wallet.chainId() !== SEPOLIA.chain.id) throw new Error("email-offer-unexpected");
       busy = true;
       try {
-        const terms = offerTerms(body, wallet.address, limits.caseId!);
+        if (trade) {
+          await settled();
+          await cancelledSale(trade);
+          if (limits.audit) delete limits.audit.listing;
+          trade = undefined;
+          cancelling = false;
+          ended++;
+        }
+        const reserve = BigInt(cancels()) * cancellation;
+        if (budget < reserve) throw new Error("email-offer-unexpected");
+        const terms = prices ? saleTerms(body, wallet.address, limits.land, prices[ended]!) : offerTerms(body, wallet.address, limits.caseId!);
         const expected = JSON.stringify(body);
         await settled();
         if (!ready() || wallet.allows !== step) throw new Error("email-step-changed");
@@ -122,11 +148,13 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
           // The wallet has checked the exact asset and price and just reread the owner.
           if (!limits.mainnets) throw new Error("email-mainnets-required");
           await Promise.all([terms.current(chain), limits.mainnets()]);
-          await offerBudget(chain, budget, "offer");
+          await offerBudget(chain, budget, "offer", undefined, limits.caseId, cancels());
           if (!ready() || wallet.allows !== step || wallet.holds || wallet.chainId() !== SEPOLIA.chain.id ||
-              budget < cancellation || JSON.stringify(body) !== expected) throw new Error("email-step-changed");
+              budget < reserve || JSON.stringify(body) !== expected) throw new Error("email-step-changed");
           trading = true;
-          if (limits.audit) limits.audit.expires = Number(terms.data.message.checks.expiration);
+          const expires = Number(terms.data.message.checks.expiration);
+          if (limits.audit && prices) limits.audit.listing = { price: terms.price, expires, state: () => terms.ended(chain) };
+          else if (limits.audit) limits.audit.expires = expires;
           const signature = bytes(await sign());
           if (!await verifyTypedData({ ...terms.data, signature, address: wallet.address } as never)) throw new Error("email-offer-invalid");
           trade = { signature, terms, step, posted: false };
@@ -147,11 +175,11 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
       const step = wallet.allows;
       try {
         const cancel = offer && !!trade;
-        const tx = checkedTransaction(body, nonce, budget - (offer && !cancel && !wallet.holds ? cancellation : 0n));
+        const tx = checkedTransaction(body, nonce, budget - (offer && !wallet.holds ? BigInt(cancels() - Number(cancel)) * cancellation : 0n));
         if (!wallet.holds && limits.caseId) {
           const method = decodeFunctionData({ abi: CALLS, data: tx.data }).functionName;
           if (!payableEmail(limits.caseId) || cancelling || (cancel ? method !== "cancelSignature" :
-              (offer ? reservations.length || method !== "approve" : reservations.length !== calls.length || !nextCall(limits.caseId, calls, method))))
+              (offer ? reservations.length || method !== (prices ? "setApprovalForAll" : "approve") : reservations.length !== calls.length || !nextCall(limits.caseId, calls, method))))
             throw new Error("email-call-unexpected");
           // A permission is given only if its payment still fits: a case that stops between the two uses up its one try.
           const left = offer ? 0n : leftForPayment(limits.caseId, method, tx.maxFeePerGas);
@@ -166,7 +194,7 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
             await limits.mainnets();
             if (offer) {
               if (!limits.chain) throw new Error("email-chain-required");
-              await offerBudget(limits.chain, budget, cancel ? "cancel" : "approve", tx);
+              await offerBudget(limits.chain, budget, cancel ? "cancel" : "approve", tx, limits.caseId, cancels());
             }
             if (await nonceMoved()) throw new Error("email-nonce-changed");
           }
@@ -534,6 +562,14 @@ export async function protectEmail(context: BrowserContext, page: Page, sites: s
         const response = await fetchOnce(route, body);
         if (!response.ok()) throw new Error();
         if (limits.audit) limits.audit.published = true;
+        if (limits.audit?.listing) {
+          const { listing } = limits.audit;
+          listing.published = true;
+          // Only to find it if it stays open: the page reads the answer by itself.
+          const answer = await response.json().catch(() => null);
+          const id = answer?.data?.id ?? answer?.id;
+          if (typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id)) listing.id = id;
+        }
         return await route.fulfill({ response });
       }
       if (kind === "typed" && fields(body)) {
@@ -543,6 +579,15 @@ export async function protectEmail(context: BrowserContext, page: Page, sites: s
             const step = wallet.allows;
             if (!limits.chain || !step || wallet.chainId() !== SEPOLIA.chain.id) throw new Error();
             await offerTerms(body, wallet.address, limits.caseId).current(limits.chain);
+            if (wallet.allows !== step || cut.length) throw new Error();
+          }
+          const prices = listingPrices(limits.caseId);
+          if (prices) {
+            const step = wallet.allows;
+            if (!limits.chain || !step || wallet.chainId() !== SEPOLIA.chain.id) throw new Error();
+            const typed = body.typedData as { message?: { received?: { value?: unknown }[] } } | undefined;
+            const price = prices.find(p => String(parseEther(p)) === typed?.message?.received?.[0]?.value);
+            await saleTerms(body, wallet.address, limits.land, price ?? prices[0]!).current(limits.chain);
             if (wallet.allows !== step || cut.length) throw new Error();
           }
           const before = wallet.wanted.length;
