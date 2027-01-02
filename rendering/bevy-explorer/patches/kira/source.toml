@@ -1,0 +1,13 @@
+name       = "kira"
+upstream   = "https://github.com/tesselode/kira"
+commit     = "d9108ee7cde6381fd99167ecfa56cdceb0087a66"
+ref        = "v0.9.6"
+origin     = "https://github.com/tesselode/kira"
+origin_rev = "d9108ee7cde6381fd99167ecfa56cdceb0087a66"
+license    = "MIT OR Apache-2.0"
+paths      = ["."]
+exclude    = [".github"]
+base_tree  = "59923a577c609dc8b6ee437e425d28f0e88b968b"
+tree       = "a6534a31f587a1f26e348a3b17237089cd9bc6e0"
+rev        = "afe993e5e34020052f324b11a71969513adbcf60"
+nix_hash   = "sha256-G9OVhsSXfDsZHIEasbuMBuKR2Itzf0qxRfDuTp3P5V8="
