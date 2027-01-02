@@ -488,6 +488,43 @@ async fn members_learn_of_a_deletion_whose_request_ends_early() {
     rig.finish();
 }
 
+/// The post is stored although the request that sent it ended early, and so are its notices.
+#[tokio::test]
+async fn members_learn_of_a_post_whose_request_ends_early() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let (owner, member) = (wallet(), wallet());
+    let id = rig.community(&owner, false).await;
+    rig.member(id, &member, "member").await;
+    // The stored post waits for its community's row.
+    let mut held = rig.pool.begin().await.unwrap();
+    let holder: i32 = sqlx::query_scalar(
+        "SELECT pg_backend_pid() FROM social.communities WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_one(&mut *held)
+    .await
+    .unwrap();
+    let case = Case::new("post", format!("/v1/communities/{id}/posts"))
+        .signed(&owner)
+        .await
+        .json(&json!({ "content": "hello" }));
+    {
+        let mut request = Box::pin(hit(&rig.app, case));
+        tokio::select! {
+            answer = &mut request => panic!("answered while the row was held: {answer:?}"),
+            waits = crate::shared::test_wait::until(async || blocked_by(&rig.pool, holder).await) => assert!(waits),
+        }
+    }
+    held.rollback().await.unwrap();
+    let told = crate::shared::test_wait::until(async || {
+        notified(&rig, &member, id).await == ["community_post_added"]
+    });
+    assert!(told.await, "the member hears of the post");
+    rig.finish();
+}
+
 /// Whether a session waits for a lock of `holder`.
 async fn blocked_by(pool: &sqlx::PgPool, holder: i32) -> bool {
     sqlx::query_scalar(

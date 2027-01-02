@@ -413,12 +413,7 @@ pub async fn create_request(
     }
     let subject = try_resp!(load_client_standing(&state, community_id, &member_address).await);
     if subject.stored_role_or_none() != "none" {
-        return err_json(
-            StatusCode::BAD_REQUEST,
-            format!(
-                "User cannot join since it is already a member of the community: {community_name} ({community_id})"
-            ),
-        );
+        return already_a_member(&community_name, community_id);
     }
 
     let pending: Vec<(Uuid, String)> = try_resp!(map_db(
@@ -450,6 +445,13 @@ pub async fn create_request(
     .await
 }
 
+fn already_a_member(name: &str, id: CommunityId) -> Response {
+    err_json(
+        StatusCode::BAD_REQUEST,
+        format!("User cannot join since it is already a member of the community: {name} ({id})"),
+    )
+}
+
 /// Stores the request unless one of `pending` answers it, and tells who it concerns.
 async fn store_request(
     state: SharedState,
@@ -460,10 +462,12 @@ async fn store_request(
     kind: &'static str,
     pending: Vec<(Uuid, String)>,
 ) -> Response {
-    let now: Option<(bool, bool)> = try_resp!(map_db(
+    let now: Option<(bool, bool, bool, String)> = try_resp!(map_db(
         sqlx::query_as(
             "SELECT c.private, EXISTS (SELECT 1 FROM social.community_bans b \
-                 WHERE b.community_id = c.id AND b.banned_address = $2 AND b.active) \
+                 WHERE b.community_id = c.id AND b.banned_address = $2 AND b.active), \
+                 EXISTS (SELECT 1 FROM social.community_members m \
+                 WHERE m.community_id = c.id AND m.member_address = $2), c.name \
              FROM social.communities c WHERE c.id = $1 AND c.active AND NOT c.suspended"
         )
         .bind(community_id)
@@ -471,7 +475,7 @@ async fn store_request(
         .fetch_optional(&mut *guard)
         .await
     ));
-    let Some((private, banned)) = now else {
+    let Some((private, banned, member, name)) = now else {
         return err_json(StatusCode::NOT_FOUND, format!("Community not found: {id}"));
     };
     if !private && kind == "request_to_join" {
@@ -523,6 +527,9 @@ async fn store_request(
         return request_json(*opp_id, community_id, &member_address, kind, "accepted");
     }
 
+    if member {
+        return already_a_member(&name, community_id);
+    }
     let request_id = Uuid::new_v4();
     let inserted = sqlx::query(
         "INSERT INTO social.community_requests (id, community_id, member_address, status, type) \

@@ -472,6 +472,77 @@ async fn an_edit_that_repeats_public_leaves_a_change_to_private_made_meanwhile()
     rig.finish();
 }
 
+/// The same for the name, the visibility and the description it read.
+#[tokio::test]
+async fn an_edit_that_repeats_what_it_read_leaves_what_was_stored_meanwhile() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let (owner, moderator) = (wallet(), wallet());
+    let id = rig.community(&owner, false).await;
+    rig.member(id, &moderator, "moderator").await;
+    type Shown = (String, String, bool, bool);
+    let shown = async || -> Shown {
+        sqlx::query_as(
+            "SELECT name, description, unlisted, private FROM social.communities WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap()
+    };
+    let (name, description, _, _) = shown().await;
+    let edit = async |body: String| {
+        Case::new("put", format!("/v1/communities/{id}"))
+            .body(body.into_bytes(), "application/x-www-form-urlencoded")
+            .signed(&moderator)
+            .await
+    };
+    // Each form repeats all but one value.
+    for (body, kept) in [
+        (
+            format!("name={name}&description=new&visibility=all"),
+            ("Renamed", "new"),
+        ),
+        (
+            format!("name={name}&description={description}&visibility=all"),
+            ("Renamed", "meanwhile"),
+        ),
+    ] {
+        sqlx::query(
+            "UPDATE social.communities SET name = $2, description = $3, unlisted = FALSE WHERE id = $1",
+        )
+        .bind(id)
+        .bind(&name)
+        .bind(&description)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+        let mut meanwhile = rig.pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar(
+            "UPDATE social.communities SET name = 'Renamed', description = 'meanwhile', \
+             unlisted = TRUE WHERE id = $1 RETURNING pg_backend_pid()",
+        )
+        .bind(id)
+        .fetch_one(&mut *meanwhile)
+        .await
+        .unwrap();
+        let (app, case) = (rig.app.clone(), edit(body).await);
+        let editing = tokio::spawn(async move { hit(&app, case).await });
+        // it has read the values before the change and waits to store its own
+        blocked_by(&rig.pool, pid).await;
+        meanwhile.commit().await.unwrap();
+        let (status, body) = editing.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (name, description) = kept;
+        assert_eq!(
+            shown().await,
+            (name.to_string(), description.to_string(), true, false)
+        );
+    }
+    rig.finish();
+}
+
 const SUSPENDED: &str = "suspended = TRUE, suspended_at = now(), suspended_by = 'op'";
 
 /// What reaches the community between the stages of a change to public stays:
@@ -630,6 +701,55 @@ async fn a_request_to_join_reads_its_community_again_after_a_wait() {
             i64::from(status == StatusCode::OK),
             "{meanwhile} {kind}"
         );
+    }
+    rig.finish();
+}
+
+/// So does one whose asker became a member meanwhile.
+#[tokio::test]
+async fn a_request_is_not_stored_for_who_joined_while_it_waited() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let (owner, asker) = (wallet(), wallet());
+    for kind in ["request_to_join", "invite"] {
+        let id = rig.community(&owner, true).await;
+        let mut held = acquire_membership(&rig.pool, id).await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *held)
+            .await
+            .unwrap();
+        let by = if kind == "invite" { &owner } else { &asker };
+        let case = Case::new("post", format!("/v1/communities/{id}/requests"))
+            .json(&json!({"type": kind, "targetedAddress": asker.address.as_str()}))
+            .signed(by)
+            .await;
+        let app = rig.app.clone();
+        let asking = tokio::spawn(super::super::write_support::TEST_MEMBERSHIP_LIMITS.scope(
+            (
+                crate::shared::test_wait::HANG_GUARD,
+                "SET LOCAL lock_timeout = '30s'",
+            ),
+            async move { hit(&app, case).await },
+        ));
+        blocked_by(&rig.pool, pid).await;
+        rig.member(id, &asker, "member").await;
+        held.release_now().await.unwrap();
+        let (status, body) = tokio::time::timeout(crate::shared::test_wait::HANG_GUARD, asking)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{kind}: {body}");
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains("already a member"), "{kind}: {body}");
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM social.community_requests WHERE community_id = $1",
+        )
+        .bind(id)
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, 0, "{kind}");
     }
     rig.finish();
 }

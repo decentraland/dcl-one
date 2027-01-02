@@ -921,8 +921,11 @@ pub async fn update_community(
     {
         return error.into_response();
     }
-    // The privacy this edit read is no change: one stored since then stays.
+    // A value this edit read is no change: one stored since then stays.
+    let name = name.filter(|new| current.is_some_and(|c| c.0 != *new));
     let privacy = privacy.filter(|new| current.is_some_and(|c| c.1 != *new));
+    let visibility = visibility.filter(|new| current.is_some_and(|c| c.2 != *new));
+    let description = description.filter(|new| current.is_some_and(|c| c.3 != *new));
     // `open_community` stores this change, after every other one.
     let becomes_public = privacy == Some(false);
     let edit = sqlx::query_scalar(
