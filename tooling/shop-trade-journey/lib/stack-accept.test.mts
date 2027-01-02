@@ -72,12 +72,19 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " only accepts this si
 
 const stale = ["stale allowance", "stale nonce", "stale uses", "stale id", "cancelled"];
 const unsigned = ["bad nonce", "wrong recipient", "page extra", "page wrong window", "page concurrent"];
-const failures = [...stale, ...unsigned.slice(2), "page missing bid", "page wrong acceptance", "lost", "id only", "changed", "bad read", "no row", "unknown", "bad publication", "bad nonce", "wrong recipient", "wrong status",
+const deniedPosts = new Map([
+  ["page changed body", "signed body"],
+  ["page unmounted path bid", "identity headers"],
+  ["page invalid signature", "acceptance"],
+  ["page closed gate", "reservation"],
+]);
+const failures = [...deniedPosts.keys(), ...stale, ...unsigned.slice(2), "page missing bid", "page wrong acceptance", "lost", "id only", "changed", "bad read", "no row", "unknown", "bad publication", "bad nonce", "wrong recipient", "wrong status",
   "missing receipt", "wrong head", "wrong debit"];
 for (const fault of ["listing", "bid", "page listing", "page bid", ...failures]) test("guarded order through the gateway / " + fault, async t => {
   t.mock.timers.enable({ apis: ["Date"], now });
   const root = mkdtempSync(join(tmpdir(), "accept-"));
   t.after(() => rmSync(root, { force: true, recursive: true }));
+  const errors = t.mock.method(console, "error", () => {});
   const keys = { a: generatePrivateKey(), b: generatePrivateKey() };
   const seller = privateKeyToAccount(keys.a), buyer = privateKeyToAccount(keys.b), relay = fresh();
   const a = seller.address, b = buyer.address, creator = fresh().address, collector = fresh().address;
@@ -85,6 +92,7 @@ for (const fault of ["listing", "bid", "page listing", "page bid", ...failures])
   const caller = bid ? a : b, id = crypto.randomUUID();
   const ownerSign = t.mock.method(bid ? buyer : seller, "signTypedData");
   const callerSign = t.mock.method(bid ? seller : buyer, "signTypedData");
+  if (fault === "page invalid signature") ownerSign.mock.mockImplementationOnce(async () => zeroHash);
   const { mana, marketplace: market } = AMOY;
   const head = word(5n), fee = 1000000000n, gas = 330000n;
   let boundOrder = false;
@@ -147,7 +155,7 @@ for (const fault of ["listing", "bid", "page listing", "page bid", ...failures])
           boundOrder = true;
           return tradeSlots(bid ? "UC-18a" : "UC-11b", { seller: a, buyer: b }, creator).bind(signer, digest, salt, listingHash);
         },
-        headers: actor => signedHeaders(keys[actor], "POST", "/v1/trades", now, { signer: "dcl:marketplace", intent: "dcl:create-trade" }),
+        headers: actor => signedHeaders(keys[actor], "POST", "/shop-api/v1/trades", now, { signer: "dcl:marketplace", intent: "dcl:create-trade" }),
         async tick(uuid, _, active) {
           assert.ok(active() && uuid === id && !tick && !sent && !published);
           tick++;
@@ -215,8 +223,12 @@ for (const fault of ["listing", "bid", "page listing", "page bid", ...failures])
         return gate.complete();
       }
       const signed = await api(fault === "page wrong window" ? taker : signer, first) as Hex;
-      const headers = await signedHeaders(keys[signer], "POST", "/v1/trades", now, { signer: "dcl:marketplace", intent: "dcl:create-trade" });
-      await api(signer, { headers, body: draft.post(signed) });
+      const path = fault === "page unmounted path bid" ? "/v1/trades" : "/shop-api/v1/trades";
+      const headers = await signedHeaders(keys[signer], "POST", path, now, { signer: "dcl:marketplace", intent: "dcl:create-trade" });
+      const body = draft.post(signed);
+      if (fault === "page changed body") body.checks.uses++;
+      if (fault === "page closed gate") gate.refuse();
+      await api(signer, { headers, body });
       assert.equal(published, 1);
       const proof = await acceptance(t, draft, draft.post(signed));
       const meta = envelope({ ...t, account: caller }, "market", proof.data, true);
@@ -239,7 +251,9 @@ for (const fault of ["listing", "bid", "page listing", "page bid", ...failures])
         assert.ok(observed.has(count + toFunctionSelector(fn) + pad(who).slice(2)));
     assert.equal(sent, Number(reached));
     assert.equal(ownerSign.mock.callCount(), Number(!unsigned.includes(fault)));
-    assert.equal(posts, Number(!unsigned.includes(fault)));
+    const label = deniedPosts.get(fault);
+    assert.equal(posts, Number(!unsigned.includes(fault) && !label));
+    if (label) assert.deepEqual(errors.mock.calls.map(c => c.arguments), [["Local trade refused at " + label]]);
     assert.equal(tick, Number(reached || ["unknown", "bad publication", "page wrong acceptance", "page missing bid"].includes(fault)));
   });
 });

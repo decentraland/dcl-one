@@ -13,7 +13,7 @@ import {
 import { contracts, envelope, exactCall, one, relayData, same, type Terms } from "./amoy-intent.mts";
 import { acceptance, movements, tradeState, type BoundOrder } from "./stack-accept.mts";
 import { royalties } from "./stack-store.mts";
-import { admission, readStored, tradePath, walletDraft, type TradePost } from "./stack-intent.mts";
+import { admission, readStored, tradePath, validIdentity, walletDraft, type TradePost } from "./stack-intent.mts";
 import { planFor, storeStep } from "./stack-plan.mts";
 import type { Lifetime } from "./stack-life.mts";
 import type { Rpc } from "./stack-store.mts";
@@ -333,18 +333,31 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     }
     const signed = await signer.signTypedData(draft.typed as never);
     live("checking trade");
-    let post = draft.post(signed);
-    let headers: Record<string, string>;
-    if (page) {
-      const input = yield signed;
-      check("body" in input);
-      post = input.body as TradePost;
-      draft.checkPost(signed, post);
-      headers = input.headers;
-    } else headers = await trade.headers(create.actor);
-    const proof = await acceptance(terms, draft, post);
-    live("checking trade");
-    order.reserve(post, headers);
+    let post: TradePost, headers: Record<string, string>, proof: Awaited<ReturnType<typeof acceptance>>;
+    let stage = "signed body";
+    try {
+      if (page) {
+        const input = yield signed;
+        check("body" in input);
+        post = input.body as TradePost;
+        draft.checkPost(signed, post);
+        stage = "identity headers";
+        headers = input.headers;
+      } else {
+        post = draft.post(signed);
+        stage = "identity headers";
+        headers = await trade.headers(create.actor);
+      }
+      validIdentity(headers, post.signer);
+      stage = "acceptance";
+      proof = await acceptance(terms, draft, post);
+      stage = "reservation";
+      live("checking trade");
+      order.reserve(post, headers);
+    } catch {
+      console.error("Local trade refused at " + stage);
+      throw Error("Local trade refused");
+    }
     phase = "storing";
     const created = await exchange(port, ca, post, tradePath, headers);
     const record = readStored(created, post);

@@ -10,7 +10,7 @@ import { anchors, cacheFolder, hex, pins, replay, type Network } from "./stack-c
 import { forkSource, localEndpoint } from "./stack-source.mts";
 import { writeGate } from "./stack-send.mts";
 import { signedHeaders } from "./signed.mts";
-import { walletDeadline, clockStep } from "./stack-intent.mts";
+import { walletDeadline, clockStep, tradePath } from "./stack-intent.mts";
 import { nativeBaseline, addBeacon, tradeSlots, fixtureReads, fundProof, item, provision, type Rpc } from "./stack-store.mts";
 import { randomBytes } from "node:crypto";
 import { generatePrivateKey, privateKeyToAccount, privateKeyToAddress } from "viem/accounts";
@@ -208,7 +208,7 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
     trade: trade && slots && {
       bind: slots.bind,
       id: trade, seller: lane.actors.a, creator, deadline, ticket: passes[0].toString("hex"), firstPass: passes[1].toString("hex"),
-      headers: actor => signedHeaders(inboxes[actor], "POST", "/v1/trades", Date.now(),
+      headers: actor => signedHeaders(inboxes[actor], "POST", tradePath, Date.now(),
         { signer: "dcl:marketplace", intent: "dcl:create-trade" }),
       async tick(id, effective, active) {
         if (ticked || setup || !active()) throw Error("Local clock refused");
