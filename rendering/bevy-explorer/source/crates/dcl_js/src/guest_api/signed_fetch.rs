@@ -177,7 +177,51 @@ mod tests {
         request_policy::outstanding_calls,
     };
     use common::rpc::RpcCall;
+    use dcl_types::interface::crdt_context::CrdtContext;
     use futures_lite::future::poll_once;
+
+    #[test]
+    fn a_denied_signature_and_a_header_only_reply_never_dispatch_http() {
+        futures_lite::future::block_on(async {
+            let state = server_scene();
+            state.borrow_mut().borrow_mut::<CrdtContext>().is_server = false;
+            let network = client::HttpClient::new(|_| async { panic!("unexpected HTTP request") });
+            let http = request_policy::client(Rc::downgrade(&state), network);
+            state.borrow_mut().put(http);
+            let request = proto::SignedFetchRequest {
+                url: "https://api.example/values/key".into(),
+                init: None,
+            }
+            .encode_to_vec();
+            let header = ("x-identity-metadata".to_owned(), "{}".to_owned());
+            for (method, allow) in [
+                ("SignedFetch", false),
+                ("GetHeaders", false),
+                ("GetHeaders", true),
+            ] {
+                let mut result = Box::pin(call(state.clone(), method, &request));
+                assert!(poll_once(&mut result).await.is_none());
+                let calls = drain(&state);
+                let [RpcCall::SignRequest(sign)] = calls.as_slice() else {
+                    panic!("one signing request")
+                };
+                sign.response.send(if allow {
+                    Ok(SignReply::Headers(vec![header.clone()]))
+                } else {
+                    Err("User denied fetch request".into())
+                });
+                let answer = poll_once(&mut result).await.unwrap();
+                if allow {
+                    let reply = proto::GetHeadersResponse::decode(answer.unwrap().as_slice()).unwrap();
+                    assert_eq!(reply.headers.get(&header.0), Some(&header.1));
+                } else {
+                    assert_eq!(answer.unwrap_err(), "User denied fetch request");
+                }
+                assert!(drain(&state).is_empty());
+                assert_eq!(outstanding_calls(&*state.borrow()), 0);
+            }
+        });
+    }
 
     /// A signed fetch waits in one of the scene's slots while the engine signs it, and gives it up
     /// before it sends the request itself: five at once all send, none counted twice.

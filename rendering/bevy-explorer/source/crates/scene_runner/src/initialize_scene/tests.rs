@@ -538,10 +538,8 @@ fn a_smart_wearable_loads_from_its_content_file_while_the_current_scene_loads() 
         .map(|ev| &ev.location)
         .collect::<Vec<_>>();
     assert_eq!(locations, [&location]);
-    assert!(world
-        .resource::<LiveScenes>()
-        .scenes
-        .contains_key("wearable-sw-male"));
+    let wearable = world.resource::<LiveScenes>().scenes["wearable-sw-male"];
+    assert!(world.get::<SmartWearableScene>(wearable).is_some());
 }
 
 #[test]
