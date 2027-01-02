@@ -758,11 +758,18 @@ jobs:
         if: ${{ !cancelled() && (matrix.app == 'contracts' || matrix.app == 'play-unit' || (matrix.app == 'sites' && needs.changes.outputs.split-web != 'true')) && (success() || steps.play-types.outcome == 'failure') }}
         timeout-minutes: 15
         run: |
-          nix develop .#web --command pnpm --dir apps/sites typecheck
-          nix develop .#web --command pnpm --dir apps/sites typecheck:scripts
-          for check in gen:schemas:check schemas:honesty:check schemas:dupes:check telemetry:check check:flowmap; do
-            nix develop .#web --command pnpm --dir apps/sites "$check"
+          nix develop .#web --command bash -euo pipefail <<'SITES'
+          # Type generation must finish before either reader starts.
+          pnpm --dir apps/sites typecheck
+          pnpm --dir apps/sites telemetry:check &
+          telemetry=$!
+          status=0
+          for check in typecheck:scripts gen:schemas:check schemas:honesty:check schemas:dupes:check check:flowmap; do
+            pnpm --dir apps/sites "$check" || { status=$?; break; }
           done
+          wait "$telemetry" || status=$?
+          exit "$status"
+          SITES
       # The single contracts job reuses the Sites and Play cache.
       - name: Save the pnpm store from main
         if: matrix.app == 'sites' && github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.cache-hit != 'true'

@@ -1137,6 +1137,34 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertEqual(len(installs), 1)
         self.assertLess(installs[0], steps.index(save))
 
+    def test_sites_contracts_keep_every_check_and_propagate_failures(self):
+        step = jobs()['web'].split('      - name: Check Sites types and generated artifacts\n')[1].split('      - name:')[0]
+        script = textwrap.dedent(step.split('run: |\n')[1])
+        commands = ['typecheck', 'typecheck:scripts', 'gen:schemas:check', 'schemas:honesty:check',
+                    'schemas:dupes:check', 'telemetry:check', 'check:flowmap']
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, body in {
+                'nix': 'echo shell >> log\n[ "$1 $2 $3" = "develop .#web --command" ] || exit 2\nshift 3\nexec "$@"',
+                'pnpm': ('[ "$1 $2" = "--dir apps/sites" ] || exit 2\n'
+                         'echo "$3" >> log\n'
+                         'if [ "$3" = "$FAIL" ]; then exit 7; fi'),
+            }.items():
+                (root / name).write_text('#!/bin/bash\n' + body + '\n')
+                (root / name).chmod(0o755)
+            for fail in ['', *commands]:
+                with self.subTest(fail=fail):
+                    (root / 'log').write_text('')
+                    env = {**os.environ, 'PATH': directory + os.pathsep + os.environ['PATH'], 'FAIL': fail}
+                    result = subprocess.run(['bash', '-e', '-c', script], env=env, cwd=root, timeout=10)
+                    self.assertEqual(result.returncode, 7 if fail else 0)
+                    log = (root / 'log').read_text().splitlines()
+                    self.assertEqual(log[:2], ['shell', 'typecheck'])
+                    if not fail:
+                        self.assertCountEqual(log, ['shell', *commands])
+                    if fail == 'typecheck':
+                        self.assertEqual(log, ['shell', 'typecheck'])
+
 
 class WindowsMetricsWorkflowTest(unittest.TestCase):
     FLOW = WORKFLOW.with_name('metrics-windows.yml')
