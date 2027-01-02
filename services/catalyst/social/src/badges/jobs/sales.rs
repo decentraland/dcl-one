@@ -164,7 +164,18 @@ impl Log {
         }
     }
 
+    /// The log's table and the rows the job reads there. The quiet check and
+    /// the reader share them, so a range can't look empty to one alone.
+    fn reads(self) -> (&'static str, &'static str) {
+        match self {
+            Log::Sale => ("sale_event", "kind IN ('mint', 'bid_accepted')"),
+            Log::Trade => ("trade_event", "kind = 'traded'"),
+            Log::Order => ("nft_event", "kind = 'order_successful'"),
+        }
+    }
+
     fn rows_sql(self) -> String {
+        let (_, kinds) = self.reads();
         match self {
             Log::Sale => format!(
                 "SELECT e.block_number, e.log_index, e.block_time, e.buyer, e.tx_hash, \
@@ -175,19 +186,18 @@ impl Log {
                  FROM shop.sale_event e \
                  LEFT JOIN shop.items i ON i.network = e.network AND i.contract_address = e.contract_address \
                    AND i.item_id = CASE WHEN e.kind = 'mint' THEN e.item_id ELSE div(e.token_id, {ITEM_SHIFT}) END \
-                 WHERE e.network = 'matic' AND e.kind IN ('mint', 'bid_accepted') \
+                 WHERE e.network = 'matic' AND e.{kinds} \
                    AND (e.block_number, e.log_index) > ($1, $2) AND e.block_number <= $3 \
                  ORDER BY e.block_number, e.log_index LIMIT $4"
             ),
-            Log::Trade => {
+            Log::Trade => format!(
                 "SELECT e.block_number, e.log_index, e.block_time, e.signer AS buyer, e.tx_hash, \
-                        NULL::text AS contract_address, NULL::text AS token_id, e.assets, e.caller, '{}'::text[] AS item_types, false AS paid, false AS bid \
+                        NULL::text AS contract_address, NULL::text AS token_id, e.assets, e.caller, '{{}}'::text[] AS item_types, false AS paid, false AS bid \
                  FROM shop.trade_event e \
-                 WHERE e.network = 'matic' AND e.kind = 'traded' \
+                 WHERE e.network = 'matic' AND e.{kinds} \
                    AND (e.block_number, e.log_index) > ($1, $2) AND e.block_number <= $3 \
                  ORDER BY e.block_number, e.log_index LIMIT $4"
-                    .to_string()
-            }
+            ),
             Log::Order => format!(
                 "SELECT e.block_number, e.log_index, e.block_time, e.to_address AS buyer, \
                         coalesce(e.tx_hash, 'nft_event:matic:' || e.block_number || ':' || e.log_index) AS tx_hash, \
@@ -198,7 +208,7 @@ impl Log {
                  FROM shop.nft_event e \
                  LEFT JOIN shop.items i ON i.network = e.network AND i.contract_address = e.contract_address \
                    AND i.item_id = div(e.token_id, {ITEM_SHIFT}) \
-                 WHERE e.network = 'matic' AND e.kind = 'order_successful' \
+                 WHERE e.network = 'matic' AND e.{kinds} \
                    AND (e.block_number, e.log_index) > ($1, $2) AND e.block_number <= $3 \
                  ORDER BY e.block_number, e.log_index LIMIT $4"
             ),
@@ -547,27 +557,76 @@ fn purchases(
     (bought, false)
 }
 
-/// The block `log`'s index has published at `now`, when it has: the publish
-/// marker ([`catalogue::published_sql_on`]: the whole history walked, a fold
-/// published within 30 minutes, bound to Polygon and out of quarantine). A
-/// pass walks past it before it folds, so every row is read up to it, in
-/// the snapshot that read it.
-async fn published(
+/// Read the published block and the catalogue wait in one statement in
+/// the same snapshot as the page. A walk in progress may have written
+/// beyond the published block. Only the published range is eligible.
+async fn publication(
     conn: &mut PgConnection,
     log: Log,
     now: chrono::NaiveDateTime,
-) -> Result<Option<i64>, sqlx::Error> {
-    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT c.folded_block FROM shop.chain_cursor c \
-         WHERE c.indexer = $1 AND c.network = 'matic' AND {published}",
-        published = catalogue::published_sql_on("c", "$2", ETHEREUM_CHAIN, super::POLYGON_CHAIN)
-    )))
-    .bind(log.indexer())
-    .bind(now)
-    .fetch_optional(conn)
-    .await
-    .map(Option::flatten)
+) -> Result<Option<(i64, ItemWait)>, sqlx::Error> {
+    use sqlx::Row as _;
+
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "SELECT n.folded_block AS published_block, {state}, {wait} \
+             FROM shop.chain_cursor n {joins} \
+             WHERE n.indexer = $1 AND n.network = 'matic' AND {published}",
+            state = catalogue::STATE_COLUMNS,
+            wait = catalogue::ITEM_WAIT_COLUMNS,
+            joins = *catalogue::STATE_JOINS,
+            published =
+                catalogue::published_sql_on("n", "$2", ETHEREUM_CHAIN, super::POLYGON_CHAIN)
+        )
+    });
+    let Some(row) = sqlx::query(sqlx::AssertSqlSafe(SQL.as_str()))
+        .bind(log.indexer())
+        .bind(now)
+        .fetch_optional(conn)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let until = row.try_get("published_block")?;
+    let wait = ItemWait::from_row(&row, super::POLYGON_CHAIN, now.and_utc())?;
+    Ok(Some((until, wait)))
 }
+
+// Prove a published range empty without locking the cursor or reserving a
+// second pool connection. Missing cursors and uncertain ranges take the
+// regular path. Only batch() may initialize or advance a cursor.
+static QUIET_RANGES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let published =
+        catalogue::published_sql_on("c", "$1::timestamp", ETHEREUM_CHAIN, super::POLYGON_CHAIN);
+    Log::ALL
+        .map(|log| {
+            let (table, kind) = log.reads();
+            let range = format!(
+                "FROM shop.{table} WHERE network = 'matic' \
+             AND (block_number, log_index) > (b.position, b.log_index) \
+             AND block_number <= c.folded_block"
+            );
+            // Successful orders have a partial index. On the other logs only
+            // inspect a short prefix. A full prefix could hide a later match.
+            let empty = if log == Log::Order {
+                format!("(SELECT 1 {range} AND {kind} ORDER BY block_number LIMIT 1) IS NULL")
+            } else {
+                format!(
+                    "(SELECT count(*) < 32 AND count(*) FILTER (WHERE {kind}) = 0 \
+                      FROM (SELECT kind {range} ORDER BY block_number, log_index LIMIT 32) sample)"
+                )
+            };
+            format!(
+                "SELECT b.source, c.folded_block - b.position AS lag \
+             FROM social.badge_cursors b CROSS JOIN shop.chain_cursor c \
+             WHERE b.source = '{}' AND c.indexer = '{}' AND c.network = 'matic' \
+               AND {published} AND {empty}",
+                log.source(),
+                log.indexer()
+            )
+        })
+        .join(" UNION ALL ")
+});
 
 pub(super) async fn run(pass: &Pass, cancel: &super::CancellationToken) -> anyhow::Result<u64> {
     // Once per process, at the job's first pass: without an nft index on
@@ -582,8 +641,18 @@ pub(super) async fn run(pass: &Pass, cancel: &super::CancellationToken) -> anyho
             );
         }
     }
+    let quiet: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(QUIET_RANGES.as_str()))
+        .bind(crate::shared::now_utc())
+        .fetch_all(&pass.pool)
+        .await?;
     let mut passed = 0;
     for log in Log::ALL {
+        if !cancel.is_cancelled()
+            && let Some((_, lag)) = quiet.iter().find(|(source, _)| source == log.source())
+        {
+            super::report_lag(log.source(), *lag);
+            continue;
+        }
         passed += super::drain(cancel, passed, || batch(pass, log)).await?;
     }
     Ok(passed)
@@ -597,7 +666,7 @@ pub(crate) async fn batch(pass: &Pass, log: Log) -> Result<(u64, bool), sqlx::Er
     // wait from one snapshot; the awards re-read each wallet's progress in
     // `tx`.
     let mut snap = catalogue::read_snapshot(&pass.pool).await?;
-    let Some(until) = published(&mut snap, log, now).await? else {
+    let Some((until, wait)) = publication(&mut snap, log, now).await? else {
         tx.rollback().await?;
         return Ok((0, false));
     };
@@ -625,7 +694,20 @@ pub(crate) async fn batch(pass: &Pass, log: Log) -> Result<(u64, bool), sqlx::Er
         tx.rollback().await?;
         return Ok((0, false));
     }
-    let wait = ItemWait::read(&mut snap, "matic", super::POLYGON_CHAIN, now.and_utc()).await?;
+    // A free page cannot award a badge, wait for catalogue data, or age
+    // out a pending paid relay. Advance under the same locked cursor.
+    if let Some(last) = rows.last()
+        && rows.iter().all(|row| !row.paid)
+    {
+        drop(snap);
+        super::advance(&mut tx, log.source(), last.block_number, last.log_index).await?;
+        tx.commit().await?;
+        super::report_lag(log.source(), until - last.block_number);
+        return Ok((
+            rows.len() as u64,
+            crate::casts::len_i64(rows.len()) == limit,
+        ));
+    }
     // (buyer, tx key, sale time, badges)
     let mut sales: Vec<(String, String, i64, Vec<&'static str>)> = Vec::new();
     let goods: Vec<Good> = if log == Log::Trade {
