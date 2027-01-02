@@ -75,7 +75,7 @@ use scene_material::{
 };
 
 use super::{
-    animation::{Clips, PlaysOnce},
+    animation::{Clips, PlaysOnce, SettlesAt, UnreadBones},
     lights::LightEntity,
     mesh_collider::{ColliderShapes, MeshCollider, MeshColliderShape, MeshShape},
     transform_and_parent::TransformHelperPub,
@@ -427,6 +427,8 @@ fn on_gltf_container_removed(
         AnimationGraphHandle,
         Clips,
         PlaysOnce,
+        UnreadBones,
+        SettlesAt,
     )>();
 }
 
@@ -1894,6 +1896,8 @@ pub(crate) fn update_ready_gltfs(
                     AnimationGraphHandle,
                     Clips,
                     PlaysOnce,
+                    UnreadBones,
+                    SettlesAt,
                 )>();
             }
             *tracker.0.entry("Live Meshes").or_default() = resource_lookup
@@ -2376,6 +2380,13 @@ pub struct SceneNodeLink {
 }
 #[derive(Component)]
 pub struct RendererNodeLink(Entity);
+
+#[cfg(test)]
+impl RendererNodeLink {
+    pub(super) fn to(entity: Entity) -> Self {
+        Self(entity)
+    }
+}
 
 /// The meshes that scene entities linked to glTF nodes (`GltfNode`) take from their nodes.
 #[derive(SystemParam)]

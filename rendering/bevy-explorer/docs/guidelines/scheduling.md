@@ -247,6 +247,11 @@ Outside the chain, `report_finished_clips` (`update_world/animation.rs`) runs af
 animation systems (`.after(anim_last_system!())`), where a clip's end is known in the frame it
 happens. It tells the scene, and reads no transform.
 
+On a server (`NoRenderApp`), `animate_read_models` and `pause_unread_bones`
+(`update_world/animation/unread.rs`) run before bevy's `Animation` set. Only the bones a collider,
+a trigger or a `GltfNode` link reads are posed there, so the ones made in `Update` get their bones
+posed in that frame. A new reader of a scene model's bones on a server is added to those systems.
+
 The player's frame goes out at the end of `PostUpdate`, so that its pose, velocity and time
 stamp are of one frame. In `Broadcast`, `broadcast_position` (`comms/broadcast_position.rs`)
 queues the movement on the Pulse outbox, and the Pulse plugin offers the player's teleports to

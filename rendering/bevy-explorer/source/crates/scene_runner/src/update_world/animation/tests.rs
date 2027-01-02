@@ -13,9 +13,12 @@ use prost::Message;
 use super::*;
 use crate::{
     update_world::{
-        gltf_container::GltfProcessed, CrdtExtractors, CrdtStateComponent, TrackComponents,
+        gltf_container::{GltfProcessed, RendererNodeLink},
+        mesh_collider::{ColliderType, CtCollider, MeshCollider},
+        trigger_area::CtTrigger,
+        CrdtExtractors, CrdtStateComponent, TrackComponents,
     },
-    DeletedSceneEntities, RendererSceneContext, SceneLoopSchedule,
+    ContainerEntity, DeletedSceneEntities, RendererSceneContext, SceneLoopSchedule,
 };
 
 /// The timestamp of the Animator in the scene's store.
@@ -91,7 +94,10 @@ fn send_animator_at(
 }
 
 fn scene_fixture() -> (App, Entity, SceneEntityId, Entity) {
-    let mut app = App::new();
+    scene_fixture_on(App::new())
+}
+
+fn scene_fixture_on(mut app: App) -> (App, Entity, SceneEntityId, Entity) {
     app.add_plugins((
         MinimalPlugins,
         AssetPlugin::default(),
@@ -147,8 +153,13 @@ fn scene_fixture() -> (App, Entity, SceneEntityId, Entity) {
 }
 
 fn load_model(app: &mut App, container: Entity) -> Entity {
+    load_model_of::<1>(app, container)[0]
+}
+
+/// A model of `NODES` nodes, the first of which is its one bone.
+fn load_model_of<const NODES: usize>(app: &mut App, container: Entity) -> [Entity; NODES] {
     let mut world = World::new();
-    world.spawn_empty();
+    world.spawn_batch([(); NODES]);
     let model = app
         .world_mut()
         .resource_mut::<Assets<Scene>>()
@@ -158,14 +169,23 @@ fn load_model(app: &mut App, container: Entity) -> Entity {
         .resource_mut::<SceneSpawner>()
         .spawn_as_child(model, container);
     app.update();
-    let bone = app
+    let nodes: Vec<_> = app
         .world()
         .resource::<SceneSpawner>()
         .iter_instance_entities(instance)
-        .next()
-        .unwrap();
+        .collect();
+    let nodes: [Entity; NODES] = nodes.try_into().unwrap();
+    let owner = app.world().get::<SceneEntity>(container).unwrap();
+    let owner = ContainerEntity {
+        container,
+        root: owner.root,
+        container_id: owner.id,
+    };
+    for node in nodes {
+        app.world_mut().entity_mut(node).insert(owner);
+    }
     let target = AnimationTargetId::from_name(&Name::new("Bone"));
-    app.world_mut().entity_mut(bone).insert((
+    app.world_mut().entity_mut(nodes[0]).insert((
         Transform::default(),
         AnimationTarget {
             id: target,
@@ -205,6 +225,7 @@ fn load_model(app: &mut App, container: Entity) -> Entity {
         Clips {
             default: Some(default),
             named: HashMap::from_iter([
+                ("first".to_owned(), (default, 1.0)),
                 ("swim".to_owned(), (swim, 1.0)),
                 ("bite".to_owned(), (bite, 1.0)),
             ]),
@@ -212,7 +233,7 @@ fn load_model(app: &mut App, container: Entity) -> Entity {
         AnimationGraphHandle(graph),
         AnimationPlayer::default(),
     ));
-    bone
+    nodes
 }
 
 fn playing(clip: &str) -> PbAnimationState {
@@ -783,4 +804,265 @@ fn a_replay_made_after_reading_one_end_plays_while_another_clip_ends() {
     assert_eq!(animator.states[0].playing, Some(true));
     assert_eq!(animator.states[1].playing, Some(false));
     assert_eq!(app.world().resource::<FinishReports>().0, 2);
+}
+
+fn server_fixture() -> (App, Entity, SceneEntityId, Entity) {
+    let mut app = App::new();
+    app.insert_resource(NoRenderApp);
+    scene_fixture_on(app)
+}
+
+/// A model on a server, long enough after it loaded for its unread bones to rest. Its default
+/// clip moves its bone.
+fn settled_server_model() -> (App, Entity, SceneEntityId, Entity, Entity) {
+    let (mut app, root, id, container) = server_fixture();
+    let bone = load_model(&mut app, container);
+    updates(&mut app, 15);
+    (app, root, id, container, bone)
+}
+
+fn updates(app: &mut App, count: usize) {
+    for _ in 0..count {
+        app.update();
+    }
+}
+
+/// Something in the model's node reads where it is.
+type Reader = fn(&mut App, Entity);
+
+fn add_link(app: &mut App, node: Entity) {
+    let linked = app.world_mut().spawn_empty().id();
+    app.world_mut()
+        .entity_mut(node)
+        .insert(RendererNodeLink::to(linked));
+}
+
+fn add_collider<T: ColliderType>(app: &mut App, node: Entity) {
+    let MeshCollider {
+        shape,
+        collision_mask,
+        mesh_name,
+        index,
+        ..
+    } = MeshCollider::<CtCollider>::default();
+    app.world_mut().entity_mut(node).insert(MeshCollider::<T> {
+        shape,
+        collision_mask,
+        mesh_name,
+        index,
+        _p: Default::default(),
+    });
+}
+
+fn height(app: &App, bone: Entity) -> f32 {
+    app.world().get::<Transform>(bone).unwrap().translation.y
+}
+
+fn moves(app: &mut App, bone: Entity) -> bool {
+    let before = *app.world().get::<Transform>(bone).unwrap();
+    app.update();
+    *app.world().get::<Transform>(bone).unwrap() != before
+}
+
+#[test]
+fn a_server_poses_a_bone_again_in_the_frame_something_reads_it() {
+    // a model drawn all along, to compare with
+    let (mut drawn, _, _, drawn_container) = scene_fixture();
+    let drawn_bone = load_model(&mut drawn, drawn_container);
+    updates(&mut drawn, 17);
+
+    let readers: [(&str, Reader); 3] = [
+        ("link", add_link),
+        ("collider", add_collider::<CtCollider>),
+        ("trigger", add_collider::<CtTrigger>),
+    ];
+    for (reader, add_reader) in readers {
+        let (mut app, _, _, container, bone) = settled_server_model();
+        assert!(!moves(&mut app, bone), "{reader}: nothing reads the bone");
+        let rested = height(&app, bone);
+
+        add_reader(&mut app, bone);
+        app.update();
+        assert_ne!(height(&app, bone), rested, "{reader}");
+        assert_eq!(height(&app, bone), height(&drawn, drawn_bone), "{reader}");
+        updates(&mut app, 15);
+        assert!(moves(&mut app, bone), "the {reader} still reads it");
+
+        // the player never stopped
+        let player = app.world().get::<AnimationPlayer>(container).unwrap();
+        assert_eq!(player.playing_animations().count(), 1);
+    }
+}
+
+#[test]
+fn a_model_that_replaces_one_at_rest_on_a_server_is_animated_as_its_own() {
+    let (mut app, _, _, container, replaced) = settled_server_model();
+    let bone = load_model(&mut app, container);
+    app.world_mut().despawn(replaced);
+    assert!(moves(&mut app, bone), "it has not settled");
+    updates(&mut app, 15);
+    assert!(!moves(&mut app, bone), "nothing reads its bone");
+
+    add_collider::<CtCollider>(&mut app, bone);
+    app.update();
+    assert!(moves(&mut app, bone));
+}
+
+#[test]
+fn a_model_that_is_ready_after_its_containers_second_is_up_can_be_read_later() {
+    let (mut app, _, _, container) = server_fixture();
+    let replaced = load_model(&mut app, container);
+    app.update();
+    // a source that takes longer to load than a model animates whole
+    let bone = load_model(&mut app, container);
+    app.world_mut().despawn(replaced);
+    let GltfReady(instance) = app
+        .world_mut()
+        .entity_mut(container)
+        .take::<GltfReady>()
+        .unwrap();
+    updates(&mut app, 15);
+
+    // models become ready after `Update`, so its bones rest before the change is seen
+    let mut ready = Some(GltfReady(instance));
+    app.add_systems(SpawnScene, move |mut commands: Commands| {
+        if let Some(ready) = ready.take() {
+            commands.entity(container).insert(ready);
+        }
+    });
+    updates(&mut app, 15);
+    assert!(!moves(&mut app, bone), "nothing reads its bone");
+    add_link(&mut app, bone);
+    app.update();
+    assert!(moves(&mut app, bone));
+}
+
+#[test]
+fn a_linked_bone_stays_as_its_scene_puts_it_when_its_clip_is_stopped() {
+    let mut stopped = playing("swim");
+    stopped.playing = Some(false);
+    let stopped = PbAnimator {
+        states: vec![stopped],
+    };
+    let put = Transform::from_scale(Vec3::splat(9.0));
+    for (mut app, root, id, container) in [scene_fixture(), server_fixture()] {
+        let bone = load_model(&mut app, container);
+        add_link(&mut app, bone);
+        send_animator(&mut app, root, id, Some(&swim_animator()));
+        updates(&mut app, 15);
+        app.world_mut().entity_mut(bone).insert(put);
+        send_animator(&mut app, root, id, Some(&stopped));
+        app.update();
+        assert_eq!(scale(&app, bone), 9.0);
+    }
+}
+
+#[test]
+fn a_scene_entity_under_a_model_does_not_read_its_bones() {
+    let (mut app, root, id, container, bone) = settled_server_model();
+    let child = app.world_mut().spawn(ChildOf(container)).id();
+    let child_id = SceneEntityId {
+        id: id.id + 1,
+        ..id
+    };
+    // under the model, and the model's own entity
+    for (entity, container_id) in [(child, child_id), (container, id)] {
+        app.world_mut().entity_mut(entity).insert(ContainerEntity {
+            container: entity,
+            root,
+            container_id,
+        });
+        add_collider::<CtCollider>(&mut app, entity);
+        assert!(!moves(&mut app, bone), "{container_id}");
+    }
+}
+
+#[test]
+fn a_server_model_rests_in_the_pose_a_drawn_one_does_when_its_clip_is_stopped() {
+    let mut stopped = playing("swim");
+    stopped.playing = Some(false);
+    let without = PbAnimator { states: Vec::new() };
+    let stopped = PbAnimator {
+        states: vec![stopped],
+    };
+    let swim = swim_animator();
+    // both move the bone, in different phases
+    let part = |clip: &str, weight, speed| PbAnimationState {
+        weight: Some(weight),
+        speed: Some(speed),
+        ..playing(clip)
+    };
+    let blended = PbAnimator {
+        states: vec![
+            part("first", 0.25, 0.3),
+            part("bite", 0.75, 0.7),
+            playing("swim"),
+        ],
+    };
+    for (played, stop) in [(&swim, &stopped), (&swim, &without), (&blended, &without)] {
+        let rest = |(mut app, root, id, container): (App, _, _, _)| {
+            let bone = load_model(&mut app, container);
+            send_animator(&mut app, root, id, Some(played));
+            // the clip is in another phase than when a server's bone left the evaluation
+            updates(&mut app, 17);
+            send_animator(&mut app, root, id, Some(stop));
+            updates(&mut app, 15);
+            add_link(&mut app, bone);
+            updates(&mut app, 2);
+            (height(&app, bone), scale(&app, bone))
+        };
+        assert_eq!(rest(server_fixture()), rest(scene_fixture()), "{stop:?}");
+    }
+}
+
+#[test]
+fn a_server_animates_the_bones_above_a_collider_and_no_others() {
+    let (mut app, _, _, container) = server_fixture();
+    let [unread, read, node] = load_model_of(&mut app, container);
+    let world = app.world_mut();
+    let target = *world.get::<AnimationTarget>(unread).unwrap();
+    world
+        .entity_mut(read)
+        .insert((Transform::default(), target));
+    world
+        .entity_mut(node)
+        .insert((MeshCollider::<CtCollider>::default(), ChildOf(read)));
+    updates(&mut app, 15);
+
+    assert!(moves(&mut app, read));
+    assert!(!moves(&mut app, unread));
+}
+
+#[test]
+fn a_server_model_rests_in_the_pose_its_finished_clip_ended_on() {
+    let (mut app, root, id, _, bone) = settled_server_model();
+
+    // two seconds long, more than a model takes to settle
+    let mut slow = swim_once();
+    slow.states[0].speed = Some(0.5);
+    send_animator(&mut app, root, id, Some(&slow));
+    updates(&mut app, 25);
+    let (_, told) = reported(&app, root, id).expect("the scene is told the clip ended");
+    assert_eq!(told.states[0].playing, Some(false));
+    assert_eq!(scale(&app, bone), 2.0);
+
+    add_link(&mut app, bone);
+    app.update();
+    assert_eq!(scale(&app, bone), 2.0);
+}
+
+#[test]
+fn a_server_model_takes_the_default_pose_when_its_animator_goes() {
+    let (mut app, root, id, _, bone) = settled_server_model();
+    let bite = PbAnimator {
+        states: vec![playing("bite")],
+    };
+    send_animator(&mut app, root, id, Some(&bite));
+    updates(&mut app, 15);
+    assert!(!moves(&mut app, bone));
+    assert_ne!(height(&app, bone), 1.0);
+
+    send_animator(&mut app, root, id, None);
+    app.update();
+    assert_eq!(height(&app, bone), 1.0);
 }

@@ -1,10 +1,14 @@
 // TODO
 // - suport morph targets
+use std::cmp::Reverse;
+
 use bevy::{
     animation::{
-        graph::AnimationNodeType, ActiveAnimation, AnimationEntityMut, AnimationTarget,
-        RepeatAnimation,
+        animation_curves::{AnimationCurveEvaluator, EvaluatorId},
+        graph::AnimationNodeType,
+        ActiveAnimation, AnimationEntityMut, AnimationTarget, RepeatAnimation,
     },
+    ecs::system::SystemParam,
     platform::collections::{HashMap, HashSet},
     prelude::*,
     scene::{InstanceId, SceneSpawner},
@@ -32,6 +36,9 @@ pub struct AnimatorPlugin;
 mod diagnostics;
 #[cfg(test)]
 mod tests;
+mod unread;
+
+pub(super) use unread::{SettlesAt, UnreadBones};
 
 impl Plugin for AnimatorPlugin {
     fn build(&self, app: &mut App) {
@@ -55,6 +62,8 @@ impl Plugin for AnimatorPlugin {
         app.add_systems(PostUpdate, report_finished_clips.after(anim_last_system!()));
         if app.world().get_resource::<NoRenderApp>().is_none() {
             app.add_plugins(diagnostics::AnimatorDiagnosticsPlugin);
+        } else {
+            app.add_plugins(unread::UnreadBonesPlugin);
         }
     }
 }
@@ -171,6 +180,83 @@ fn settle_stale_animator_writes(
     }
 }
 
+/// Poses one model at once, outside the frame's evaluation of all of them.
+#[derive(SystemParam)]
+struct ModelPoser<'w, 's> {
+    graphs: Res<'w, Assets<AnimationGraph>>,
+    clips: Res<'w, Assets<AnimationClip>>,
+    bones: Query<'w, 's, (&'static AnimationTarget, AnimationEntityMut<'static>)>,
+}
+
+impl ModelPoser<'_, '_> {
+    /// Gives those of `bones` that `player` animates the pose of `playing`: clips of the graph's
+    /// root, each with its time and weight. A property that none of them keys keeps its value.
+    fn pose(
+        &mut self,
+        player: Entity,
+        bones: Vec<Entity>,
+        graph: &Handle<AnimationGraph>,
+        playing: impl IntoIterator<Item = (AnimationNodeIndex, f32, f32)>,
+    ) {
+        let Some(graph) = self.graphs.get(graph) else {
+            return;
+        };
+        let mut playing: Vec<_> = playing
+            .into_iter()
+            .filter(|(_, _, weight)| *weight != 0.0)
+            .filter_map(|(node, time, weight)| match &graph.get(node)?.node_type {
+                AnimationNodeType::Clip(clip) => Some((node, self.clips.get(clip)?, time, weight)),
+                _ => None,
+            })
+            .collect();
+        // an evaluator blends first what was applied last, and bevy blends by ascending node
+        playing.sort_unstable_by_key(|(node, ..)| Reverse(*node));
+
+        for entity in bones {
+            let Ok((target, mut properties)) = self.bones.get_mut(entity) else {
+                continue;
+            };
+            if target.player != player {
+                continue;
+            }
+            // one for each property that a clip keys
+            let mut evaluators: Vec<(EvaluatorId, Box<dyn AnimationCurveEvaluator>)> = Vec::new();
+            let mut posed = Ok(());
+            for (node, clip, time, weight) in &playing {
+                for curve in clip.curves_for_target(target.id).into_iter().flatten() {
+                    let id = curve.0.evaluator_id();
+                    let known = evaluators.iter().position(|(known, _)| same(known, &id));
+                    let at = known.unwrap_or_else(|| {
+                        evaluators.push((id, curve.0.create_evaluator()));
+                        evaluators.len() - 1
+                    });
+                    let evaluator = evaluators[at].1.as_mut();
+                    posed = posed.and(curve.0.apply(evaluator, *time, *weight, *node));
+                }
+            }
+            for (_, evaluator) in &mut evaluators {
+                for (node, ..) in playing.iter().rev() {
+                    posed = posed.and(evaluator.blend(*node));
+                }
+                posed = posed
+                    .and(evaluator.push_blend_register(1.0, graph.root))
+                    .and(evaluator.commit(properties.reborrow()));
+            }
+            if let Err(error) = posed {
+                warn!("Failed to pose {entity:?}: {error:?}");
+            }
+        }
+    }
+}
+
+fn same(a: &EvaluatorId, b: &EvaluatorId) -> bool {
+    match (a, b) {
+        (EvaluatorId::ComponentField(a), EvaluatorId::ComponentField(b)) => a == b,
+        (EvaluatorId::Type(a), EvaluatorId::Type(b)) => a == b,
+        _ => false,
+    }
+}
+
 // Sample only properties keyed by the default clip. Other bones keep their last pose.
 fn sample_default_pose(
     In((player, instance, graph, node)): In<(
@@ -180,41 +266,10 @@ fn sample_default_pose(
         AnimationNodeIndex,
     )>,
     scenes: Res<SceneSpawner>,
-    graphs: Res<Assets<AnimationGraph>>,
-    clips: Res<Assets<AnimationClip>>,
-    mut targets: Query<(&AnimationTarget, AnimationEntityMut)>,
+    mut poser: ModelPoser,
 ) {
-    let Some(AnimationNodeType::Clip(handle)) = graphs
-        .get(&graph)
-        .and_then(|g| g.get(node))
-        .map(|n| &n.node_type)
-    else {
-        return;
-    };
-    let Some(clip) = clips.get(handle) else {
-        return;
-    };
-    for entity in scenes.iter_instance_entities(instance) {
-        let Ok((target, mut properties)) = targets.get_mut(entity) else {
-            continue;
-        };
-        if target.player != player {
-            continue;
-        }
-        let Some(curves) = clip.curves_for_target(target.id) else {
-            continue;
-        };
-        for curve in curves {
-            let mut evaluator = curve.0.create_evaluator();
-            if let Err(error) = curve
-                .0
-                .apply(evaluator.as_mut(), 0.0, 1.0, node)
-                .and_then(|()| evaluator.commit(properties.reborrow()))
-            {
-                warn!("Failed to sample default animation on {entity:?}: {error:?}");
-            }
-        }
-    }
+    let bones = scenes.iter_instance_entities(instance).collect();
+    poser.pose(player, bones, &graph, [(node, 0.0, 1.0)]);
 }
 
 fn update_animations(
