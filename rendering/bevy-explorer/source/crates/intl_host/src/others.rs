@@ -1,12 +1,12 @@
 //! `Intl.PluralRules`, `Intl.ListFormat`, `Intl.RelativeTimeFormat`, `Intl.Collator`, and the
 //! case mapping behind `toLocaleLowerCase` and `toLocaleUpperCase`.
 
+use crate::data::{Data, CASES};
 use crate::locale::{self, Keyword, Service};
 use crate::number::{numeric, Digits, Numeric};
 use crate::text::{list, pieces_json, quoted, read, Object, Options, Piece, Runs, Text};
 use crate::{unknown, Defaults, Failure};
 use fixed_decimal::Sign;
-use icu::casemap::CaseMapper;
 use icu::collator::options::{AlternateHandling, CaseLevel, CollatorOptions, Strength};
 use icu::experimental::relativetime::options::Numeric as RelativeNumeric;
 use icu::experimental::relativetime::{RelativeTimeFormatter, RelativeTimeFormatterOptions};
@@ -56,8 +56,12 @@ impl PluralRules {
         } else {
             PluralRuleType::Cardinal
         };
-        let rules = icu::plurals::PluralRules::try_new((&resolved.base).into(), rule_type.into())
-            .map_err(Failure::data)?;
+        let rules = icu::plurals::PluralRules::try_new_unstable(
+            &Data,
+            (&resolved.base).into(),
+            rule_type.into(),
+        )
+        .map_err(Failure::data)?;
 
         let mut object = Object::new();
         object
@@ -135,9 +139,9 @@ impl ListFormat {
         let prefs = (&resolved.base).into();
         let options = ListFormatterOptions::default().with_length(length);
         let formatter = match kind {
-            "disjunction" => ListFormatter::try_new_or(prefs, options),
-            "unit" => ListFormatter::try_new_unit(prefs, options),
-            _ => ListFormatter::try_new_and(prefs, options),
+            "disjunction" => ListFormatter::try_new_or_unstable(&Data, prefs, options),
+            "unit" => ListFormatter::try_new_unit_unstable(&Data, prefs, options),
+            _ => ListFormatter::try_new_and_unstable(&Data, prefs, options),
         }
         .map_err(Failure::data)?;
         let mut object = Object::new();
@@ -253,7 +257,7 @@ impl RelativeTimeFormat {
             macro_rules! make {
                 ($($style:literal $unit:literal $constructor:ident,)*) => {
                     match (self.style, unit) {
-                        $(($style, $unit) => RelativeTimeFormatter::$constructor(prefs, options),)*
+                        $(($style, $unit) => RelativeTimeFormatter::$constructor(&Data, prefs, options),)*
                         _ => return Err(Failure::range(format!(
                             "Invalid unit argument for Intl.RelativeTimeFormat.prototype.format() '{unit}'"
                         ))),
@@ -261,30 +265,30 @@ impl RelativeTimeFormat {
                 };
             }
             let formatter = make!(
-                "long" "second" try_new_long_second,
-                "long" "minute" try_new_long_minute,
-                "long" "hour" try_new_long_hour,
-                "long" "day" try_new_long_day,
-                "long" "week" try_new_long_week,
-                "long" "month" try_new_long_month,
-                "long" "quarter" try_new_long_quarter,
-                "long" "year" try_new_long_year,
-                "short" "second" try_new_short_second,
-                "short" "minute" try_new_short_minute,
-                "short" "hour" try_new_short_hour,
-                "short" "day" try_new_short_day,
-                "short" "week" try_new_short_week,
-                "short" "month" try_new_short_month,
-                "short" "quarter" try_new_short_quarter,
-                "short" "year" try_new_short_year,
-                "narrow" "second" try_new_narrow_second,
-                "narrow" "minute" try_new_narrow_minute,
-                "narrow" "hour" try_new_narrow_hour,
-                "narrow" "day" try_new_narrow_day,
-                "narrow" "week" try_new_narrow_week,
-                "narrow" "month" try_new_narrow_month,
-                "narrow" "quarter" try_new_narrow_quarter,
-                "narrow" "year" try_new_narrow_year,
+                "long" "second" try_new_long_second_unstable,
+                "long" "minute" try_new_long_minute_unstable,
+                "long" "hour" try_new_long_hour_unstable,
+                "long" "day" try_new_long_day_unstable,
+                "long" "week" try_new_long_week_unstable,
+                "long" "month" try_new_long_month_unstable,
+                "long" "quarter" try_new_long_quarter_unstable,
+                "long" "year" try_new_long_year_unstable,
+                "short" "second" try_new_short_second_unstable,
+                "short" "minute" try_new_short_minute_unstable,
+                "short" "hour" try_new_short_hour_unstable,
+                "short" "day" try_new_short_day_unstable,
+                "short" "week" try_new_short_week_unstable,
+                "short" "month" try_new_short_month_unstable,
+                "short" "quarter" try_new_short_quarter_unstable,
+                "short" "year" try_new_short_year_unstable,
+                "narrow" "second" try_new_narrow_second_unstable,
+                "narrow" "minute" try_new_narrow_minute_unstable,
+                "narrow" "hour" try_new_narrow_hour_unstable,
+                "narrow" "day" try_new_narrow_day_unstable,
+                "narrow" "week" try_new_narrow_week_unstable,
+                "narrow" "month" try_new_narrow_month_unstable,
+                "narrow" "quarter" try_new_narrow_quarter_unstable,
+                "narrow" "year" try_new_narrow_year_unstable,
             )
             .map_err(Failure::data)?;
             self.units.insert(unit.to_owned(), formatter);
@@ -320,7 +324,7 @@ impl RelativeTimeFormat {
 // ---- Collator ----
 
 pub(crate) struct Collator {
-    collator: icu::collator::CollatorBorrowed<'static>,
+    collator: icu::collator::Collator,
     resolved: String,
 }
 
@@ -378,9 +382,10 @@ impl Collator {
             true => AlternateHandling::Shifted,
             false => AlternateHandling::NonIgnorable,
         });
-        let collator = icu::collator::Collator::try_new((&used).into(), collator_options)
-            .map_err(Failure::data)?;
-        let in_force = collator.resolved_options();
+        let collator =
+            icu::collator::Collator::try_new_unstable(&Data, (&used).into(), collator_options)
+                .map_err(Failure::data)?;
+        let in_force = collator.as_borrowed().resolved_options();
 
         let mut object = Object::new();
         object
@@ -414,12 +419,14 @@ impl Collator {
             "resolvedOptions" => Ok(self.resolved.clone()),
             "compare" => {
                 let (left, right): (Text, Text) = read(args)?;
-                Ok(match self.collator.compare(&left.0, &right.0) {
-                    Ordering::Less => "-1",
-                    Ordering::Equal => "0",
-                    Ordering::Greater => "1",
-                }
-                .to_owned())
+                Ok(
+                    match self.collator.as_borrowed().compare(&left.0, &right.0) {
+                        Ordering::Less => "-1",
+                        Ordering::Equal => "0",
+                        Ordering::Greater => "1",
+                    }
+                    .to_owned(),
+                )
             }
             _ => Err(unknown("Collator", method)),
         }
@@ -438,7 +445,7 @@ pub(crate) fn cased(text: &str, locales: &[Locale], defaults: &Defaults, upper: 
         Some(locale) => locale.id.clone(),
         None => icu::locale::LanguageIdentifier::UNKNOWN,
     };
-    let mapper = CaseMapper::new();
+    let mapper = CASES.as_borrowed();
     match upper {
         true => mapper.uppercase_to_string(text, &language).into_owned(),
         false => mapper.lowercase_to_string(text, &language).into_owned(),

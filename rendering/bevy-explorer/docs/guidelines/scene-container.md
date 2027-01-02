@@ -72,6 +72,9 @@ A method's id is its service's place in `guest_api/mod.rs` and its own place in 
 - The interpreter guest carries no locale data: its `Intl` asks the host, which answers from
   ICU4X on native (`crates/intl_host`), with the user's locale and time zone where a scene
   names none, and from the browser's own `Intl` on web (`crates/dcl_wasm/src/intl_host.js`).
+  ICU4X's tables are one file in the executable, read in place: a host's memory holds none of
+  them until its scene formats something. A formatter that reads a new kind of data needs it
+  listed in `crates/intl_host/src/markers.rs`, or it does not compile.
 
 ## Deployed scenes and the native core
 
