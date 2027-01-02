@@ -24,7 +24,7 @@ Mirrors `remainder_credits`, `first_use_excess_credits`, `SignedCredit` and
 `SHARE_AT_USE_SQL` of `credits/settlement.rs`, the raise in `take_live_pledge` of
 `credits/authorize.rs`, and the conversions of `types.rs`.
 
-Waiting for #6384: `SignedCredit` and its late use.
+Waiting for #6384: `SignedCredit`.
 Waiting for #6414: the share of each use, and the price of the last cents of an `i64`.
 
 Taken as given: a credit's other terms do not change, a raise and a block are

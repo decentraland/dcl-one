@@ -28,7 +28,7 @@ Mirrors `owed_sql`, `owed_cents`, `settle_usage` and `settle_headroom` of
 `credits/settlement.rs`, `settle_in_tx` of `credits/wallet.rs`, and `Spendable`,
 `LIVE_STATUSES` and the reservation of `credits/authorize.rs`.
 
-Waiting for #6384: `owed_sql`, `owed_cents` and the late use; `main` debits without them.
+Waiting for #6384: `owed_sql` and `owed_cents`; `main` debits without them.
 Waiting for #6414: the share of each use.
 
 Taken as given: every read of a wallet sees one state (its row lock or one

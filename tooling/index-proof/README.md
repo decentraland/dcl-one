@@ -324,14 +324,15 @@ and the last column here names the pull request, until `main` has its code.
 | [Price.lean](Price.lean) | The price of each use of a signed credit at the share its terms had then, and that the total does not depend on the order in which uses are found when each has a price | #6384, #6414 |
 | [Debt.lean](Debt.lean) | A settlement keeps `balance - held - owed`, so what a wallet owes is what later passes debit | #6384, #6414 |
 | [Wallet.lean](Wallet.lean) | A pledge is granted only within the balance less holds and debts, and the balance never goes below zero. Once the index has read every use up to its block, every use is settled and no headroom is unpaid, the uses cost at most what was topped up, money charged back later included | #6384, #6414 |
-| [WalletPasses.lean](WalletPasses.lean) | Every pass of the usage index tries every unsettled use up to its block, if a use found late is within the last 128 blocks up to the cursor | #6384 |
+| [WalletPasses.lean](WalletPasses.lean) | No pass of the usage index leaves an unsettled use up to its block out of what it reads, if a use found late is within the last 128 blocks up to the cursor | #6384 |
 | [Rentals.lean](Rentals.lean) | For a listing whose status agrees with the log before a window, the fold of the window writes what a full fold writes, and a refresh leaves that status alone. A rent that the index has yet to reach stays. A listing created during a fold is refused or followed | #6269, #6385, #6399 |
 | [Land.lean](Land.lean) | Incremental and full folds agree with the registries' rule. A replay that no rewind interrupts refuses an answer that leaves out a stored event of the chain. It returns no token to an earlier owner if the stored log outside the replayed blocks matches the chain | #6253 |
 | [Sources.lean](Sources.lean) | A cursor moves only past blocks whose matching logs are stored. A published full history holds every log of the filter its row names, if no release with a smaller filter wrote to it since | #6252, #6271 |
 | [Repairs.lean](Repairs.lean) | A repair of old bids and Estates completes only after every old block was read, and the registry repair only after a log matched each row | #6259, #6268 |
 
-The Rust tests assert these counts. A row waits when its inputs need the code
-of an open pull request.
+The Rust tests assert these counts, except those of a refresh and a new listing,
+which no test reads yet. A row waits when its inputs need the code of an open
+pull request.
 
 | Table | Rows | Run | Waiting |
 |---|---|---|---|
@@ -353,8 +354,8 @@ What they take for granted:
 * The locks and snapshots of PostgreSQL are stated as steps of the models.
 * A credit's value, expiry and contract never change after it is signed. Its
   share can only rise, and each use has the share of its time.
-* Rental dates, tenants and prices, LAND coordinates and mint records, and
-  the marketplace contracts are outside them.
+* Rental prices, LAND coordinates and mint records, and the marketplace
+  contracts are outside them.
 
 Regenerate a table after reviewing its model and running `--models`:
 
@@ -685,7 +686,8 @@ assumptions. The model does not establish that an RPC server tells the truth.
 The selector compares the clap declarations and runtime assignments for
 idle backoff, adaptive windows and shared timestamps, so unrelated settings
 edits alone do not trigger a proof run. Each file must declare each switch exactly once
-in the supported form, outside comments. CI exercises the default-off test and the
+in the supported form, outside comments. In the files that declare the tests of the
+tables, only those `mod` lines count. CI exercises the default-off test and the
 Collections test suite in addition to the chain-index tests.
 
 ### Progress, observations and rolling upgrades
