@@ -39,7 +39,7 @@ test("each trade case declares its exact steps, trades and publications", () => 
     "UC-17a": [["b", "offer", 0n, false], ["b", "withdraw", cancel, true]],
     "UC-18a": [["b", "offer", 0n, false], ["a", "accept", 450_000n, true]],
     "UC-20a": [["a", "transfer", 200_000n, false]],
-    "UC-21a": [["a", "revoke-store", 150_000n, false], ["a", "revoke-market", 150_000n, false], ["a", "revoke-items", 150_000n, false]],
+    "UC-21a": [["a", "revoke-store", 100_000n, false], ["a", "revoke-market", 80_000n, false], ["a", "revoke-items", 90_000n, false]],
   };
   assert.deepEqual(Object.keys(tradeCases), Object.keys(plans));
   for (const [id, steps] of Object.entries(plans)) {

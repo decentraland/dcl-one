@@ -24,7 +24,7 @@ const fresh = () => privateKeyToAccount(generatePrivateKey());
 const now = new Date(2027, 0, 3, 10).getTime();
 const word = (n: bigint) => toHex(n, { size: 32 });
 const { mana, marketplace: market } = AMOY;
-const fee = 1_000_000_000n, gas = 90_000n;
+const fee = 1_000_000_000n;
 const relayed = parseAbi(["function executeMetaTransaction(address,bytes,bytes32,bytes32,uint8)", "function executeMetaTransaction(address,bytes,bytes)"]);
 const events = {
   items: toEventSelector("ApprovalForAll(address,address,bool)"), mana: toEventSelector("Approval(address,address,uint256)"),
@@ -205,6 +205,14 @@ test("UC-21a relays only its three turn-offs, in the page's order, and each one 
       [{ ...log, topics: [topics[0], topics[1], pad(i ? store : market)] }], [{ ...log, topics: [topics[0], pad(order.other), topics[2]] }],
       [log, { address: on[i], topics: [events.transfer, pad(order.account), pad(order.other)], data: word(1n) }]]) assert.throws(() => verify(bad));
   }
+  const relay = fresh(), signer = actors.a;
+  for (const [i, part] of plan.entries()) {
+    const call = revocation(order, part), sig = await signer.signTypedData(call.typed as never), cap = [100_000n, 80_000n, 90_000n][i];
+    const raw = (limit: bigint, nonce = i) => relay.signTransaction({ type: "eip1559", chainId: 80002, nonce, gas: limit, maxFeePerGas: fee,
+      maxPriorityFeePerGas: fee, to: call.target, data: relayData(signer.address, call.data, sig, false) });
+    assert.ok(await inspectRelay(await raw(cap), relay.address, i, sig, call));
+    for (const bad of [await raw(cap + 1n), await raw(cap, i + 1)]) await assert.rejects(inspectRelay(bad, relay.address, i, sig, call));
+  }
   // A step of another case, or a copy of one, has no call.
   assert.throws(() => revocation(order, planFor("UC-20a")[0]));
   assert.throws(() => revocation(order, { ...plan[0] }));
@@ -228,7 +236,7 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = 
   let recording = true;
   const inputs: Input[] = [], trace: string[] = [], asked: unknown[] = [];
   const actors = { a: privateKeyToAccount(keys.a), b: privateKeyToAccount(keys.b) };
-  const { collection } = item(creator, id === "UC-07b" ? 2 : 1), cart = end === "bought", given = end === "given", turnsOff = end === "revoked", sends = turnsOff ? 3 : 1;
+  const { collection } = item(creator, id === "UC-07b" ? 2 : 1), cart = end === "bought", given = end === "given", turnsOff = end === "revoked", sends = turnsOff ? 3 : 1, gas = turnsOff ? 70_000n : 90_000n;
   const payer = holder === "a" ? "b" : "a", maker = offer || cart ? payer : holder, page = fault !== "no page";
   const sells = end === "sold", taker = maker === "a" ? "b" : "a", sender = actors[sells ? taker : maker];
   for (const who of ["a", "b"] as const) {
@@ -359,7 +367,7 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = 
       const [to, data] = JSON.parse(body).transactionData.params;
       const other = relayData(sender.address, encodeFunctionData({ abi: CALLS, functionName: "setApprovalForAll", args: [collector, true] }), ("0x" + "11".repeat(64) + "1b") as Hex, false);
       tx = { to, data: fault === "relay sends another call" ? other : data };
-      const bytes = await relay.signTransaction({ type: "eip1559", chainId: 80002, gas: 110_000n, maxFeePerGas: fee, maxPriorityFeePerGas: fee, nonce: sent, to, data: tx.data });
+      const bytes = await relay.signTransaction({ type: "eip1559", chainId: 80002, gas: turnsOff ? 80_000n : 110_000n, maxFeePerGas: fee, maxPriorityFeePerGas: fee, nonce: sent, to, data: tx.data });
       const result = await fetch("http://127.0.0.1:" + gate.port + "/" + gate.ticket, { method: "POST",
         body: JSON.stringify({ jsonrpc: "2.0", method: "eth_sendRawTransaction", params: [bytes], id: 1 }) });
       await result.body?.cancel();

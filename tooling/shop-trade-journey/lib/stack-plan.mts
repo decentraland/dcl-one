@@ -4,8 +4,7 @@ function step<A extends string>(actor: "a" | "b", action: A, cap: bigint, packed
 
 // Measured on the local fork: the relay's largest request plus 5%, rounded up to the next 10,000. The README has the numbers.
 const itemsCap = 110_000n, manaCap = 120_000n, cancelCap = 120_000n, transferCap = 200_000n, cartCap = 600_000n;
-// PROVISIONAL, to be measured.
-const revokeCap = 150_000n;
+const storeOffCap = 100_000n, marketOffCap = 80_000n, itemsOffCap = 90_000n;
 const purchase = Object.freeze([step("b", "store", 130_000n), step("b", "buy", 460_000n)]);
 const resale = Object.freeze([step("a", "listing", 0n), step("b", "resale", 450_000n, true)]);
 const bid = Object.freeze([step("b", "offer", 0n), step("a", "accept", 450_000n, true)]);
@@ -15,7 +14,7 @@ const reprice = Object.freeze([step("a", "listing", 0n), step("a", "remove", can
 const removal = Object.freeze([step("a", "listing", 0n), step("a", "remove", cancelCap, true)]);
 const handover = Object.freeze([step("a", "transfer", transferCap)]);
 const cart = Object.freeze([step("a", "buy", cartCap)]);
-const revocation = Object.freeze([step("a", "revoke-store", revokeCap), step("a", "revoke-market", revokeCap), step("a", "revoke-items", revokeCap)]);
+const revocation = Object.freeze([step("a", "revoke-store", storeOffCap), step("a", "revoke-market", marketOffCap), step("a", "revoke-items", itemsOffCap)]);
 const withdrawal = Object.freeze([step("b", "offer", 0n), step("b", "withdraw", cancelCap, true)]);
 
 // `trades` is the exact number that the Shop's book holds at the end, and `publications` how often the indexes are

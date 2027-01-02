@@ -1107,3 +1107,6 @@ runs with and without a browser, and each call has its own limit.
 | `cancelSignature` on MarketplaceV5 | UC-14a, UC-15a, UC-17a | 106,487 | 106,598 | 120,000 |
 | `safeTransferFrom` on the collection | UC-20a | 161,530 | 181,152 | 200,000 |
 | `buy` on the Store, for two items | UC-07b | 550,438 | 563,836 | 600,000 |
+| `approve` on MANA, 0 for the Store | UC-21a | 67,440 | 89,250 | 100,000 |
+| `approve` on MANA, 0 for the marketplace | UC-21a | 50,340 | 72,150 | 80,000 |
+| `setApprovalForAll` on the collection, off | UC-21a | 73,753 | 79,220 | 90,000 |
