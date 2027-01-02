@@ -374,6 +374,14 @@ impl wasmtime_wizer::InstanceState for Prepared {
     }
 }
 
+/// `wasm`, a module of the scene runtime, as its precompiled file has it: the guest is `prepared`.
+fn precompile_runtime(asset: RuntimeAsset, wasm: &[u8]) -> wasmtime::Result<Vec<u8>> {
+    match asset {
+        RuntimeAsset::Guest => precompile(&prepared(wasm)?),
+        _ => precompile(wasm),
+    }
+}
+
 /// Compile the modules of the scene runtime, the guest `prepared`, and leave them beside this
 /// executable, where its next runs load them instead of compiling. An error if this host cannot
 /// load what it wrote.
@@ -386,13 +394,9 @@ pub fn write_precompiled_runtime() -> anyhow::Result<Vec<std::path::PathBuf>> {
             runtime(asset).ok_or_else(|| anyhow::anyhow!("there is no {}", asset.name()))?;
         let wasm = wasm.map_err(|error| anyhow::anyhow!("{from}: {error}"))?;
         let path = precompiled_path(asset, &wasm)?;
-        let wasm = match asset {
-            RuntimeAsset::Guest => prepared(&wasm)?.into(),
-            _ => wasm,
-        };
         // a running host has the file it loaded mapped, so that one is replaced, not written over
         let unchecked = path.with_extension("unchecked");
-        std::fs::write(&unchecked, precompile(&wasm)?)?;
+        std::fs::write(&unchecked, precompile_runtime(asset, &wasm)?)?;
         // SAFETY: written just above.
         if let Err(e) = unsafe { Module::deserialize_file(&ENGINE, &unchecked) } {
             let _ = std::fs::remove_file(&unchecked);
@@ -2346,11 +2350,11 @@ mod tests {
         not(feature = "embed-scene-runtime"),
         ignore = "requires an embedded scene runtime"
     )]
-    fn the_prepared_guest_has_its_scene_api() {
+    fn the_precompiled_guest_has_its_scene_api() {
         let (_, wasm) = runtime(RuntimeAsset::Guest).unwrap();
         let wasm = wasm.unwrap();
-        let grown = |wasm: &[u8]| {
-            let (mut store, instance) = alone(&Module::new(&ENGINE, wasm).unwrap());
+        let grown = |module: &Module| {
+            let (mut store, instance) = alone(module);
             let memory = instance.get_memory(&mut store, "memory").unwrap();
             let before = memory.data_size(&store);
             let prepare = instance
@@ -2359,8 +2363,11 @@ mod tests {
             prepare.call(&mut store, ()).unwrap();
             memory.data_size(&store) - before
         };
-        assert!(grown(&wasm) > 0);
-        assert_eq!(grown(&prepared(&wasm).unwrap()), 0);
+        assert!(grown(&Module::new(&ENGINE, &wasm).unwrap()) > 0);
+        let precompiled = precompile_runtime(RuntimeAsset::Guest, &wasm).unwrap();
+        // SAFETY: made just above.
+        let module = unsafe { Module::deserialize(&ENGINE, &precompiled) }.unwrap();
+        assert_eq!(grown(&module), 0);
     }
 
     fn alone(module: &Module) -> (Store<()>, wasmtime::Instance) {
