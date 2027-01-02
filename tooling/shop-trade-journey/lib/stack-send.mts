@@ -41,7 +41,7 @@ function message(input: TradeInput, signer: Hex) {
   return JSON.parse(payload);
 }
 
-// The order in which the cart's page sends its two items.
+// The order in which the cart's page sends its two items: the one they were added in. Both cost the same, and the catalogue lists equal prices by item ID.
 const cartOrder = ["0", "1"];
 
 type Lane = {

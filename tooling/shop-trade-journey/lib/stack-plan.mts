@@ -3,7 +3,7 @@ function step<A extends string>(actor: "a" | "b", action: A, cap: bigint, packed
 }
 
 // Measured on the local fork: the relay's largest request plus 5%, rounded up to the next 10,000. The README has the numbers.
-const itemsCap = 110_000n, manaCap = 120_000n, cancelCap = 120_000n, transferCap = 250_000n, cartCap = 800_000n;
+const itemsCap = 110_000n, manaCap = 120_000n, cancelCap = 120_000n, transferCap = 200_000n, cartCap = 600_000n;
 const purchase = Object.freeze([step("b", "store", 130_000n), step("b", "buy", 460_000n)]);
 const resale = Object.freeze([step("a", "listing", 0n), step("b", "resale", 450_000n, true)]);
 const bid = Object.freeze([step("b", "offer", 0n), step("a", "accept", 450_000n, true)]);
