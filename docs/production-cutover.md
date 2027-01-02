@@ -151,7 +151,9 @@ only those tables may differ, in the same columns, and only the tables listed
 there may appear as `not compared`. `signatures-server` always exits 1, for
 `shop.worker_progress` and `signatures.rental_recheck`, which the running index
 worker also empties: register both as `changed` or `missing`, and
-`signatures.rental_periods` as `not compared`
+`signatures.rental_periods` as `not compared`. `signatures.rentals` and
+`signatures.rental_listings` differ too once that worker has cancelled an imported
+rent that the chain lacks
 ([what each one means](../tooling/migration/README.md#checking-an-import)).
 
 The clone needs its own index worker. Seeding the Badges positions refuses an

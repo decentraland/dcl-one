@@ -550,7 +550,12 @@ After a good `signatures-server` import, the comparison exits 1 and prints:
   there are open listings. A trigger queues each of them for the index worker,
   which removes it once checked;
 - `signatures.rental_periods`: **not compared**. The load writes only periods that
-  are absent or differ.
+  are absent or differ;
+- `signatures.rentals`, **changed** in `status`, `cancel_reason`, `updated_at` and
+  the columns of the rent, and `signatures.rental_listings`, **changed** in
+  `tenant`: only when the index has already cancelled an imported rent that the
+  chain lacks. In a load the source's rent wins over a cancellation, and the next
+  fold cancels it again. Check that each such listing is `cancelled` on the target.
 
 Any other column of these tables, or another table of this source that differs,
 needs its own explanation.
