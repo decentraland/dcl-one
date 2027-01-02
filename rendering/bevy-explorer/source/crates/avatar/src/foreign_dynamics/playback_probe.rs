@@ -56,6 +56,12 @@ impl RemoteTimeline {
         }
     }
 
+    /// This frame's playhead on this client's real clock, seconds: when the fastest delta of late
+    /// would have brought the state it plays. `None` before the first state.
+    pub(crate) fn local_playhead(&self) -> Option<f64> {
+        Some(self.step?.t_play + self.theta?)
+    }
+
     pub(crate) fn view(&self) -> PlaybackView {
         let points = self.buffer.points();
         let (past, next) = match self.step {
