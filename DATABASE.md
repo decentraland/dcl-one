@@ -10128,7 +10128,13 @@ A stored rent that the log lacks stays while it started after the last indexed
 block, because the walk may still bring it: no fold or refresh clears it. The
 fold that leaves one puts the row back with the earliest such start as its
 `position`. The first fold past that block time decides every listing again,
-which clears a rent the log never brought.
+which clears a rent the log never brought. That listing opens again, unless it
+is past its `expiration` (`cancelled` as `expired`) or another listing of its
+asset is open (`cancelled` without a reason). A rent of its signature that
+arrives later still moves it.
+A claim has no such rule, because the row does not hold its time. A listing
+imported as `claimed` whose rent is in the log and whose claim is not turns
+`executed`, until the walk reads the claim.
 
 Shop computes expired offer status and update time on read with
 `signatures.offer_status` and `signatures.offer_updated`. An expired offer

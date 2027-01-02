@@ -148,7 +148,11 @@ step in the tool before the date.
 Run the comparison of stage 4 right after the load, before anything else writes
 to the clone. Explain every table that differs in the exception register. In the freeze,
 only those tables may differ, in the same columns, and only the tables listed
-there may appear as `not compared`.
+there may appear as `not compared`. `signatures-server` always exits 1, for
+`shop.worker_progress` and `signatures.rental_recheck`, which the running index
+worker also empties: register both as `changed` or `missing`, and
+`signatures.rental_periods` as `not compared`
+([what each one means](../tooling/migration/README.md#checking-an-import)).
 
 The clone needs its own index worker. Seeding the Badges positions refuses an
 index that has not published in the last 30 minutes.

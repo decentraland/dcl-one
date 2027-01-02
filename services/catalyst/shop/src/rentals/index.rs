@@ -389,7 +389,8 @@ pub(super) async fn insert_events(
 /// `$3`, when set, narrows it to one listing (the refresh route). `ahead` marks
 /// a stored rent the log lacks but may still bring: it started after the last
 /// indexed block. With that block past `$5`, or its time unknown, every stored
-/// rent the log lacks is one. `$7` names the index's cursor.
+/// rent the log lacks is one. A claim is never one by itself: its time is not
+/// stored. `$7` names the index's cursor.
 const VERDICT_SQL: &str = "
 WITH visible_events AS NOT MATERIALIZED (
     SELECT * FROM shop.rental_event WHERE block_number <= $5
@@ -553,12 +554,13 @@ async fn read_verdicts(
 /// reopenings (a rebuild after a reorg removed a nonce move or a rent). A
 /// listing reopens only while no other listing of its asset is open (the
 /// one-open-per-asset `rentals_open_asset_key`), and of several reopenings
-/// of one asset only the newest listing does. One that may not reopen keeps
-/// its stored status and reason: a nonce cancellation stays `cancelled`
-/// with `nonce`, still the true cause, so a later rebuild reopens it if the
-/// asset's open listing has closed by then. A nonce cancellation past its
-/// `expiration` at `now` is not reopened either and gives its place to the
-/// asset's newest unexpired one: readers treat expired offers as cancelled.
+/// of one asset only the newest listing does. One that may not reopen stays
+/// closed: a nonce cancellation with its reason, still the true cause, so a
+/// later rebuild reopens it if the asset's open listing has closed by then; a
+/// rented listing, whose rent is gone, as `cancelled` without a reason. A nonce
+/// cancellation past its `expiration` at `now` is not reopened either and gives
+/// its place to the asset's newest unexpired one: readers treat expired offers
+/// as cancelled.
 ///
 /// A `cancelled` verdict leaves a listing that is already cancelled: the
 /// verdicts were read before this write, and a cancellation another
@@ -616,7 +618,8 @@ pub async fn apply_verdicts(
 /// The reopenings of [`apply_verdicts`]: per asset the newest listing that
 /// is still valid at `now` (the reader's expiry
 /// test, `expiration < now`), and only while no other listing of the asset
-/// is open. Then the leftovers of earlier rents.
+/// is open. Then the rented listings that could not reopen, and the leftovers
+/// of earlier rents.
 async fn reopen(
     conn: &mut PgConnection,
     unrented: &[&Verdict],
@@ -657,7 +660,15 @@ async fn reopen(
         now,
     )
     .await?;
-    // Every other listing here keeps its status, a blocked reopening too.
+    let refused = without_rent(
+        conn,
+        "status = 'cancelled', cancel_reason = NULL, updated_at = $2
+         WHERE r.id = ANY($1) AND r.status IN ('executed', 'claimed')",
+        &opening,
+        now,
+    )
+    .await?;
+    // Every other listing here keeps its status and its reason.
     let cleared = without_rent(
         conn,
         "updated_at = $2 FROM signatures.rental_listings l
@@ -667,7 +678,7 @@ async fn reopen(
         now,
     )
     .await?;
-    Ok(expired + reopened + cleared)
+    Ok(expired + reopened + refused + cleared)
 }
 
 /// Updates the rentals that `update` names (`$1` its ids, `$2` now), takes the
@@ -1226,6 +1237,7 @@ pub async fn status(pool: &PgPool) -> Value {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::rentals::status::{SyncOutcome, sync_listing};
     use alloy_primitives::{U256, keccak256};
     use alloy_sol_types::SolValue;
 
@@ -1850,17 +1862,9 @@ pub(crate) mod tests {
             .await;
             walked_to(41, START - 1).await;
             assert_eq!(refold(40).await, 0, "an event of the asset");
-            let refreshed = fold_listing(
-                &pool,
-                RentalsChain::Mainnet,
-                RENTALS_MAINNET,
-                id,
-                Utc::now(),
-            )
-            .await
-            .unwrap();
-            assert_eq!(refreshed, Some(0), "a refresh");
-            assert_eq!(status_of(&pool, id).await, imported);
+            let refreshed = sync_listing(&pool, id, None, Utc::now()).await.unwrap();
+            assert_eq!(refreshed, SyncOutcome::Applied);
+            assert_eq!(status_of(&pool, id).await, imported, "a refresh");
             assert!(period().await);
             assert_eq!(request().await, Some(START));
 
@@ -2009,6 +2013,102 @@ pub(crate) mod tests {
         }
         assert_eq!(cleared, [true, false, false, false]);
         assert_eq!(refold(Some(41)).await, 0);
+    }
+
+    /// A rented listing whose rent the log never brings closes when another
+    /// listing of its asset is open. A rent of it that arrives later counts.
+    #[tokio::test]
+    async fn a_rent_the_log_never_brings_ends_when_another_listing_is_open() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let addr = |n: u64| format!("0x{n:040x}");
+        let owner = chain_walk::test_owner(
+            &pool,
+            &RentalsIndex::mainnet(),
+            &chain_walk::IndexSettings::default(),
+        )
+        .await;
+        let seed = async |n: u8| {
+            let signature = format!("0x{}", hex::encode([n; 65]));
+            seed_listing(
+                &pool,
+                &addr(1),
+                "1",
+                ["0"; 3],
+                &signature,
+                &addr(7),
+                RENTALS_MAINNET,
+            )
+            .await
+        };
+        let mut rented = Vec::new();
+        for (n, status) in [(1, "executed"), (2, "claimed")] {
+            let id = seed(n).await;
+            sqlx::query(
+                "WITH l AS (UPDATE signatures.rental_listings SET tenant = $2 WHERE id = $1) \
+                 UPDATE signatures.rentals SET status = $3::signatures.rental_status, \
+                     started_at = '2026-01-01', rented_days = 7 WHERE id = $1",
+            )
+            .bind(id)
+            .bind(addr(9))
+            .bind(status)
+            .execute(&pool)
+            .await
+            .unwrap();
+            rented.push(id);
+        }
+        let offered = seed(3).await;
+        walk_past_the_events(&pool).await;
+        let refold = async |since: Option<i64>| {
+            fold(
+                &pool,
+                RentalsChain::Mainnet,
+                RENTALS_MAINNET,
+                since,
+                Utc::now(),
+                &owner,
+            )
+            .await
+            .unwrap()
+        };
+        let reason = async |id: uuid::Uuid| -> Option<String> {
+            sqlx::query_scalar("SELECT cancel_reason FROM signatures.rentals WHERE id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+
+        assert_eq!(refold(None).await, 2);
+        let closed = ("cancelled".to_string(), None, None, false);
+        for &id in &rented {
+            assert_eq!(status_of(&pool, id).await, closed);
+            assert_eq!(reason(id).await, None);
+        }
+        assert_eq!(status_of(&pool, offered).await.0, "open");
+        assert_eq!(refold(None).await, 0);
+
+        let log = rented_log(
+            &addr(1),
+            U256::from(1u8),
+            &addr(7),
+            &addr(9),
+            7,
+            U256::from(1u8),
+            &[1; 65],
+            42,
+            0,
+        );
+        let event = decode_log(&log, 1_700_000_000).unwrap().unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        insert_events(&mut conn, RentalsChain::Mainnet, &[event])
+            .await
+            .unwrap();
+        drop(conn);
+        assert_eq!(refold(Some(41)).await, 1);
+        let back = ("executed".to_string(), Some(addr(9)), Some(7), true);
+        assert_eq!(status_of(&pool, rented[0]).await, back);
     }
 
     /// A listing imported behind the fold's cursor takes its status from the

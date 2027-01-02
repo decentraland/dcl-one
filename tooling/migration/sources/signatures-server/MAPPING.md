@@ -28,7 +28,8 @@ LAND/Estate rentals listings.
   `shop.worker_progress` (`rental_listing_import`), and the index's next fold
   takes it and decides every listing from its log again. A rent later than the
   last block the index has read stays as imported until the index reads past
-  its start. Rows the sync
+  its start. A claim does not: until the index reads it, the listing shows
+  `executed`. Rows the sync
   created (epoch `expiration`, zero nonces) are imported as `executed`. A row
   whose target `updated_at` is newer (a node fold) is not overwritten,
   including its listing tenant/lessor, with the one exception below.
