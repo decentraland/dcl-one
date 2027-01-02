@@ -1,7 +1,8 @@
-//! The Worlds area's word on a World's name. A World whose name it refuses (a
-//! banned name, or one the node's operator configured) answers there as one
-//! this node does not hold, so the lists, the search and the World's own pages
-//! leave it out. Its rows stay: it returns once its name is allowed again.
+//! The Worlds area's word on whether a World is open. One whose name it refuses
+//! (a banned name, or one the node's operator configured) answers there as one
+//! this node does not hold, and nobody enters one its owner's storage quota
+//! closes, so the lists, the search and the World's own pages leave both out.
+//! Its rows stay: it returns once the Worlds area lets people in again.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -11,7 +12,7 @@ use super::rows::PlaceRow;
 use crate::shared::cache::TtlMap;
 use crate::shared::errors::ApiError;
 
-/// How long the refused names are kept before they are asked for again.
+/// How long the refused Worlds are kept before they are asked for again.
 pub(super) const REFUSED_WORLDS_TTL: Duration = Duration::from_secs(10);
 
 /// How old an answer may be for a request that does not wait for the next one.
@@ -22,14 +23,17 @@ const HELD_WORLDS_SQL: &str = "SELECT lower(world_name) FROM explore.place_index
      WHERE world IS TRUE AND world_name IS NOT NULL \
      UNION SELECT lower(name) FROM worlds.worlds";
 
-/// The Worlds area's rule for a World's name. `serve` implements it over the
-/// worlds core (`src/serve_adapters.rs`), as worlds sits above Explore.
+/// The Worlds area's rule for the Worlds it lets nobody into. `serve` implements
+/// it over the worlds core (`src/serve_adapters.rs`), as worlds sits above Explore.
 pub trait WorldNames: Send + Sync {
-    /// Those of `names` the Worlds area refuses.
-    fn refused(&self, names: Vec<String>) -> futures::future::BoxFuture<'_, Vec<String>>;
+    /// Those of `names` whose Worlds the Worlds area refuses.
+    fn refused(
+        &self,
+        names: Vec<String>,
+    ) -> futures::future::BoxFuture<'_, sqlx::Result<Vec<String>>>;
 }
 
-/// The attached rule and the names it refused when last asked.
+/// The attached rule and the Worlds it refused when last asked.
 pub(super) struct RefusedWorlds {
     rule: OnceLock<Arc<dyn WorldNames>>,
     pub(super) known: TtlMap<(), Arc<Vec<String>>>,
@@ -52,19 +56,19 @@ impl RefusedWorlds {
         };
         let read = || async {
             let held = sqlx::query_scalar(HELD_WORLDS_SQL).fetch_all(pool).await?;
-            Ok(Arc::new(rule.refused(held).await))
+            Ok(Arc::new(rule.refused(held).await?))
         };
         self.known.get_or_fetch_shared((), read).await
     }
 }
 
 impl PlacesComponent {
-    /// Attaches the Worlds area's rule; without it no name is refused.
+    /// Attaches the Worlds area's rule; without it no World is refused.
     pub fn set_world_names(&self, names: Arc<dyn WorldNames>) {
         let _ = self.refused.rule.set(names);
     }
 
-    /// The refused names among the Worlds this node holds, lowercased. A
+    /// The names of the refused Worlds among those this node holds, lowercased. A
     /// request takes an answer of the last minute, and one at a time asks again
     /// beside it. The first one, and one after a quiet minute, waits; when its
     /// read fails, it takes the last answer.
@@ -91,7 +95,7 @@ impl PlacesComponent {
         Ok(known)
     }
 
-    /// `row`, unless it belongs to a World whose name is refused.
+    /// `row`, unless it belongs to a World the Worlds area refuses.
     pub(super) async fn unless_refused(
         &self,
         row: Option<PlaceRow>,

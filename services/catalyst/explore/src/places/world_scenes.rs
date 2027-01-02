@@ -508,9 +508,12 @@ mod tests {
     struct Refuses(parking_lot::Mutex<Vec<&'static str>>);
 
     impl super::super::world_names::WorldNames for Refuses {
-        fn refused(&self, mut names: Vec<String>) -> futures::future::BoxFuture<'_, Vec<String>> {
+        fn refused(
+            &self,
+            mut names: Vec<String>,
+        ) -> futures::future::BoxFuture<'_, sqlx::Result<Vec<String>>> {
             names.retain(|name| self.0.lock().contains(&name.as_str()));
-            Box::pin(std::future::ready(names))
+            Box::pin(std::future::ready(Ok(names)))
         }
     }
 

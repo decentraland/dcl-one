@@ -6437,15 +6437,21 @@ sends one at login (`only_sdk7=true`, 48 rows).
   refuse a row that is valid without it. A page reads them from the row, not
   its document.
 - Lists that name Worlds or parcels skip the check, and lookups never had it.
-- While the Worlds area refuses the name of a World this node holds, each list
-  also has `(world IS FALSE OR lower(world_name) <> ALL($n))` with those names,
-  which the indexes of the Genesis places imply, so a count of those stays
-  index-only. Otherwise its statement has no such condition.
+- While the Worlds area refuses a World this node holds, for its name or its
+  owner's storage quota, each list also has
+  `(world IS FALSE OR lower(world_name) <> ALL($n))` with those names, which the
+  indexes of the Genesis places imply, so a count of those stays index-only.
+  Otherwise its statement has no such condition.
 - Those names come from one read of the World names of `explore.place_indexed`
   and `worlds.worlds`, at most every 10 seconds in each process (2,000 Worlds
   take PostgreSQL 4 to 8 ms from a warm cache). It runs beside the request that
   finds them old; only the first one of a process, and one that finds them over
   a minute old, waits for it.
+- The same refresh reads `worlds.quota_blocks` with the Worlds of the blocked
+  owners, through `worlds_owner_idx`: one page when nobody is blocked, 0.2 ms
+  for 20 blocked owners among 2,000 Worlds. While a block is past its two days,
+  it also reads the holders of those Worlds from the NAME source, in one read
+  for the DCL NAMEs and for at most 3 seconds.
 
 A write of a place runs the function once, about 0.01 ms, and adds one
 boolean entry to each index of its table.

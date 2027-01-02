@@ -1,7 +1,7 @@
 //! What `serve` hands Shop from Social and from Builder, Shop's answer Comms
 //! asks for, the operator's deny list entries Explore holds for Comms, the population Comms gives Explore, Shop's LAND listings
 //! Explore's map grid reads, the world layouts Worlds gives Explore's Registry
-//! route, the World names it refuses for Explore's Places and Shop's catalogue Social's first-wear notices read: those crates
+//! route, the Worlds it refuses for Explore's Places and Shop's catalogue Social's first-wear notices read: those crates
 //! build without each other, so these wrappers connect them here.
 
 use std::sync::Arc;
@@ -110,15 +110,21 @@ impl WorldLayouts for WorldsLayouts {
     }
 }
 
-/// The worlds core's rule for a World's name, for Explore's Places.
+/// The Worlds the worlds core lets nobody into, by name or for their owner's
+/// storage quota, for Explore's Places.
 pub(super) struct WorldsNames(pub(super) worlds::core::SharedState);
 
 impl explore::places::world_names::WorldNames for WorldsNames {
-    fn refused(&self, mut names: Vec<String>) -> futures::future::BoxFuture<'_, Vec<String>> {
+    fn refused(
+        &self,
+        mut names: Vec<String>,
+    ) -> futures::future::BoxFuture<'_, sqlx::Result<Vec<String>>> {
         Box::pin(async move {
+            let now = chrono::Utc::now().naive_utc();
+            let closed = self.0.policy.quota_closed_worlds(now).await?;
             let banned = self.0.names.snapshot(&self.0.pool).await;
-            names.retain(|name| !banned.allows(name));
-            names
+            names.retain(|name| !banned.allows(name) || closed.contains(name));
+            Ok(names)
         })
     }
 }
