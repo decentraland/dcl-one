@@ -2511,6 +2511,89 @@ async fn a_referral_recount_never_lowers_imported_steps() {
     assert!(tiers(&pool, r, "referral").await.is_empty());
 }
 
+/// The rows that earned a revoked badge are still there: a recount leaves it
+/// away until an administrator grants it.
+#[tokio::test]
+async fn a_revoked_badge_stays_away_until_it_is_granted() {
+    let Some(pool) = private_pool("badges_recount_revoked").await else {
+        return;
+    };
+    let p = pass(&pool);
+    let store = crate::badges::store::BadgesStore::new(
+        pool.clone(),
+        "https://node.example/badges/assets".into(),
+    );
+    let referrer = fresh_address();
+    let r = referrer.as_str();
+    let refer = async |friends: usize| {
+        for _ in 0..friends {
+            sqlx::query("INSERT INTO social.referral_progress (invited_user, referrer, status, tier_granted) VALUES ($1, $2, 'tier_granted', true)")
+                .bind(fresh_address().as_str())
+                .bind(r)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    refer(5).await;
+    assert_eq!(recount::run_one(&p, Recount::Referrals).await.unwrap(), 1);
+    assert_eq!(progress(&pool, r, "referral").await.unwrap().0, 5);
+
+    assert!(
+        store
+            .revoke_badge(&referrer, "referral", "mod")
+            .await
+            .unwrap()
+    );
+    assert_eq!(recount::run_one(&p, Recount::Referrals).await.unwrap(), 0);
+    assert!(progress(&pool, r, "referral").await.is_none());
+    assert!(tiers(&pool, r, "referral").await.is_empty());
+
+    store
+        .grant_badge(&referrer, "referral", Some("referral-starter"), "mod")
+        .await
+        .unwrap();
+    refer(5).await;
+    assert_eq!(recount::run_one(&p, Recount::Referrals).await.unwrap(), 1);
+    assert_eq!(progress(&pool, r, "referral").await.unwrap().0, 10);
+}
+
+/// A new event does not bring a revoked badge back either.
+#[tokio::test]
+async fn an_event_leaves_a_revoked_badge_away_until_it_is_granted() {
+    let Some(pool) = private_pool("badges_event_revoked").await else {
+        return;
+    };
+    let p = pass(&pool);
+    client_events::batch(&p).await.unwrap();
+    let store = crate::badges::store::BadgesStore::new(
+        pool.clone(),
+        "https://node.example/badges/assets".into(),
+    );
+    let (walker, badge) = (fresh_address(), "walkabout_wanderer");
+    let a = walker.as_str();
+    let walk = async || {
+        let steps = json!({"stepCount": 10_000});
+        client_event(&pool, a, "walked-distance", None, now(), steps).await;
+        drain_client_events(&p).await;
+    };
+    walk().await;
+    assert_eq!(tiers(&pool, a, badge).await, ["walkabout-wanderer-starter"]);
+
+    assert!(store.revoke_badge(&walker, badge, "mod").await.unwrap());
+    walk().await;
+    assert!(progress(&pool, a, badge).await.is_none());
+    assert!(tiers(&pool, a, badge).await.is_empty());
+
+    store
+        .grant_badge(&walker, badge, Some("walkabout-wanderer-starter"), "mod")
+        .await
+        .unwrap();
+    let granted = progress(&pool, a, badge).await.unwrap().0;
+    walk().await;
+    assert_eq!(progress(&pool, a, badge).await.unwrap().0, granted + 10_000);
+}
+
 /// Once the collections index owns Polygon, a recount reads the catalogue
 /// only while the index's descriptive verdict holds: a rewind stops it,
 /// though the mirrors' passes a takeover leaves are recorded.

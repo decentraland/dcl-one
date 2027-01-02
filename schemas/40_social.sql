@@ -1651,6 +1651,7 @@ CREATE TABLE social.badge_admin_audit (
     CONSTRAINT badge_admin_audit_pkey PRIMARY KEY (id),
     CONSTRAINT badge_admin_audit_action_check CHECK (action IN ('grant', 'revoke'))
 );
+CREATE INDEX badge_admin_audit_wallet_idx ON social.badge_admin_audit (address, badge_id, id DESC);
 
 -- The badge processor's durable read positions, one row per source, advanced
 -- in the transaction that writes the progress the rows it passed produced:

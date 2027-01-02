@@ -826,8 +826,11 @@ async fn backfill_one(
         p.state = doc;
     })
     .await?;
-    if applied == Applied::NotAwardable {
-        return Ok(not_awardable());
+    match applied {
+        Applied::NotAwardable => return Ok(not_awardable()),
+        Applied::Revoked => return Ok(Written::Failed(vec!["The badge was revoked".into()])),
+        // The earlier instants of its tiers are still to write.
+        Applied::Unchanged | Applied::Written(_) => {}
     }
     for (tier_id, at) in stamps.unwrap_or_default() {
         sqlx::query(

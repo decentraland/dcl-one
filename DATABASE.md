@@ -11184,6 +11184,13 @@ each publication or archive transition appends a row to
 `social.badge_catalog_audit`; `badge_admin_audit` keeps per-wallet grants and
 revokes, whose `address` a catalog write does not have.
 
+A revoked badge stays away until the console grants it again: no job, backfill or
+presence award writes it while the newest `badge_admin_audit` row of the wallet
+and the badge is a revoke. `apply_progress` reads that row under the badge's lock,
+only for a wallet without progress on the badge, through
+`badge_admin_audit_wallet_idx`. The object pass builds the index in the migrate
+transaction; the table has one row per console grant or revoke.
+
 ## Transak access token
 
 `shop.transak_access_token` (`schemas/30_shop.sql`) holds the one Transak
