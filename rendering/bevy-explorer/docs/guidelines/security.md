@@ -52,8 +52,9 @@ scenes of one sidecar use together: on a scene server that is the orchestrator's
 places scenes, and a client sets no limit on how many scenes it runs.
 
 The native IPC connection ends if a frame from the scene host is truncated, exceeds its size
-limit, or fails to decode. A full renderer response queue ends the desktop connection. The
-orchestrated headless server drops the response to keep the shared host running. The bundled
+limit, or fails to decode, or if the renderer response queue is closed. When that queue is full,
+the engine logs an error naming the scene and stops reading from the host until the renderer
+makes room: no response is lost, and every scene of the host waits. The bundled
 scene host checks outbound frame size and open reply channels per scene and ends the scene that
 exceeds either limit.
 

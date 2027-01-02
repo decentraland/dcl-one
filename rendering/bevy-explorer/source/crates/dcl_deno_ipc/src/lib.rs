@@ -16,6 +16,7 @@ use common::{
 use dcl_types::{
     interface::{crdt_context::CrdtContext, CrdtComponentInterfaces, CrdtStore},
     RendererResponse, SceneId, SceneResponse, SceneResponseSender, TaggedSceneResponseSender,
+    TrySendError,
 };
 use interprocess::local_socket::{
     tokio::{Listener as SocketListener, Stream},
@@ -705,6 +706,8 @@ async fn read_frame_with_limit(
 }
 
 pub async fn renderer_ipc_in(mut stream: impl AsyncRead + Unpin) -> anyhow::Result<()> {
+    // set by a full channel, cleared by the next response that finds room
+    let mut backlog_reported = false;
     while let Some(buffer) = read_frame(&mut stream).await? {
         // The library depth bound accommodates scene JSON and the IPC envelope.
         let msg: SceneToEngine = rmp_serde::from_slice(&buffer)
@@ -712,26 +715,30 @@ pub async fn renderer_ipc_in(mut stream: impl AsyncRead + Unpin) -> anyhow::Resu
 
         match msg {
             SceneToEngine::HostReady { .. } => bail!("scene host sent a second readiness report"),
-            SceneToEngine::SceneResponse(id, scene_response) => RENDERER_SENDER.with(|sender| {
-                let mut sender = sender.borrow_mut();
-                let Some(sender) = sender.as_mut() else {
+            SceneToEngine::SceneResponse(id, scene_response) => {
+                let Some(sender) = RENDERER_SENDER.with_borrow(Clone::clone) else {
                     warn!("dropping scene response: no scene started");
-                    return Ok(());
+                    continue;
                 };
-                // HEADLESS-ONLY: EXIT_ON_SIDECAR_LOSS marks the orchestrated headless server,
-                // where every scene shares one engine. There, ending this connection trips the
-                // process exit above — killing the whole engine and every co-tenant scene. So
-                // shed the response instead: a scene that outruns the bevy-side drain only
-                // stalls itself. Desktop and tests (flag unset) end the connection.
-                if EXIT_ON_SIDECAR_LOSS.load(Ordering::SeqCst) {
-                    if let Err(e) = sender.try_send((id, scene_response)) {
-                        warn!("dropping scene response: renderer channel unavailable ({e})");
+                match sender.try_send((id, scene_response)) {
+                    Ok(()) => backlog_reported = false,
+                    // A lost response freezes its scene or leaves the renderer with wrong scene
+                    // state, so the loop waits, which holds back every scene of this host.
+                    Err(TrySendError::Full(response)) => {
+                        if !backlog_reported {
+                            backlog_reported = true;
+                            error!(
+                                "[{id:?}] scene response channel is full (capacity {}); waiting for the renderer",
+                                sender.max_capacity()
+                            );
+                        }
+                        if sender.send(response).await.is_err() {
+                            bail!("renderer channel closed");
+                        }
                     }
-                } else if let Err(e) = sender.try_send((id, scene_response)) {
-                    bail!("renderer channel unavailable ({e})");
+                    Err(TrySendError::Closed(_)) => bail!("renderer channel closed"),
                 }
-                Ok(())
-            })?,
+            }
             SceneToEngine::IpcMessage(id, ipc_message) => {
                 let IpcMessage::Closed = ipc_message else {
                     warn!("ignoring unexpected ipc data message for channel {id}");

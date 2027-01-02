@@ -1,11 +1,31 @@
 use super::*;
-use bevy::prelude::{Entity, Vec3};
-use common::rpc::{RequestContext, RpcCall, SCENE_IPC_CONTEXT};
+use bevy::{
+    log::{
+        tracing::{
+            field::{Field, Visit},
+            subscriber::set_default,
+            Event, Level, Subscriber,
+        },
+        tracing_subscriber::{
+            layer::{Context as LayerContext, SubscriberExt},
+            registry, Layer,
+        },
+    },
+    prelude::{Entity, Vec3},
+};
+use common::{
+    rpc::{RequestContext, RpcCall, SCENE_IPC_CONTEXT},
+    sync::MutexExt,
+};
 use dcl_types::{
     scene_response_channel, RpcCalls, SceneCensus, SceneElapsedTime, SceneResourceCounters,
     SceneResponseReceiver,
 };
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{
     io::{DuplexStream, ReadHalf, WriteHalf},
     sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender},
@@ -146,15 +166,7 @@ impl Host {
 
     /// A response the engine can tell apart from others by `marker`.
     async fn respond(&mut self, scene: SceneId, marker: u64) {
-        let counters = SceneResourceCounters {
-            sample_seq: marker,
-            ..Default::default()
-        };
-        self.send(&SceneToEngine::SceneResponse(
-            scene,
-            SceneResponse::Stats(counters),
-        ))
-        .await;
+        self.send(&marked_response(scene, marker)).await;
     }
 
     async fn delivered_response(&mut self) -> (SceneId, SceneResponse) {
@@ -454,6 +466,136 @@ async fn final_response_after_kill_is_delivered() {
     host.respond(scene, 1).await;
 
     assert_eq!(host.delivered().await, (scene, 1));
+}
+
+fn marked_response(scene: SceneId, marker: u64) -> SceneToEngine {
+    let counters = SceneResourceCounters {
+        sample_seq: marker,
+        ..Default::default()
+    };
+    SceneToEngine::SceneResponse(scene, SceneResponse::Stats(counters))
+}
+
+async fn next_marker(responses: &mut SceneResponseReceiver) -> u64 {
+    let (_, response) = tokio::time::timeout(TIMEOUT, responses.recv())
+        .await
+        .expect("no response delivered")
+        .expect("response channel closed");
+    let SceneResponse::Stats(counters) = response else {
+        panic!("unexpected response {response:?}");
+    };
+    counters.sample_seq
+}
+
+/// Lets the other tasks of the test's thread run until they wait.
+async fn settle() {
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// The messages of the errors logged on the thread it is the subscriber of. `tracing` can cache a
+/// call site first reached on a thread without a subscriber as disabled for the whole process.
+#[derive(Clone, Default)]
+struct ErrorMessages(Arc<Mutex<Vec<String>>>);
+
+impl<S: Subscriber> Layer<S> for ErrorMessages {
+    fn on_event(&self, event: &Event<'_>, _: LayerContext<'_, S>) {
+        if *event.metadata().level() != Level::ERROR {
+            return;
+        }
+        struct Message(String);
+        impl Visit for Message {
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
+                }
+            }
+        }
+        let mut message = Message(String::new());
+        event.record(&mut message);
+        self.0.lock_ignore_poison().push(message.0);
+    }
+}
+
+// the loop runs on the test's own thread, which holds its sender and the log subscriber
+#[tokio::test]
+async fn a_full_response_channel_delivers_every_response_and_logs_once_per_backlog() {
+    let errors = ErrorMessages::default();
+    let _subscriber = set_default(registry().with(errors.clone()));
+    let scene = SceneId(Entity::from_raw(1));
+    let (responses_sx, mut responses) = tokio::sync::mpsc::channel(2);
+    RENDERER_SENDER.set(Some(responses_sx.clone()));
+    let (mut host, engine) = tokio::io::duplex(64 * 1024);
+    let ipc_in = tokio::spawn(renderer_ipc_in(engine));
+
+    for backlog in 1..=2 {
+        for marker in 0..10 {
+            write_msg(&mut host, &marked_response(scene, marker))
+                .await
+                .unwrap();
+        }
+        settle().await;
+        assert_eq!(responses_sx.capacity(), 0);
+        assert_eq!(errors.0.lock_ignore_poison().len(), backlog);
+
+        // the renderer frees one place at a time, so each later response finds the channel full
+        for marker in 0..10 {
+            assert_eq!(next_marker(&mut responses).await, marker);
+            settle().await;
+        }
+        assert_eq!(errors.0.lock_ignore_poison().len(), backlog);
+
+        // a response that finds room ends the backlog
+        write_msg(&mut host, &marked_response(scene, 10))
+            .await
+            .unwrap();
+        assert_eq!(next_marker(&mut responses).await, 10);
+    }
+
+    for error in errors.0.lock_ignore_poison().iter() {
+        assert!(error.contains(&format!("{scene:?}")), "{error}");
+        assert!(error.contains("capacity 2"), "{error}");
+    }
+    drop(host);
+    assert!(ipc_in.await.unwrap().is_ok());
+}
+
+#[tokio::test]
+async fn a_closed_response_channel_ends_the_host_connection() {
+    let mut host = Host::connect();
+    let (scene, _) = host.start_scene(false).await;
+    host.responses.close();
+
+    host.respond(scene, 1).await;
+
+    assert!(host.connection_ends().await);
+}
+
+#[tokio::test]
+async fn a_response_channel_closed_while_full_ends_the_loop() {
+    let errors = ErrorMessages::default();
+    let _subscriber = set_default(registry().with(errors.clone()));
+    let scene = SceneId(Entity::from_raw(1));
+    let (responses_sx, mut responses) = tokio::sync::mpsc::channel(1);
+    RENDERER_SENDER.set(Some(responses_sx));
+    let (mut host, engine) = tokio::io::duplex(64 * 1024);
+    let ipc_in = tokio::spawn(renderer_ipc_in(engine));
+    for marker in 0..2 {
+        write_msg(&mut host, &marked_response(scene, marker))
+            .await
+            .unwrap();
+    }
+    settle().await;
+    assert!(!ipc_in.is_finished());
+    assert_eq!(errors.0.lock_ignore_poison().len(), 1);
+
+    responses.close();
+
+    let ended = tokio::time::timeout(TIMEOUT, ipc_in)
+        .await
+        .expect("the loop kept waiting on a closed channel");
+    assert!(ended.unwrap().is_err());
 }
 
 // The connection holds 64 KiB, so it takes no more updates while the host reads none, and the
