@@ -66,7 +66,9 @@ impl From<RpcError> for IndexError {
             RpcError::Budget { upper, requests } => Self::Budget { upper, requests },
             RpcError::Transport(message) => Self::Transport(message),
             RpcError::Rpc(message) | RpcError::Malformed(message) => Self::Rpc(message),
-            RpcError::BlockUnavailable(_) => Self::Rpc(error.to_string()),
+            RpcError::BlockUnavailable(_) | RpcError::OtherBranch(_) => {
+                Self::Rpc(error.to_string())
+            }
             RpcError::Provider(error) => Self::Transport(error.to_string()),
         }
     }
@@ -713,6 +715,7 @@ async fn repair_transfer_parties(
         // Only a committed repair clears the hint and advances durable work.
         *state.transfer_retry.lock() = Some((first, first + (upper - first) / 2));
         let (logs, reached, used) = match rpc
+            .on_branch(Some(&before))
             .get_logs_bounded(
                 first,
                 upper,
@@ -1957,9 +1960,10 @@ pub async fn sync_range(
         } else {
             to
         };
-        // The range's last block is read before and after its logs: its
-        // hash commits to every block below it, so an equal pair means the
-        // logs, timestamps and cursor hash all come from one fork.
+        // The range's last block is read before and after its logs, which
+        // only a node that has it can answer: its hash commits to every block
+        // below it, so an equal pair means the logs, timestamps and cursor
+        // hash all come from one fork.
         // A header the node cannot serve yet, or serves unusable, pauses the
         // pass as an unresolved timestamp does; the next pass retries the range.
         let before = match rpc.block_header(upper).await {
@@ -1987,6 +1991,7 @@ pub async fn sync_range(
             }
         }
         let (mut logs, read_end, used) = match rpc
+            .on_branch(Some(&before))
             .get_logs_bounded(
                 next,
                 upper,
@@ -1995,16 +2000,21 @@ pub async fn sync_range(
                 budget.remaining(),
             )
             .await
-            .map_err(IndexError::from)
         {
             Ok(result) => result,
-            Err(IndexError::Budget { upper, requests }) => {
+            Err(RpcError::Budget { upper, requests }) => {
                 state.retry_upper.store(upper, Ordering::SeqCst);
                 outcome.requests += requests;
                 outcome.paused = true;
                 return Ok(());
             }
-            Err(error) => return Err(error),
+            // As when the header read finds the block missing.
+            Err(error @ RpcError::BlockUnavailable(_)) => {
+                tracing::warn!(network = %network, block = upper, %error, "land-authz: range end unavailable; retrying next pass");
+                outcome.paused = true;
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
         };
         outcome.requests += used;
         let blocks = log_blocks(

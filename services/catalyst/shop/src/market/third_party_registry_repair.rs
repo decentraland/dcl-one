@@ -64,7 +64,14 @@ pub(super) async fn backfill_reviews(
     );
     let groups = [log_group(index.contract)];
     let batch = source
-        .archive_window(from, to, &groups, &mut 1, remaining - 3)
+        .archive_window(
+            Some(&before.value),
+            from,
+            to,
+            &groups,
+            &mut 1,
+            remaining - 3,
+        )
         .await?;
     let mut blocks = Vec::new();
     let mut logs = Vec::new();

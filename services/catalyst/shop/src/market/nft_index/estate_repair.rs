@@ -105,7 +105,9 @@ async fn read_window(
         topics: json!([[TOPIC_CREATE_ESTATE]]),
     }];
     let mut chunk = 1;
-    let window = source.window(from, to, &group, &mut chunk).await?;
+    let window = source
+        .window(Some(&before.value), from, to, &group, &mut chunk)
+        .await?;
     source.lane_read();
     // A provider can briefly return logs from another branch between equal
     // endpoint headers. Check each event block and take its canonical time.

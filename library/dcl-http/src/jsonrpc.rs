@@ -158,6 +158,16 @@ impl<'a> Rpc<'a> {
         self.batch_with_status_policy(requests, true).await
     }
 
+    /// The HTTP status and the answer to a batch as the node sent it: the
+    /// array of envelopes, or the one envelope with which it refused them all.
+    pub async fn batch_with_status(&self, requests: &[Value]) -> Result<(u16, Value), RpcError> {
+        let (status, bytes) = self.post(requests, false).await?;
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(items @ Value::Array(_)) => Ok((status, items)),
+            _ => Ok((status, parse_envelope(status, &bytes)?)),
+        }
+    }
+
     async fn batch_with_status_policy(
         &self,
         requests: &[Value],

@@ -33,7 +33,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 
-use crate::rpc::{BlockHeader, Rpc, RpcError, RpcLog, hex_to_i64, is_address_limit};
+use crate::rpc::{
+    BlockHeader, Rpc, RpcError, RpcLog, hex_to_i64, is_address_limit, lacks_trusted_block,
+};
 
 /// One `eth_getLogs` filter: these addresses (split in chunks) and this
 /// `topics` array. The groups of one walk name disjoint addresses.
@@ -110,8 +112,13 @@ pub trait LogSource: Send + Sync {
     /// the walk commits up to `reached` on that guarantee. An endpoint that
     /// refuses the address count halves `chunk`, which the caller keeps for
     /// the rest of its pass.
+    ///
+    /// `branch` is a block at or above `to` that the caller read or trusts:
+    /// logs from a node without that block are refused ([`Rpc::on_branch`]).
+    /// `None` only when the caller has no such block.
     async fn window(
         &self,
+        branch: Option<&BlockHeader>,
         from: u64,
         to: u64,
         groups: &[LogGroup],
@@ -124,13 +131,14 @@ pub trait LogSource: Send + Sync {
     /// adds the window's requests once it is read.
     async fn window_counted(
         &self,
+        branch: Option<&BlockHeader>,
         from: u64,
         to: u64,
         groups: &[LogGroup],
         chunk: &mut usize,
         sent: &AtomicUsize,
     ) -> Result<Window, RpcError> {
-        let w = self.window(from, to, groups, chunk).await?;
+        let w = self.window(branch, from, to, groups, chunk).await?;
         sent.fetch_add(w.requests, Ordering::SeqCst);
         Ok(w)
     }
@@ -138,6 +146,7 @@ pub trait LogSource: Send + Sync {
     /// bounded transport can leave the optional replay pending.
     async fn archive_window(
         &self,
+        _branch: Option<&BlockHeader>,
         from: u64,
         _to: u64,
         _groups: &[LogGroup],
@@ -221,28 +230,32 @@ impl LogSource for RpcSource<'_> {
 
     async fn window(
         &self,
+        branch: Option<&BlockHeader>,
         from: u64,
         to: u64,
         groups: &[LogGroup],
         chunk: &mut usize,
     ) -> Result<Window, RpcError> {
-        self.window_counted(from, to, groups, chunk, &AtomicUsize::new(0))
+        self.window_counted(branch, from, to, groups, chunk, &AtomicUsize::new(0))
             .await
     }
 
     async fn window_counted(
         &self,
+        branch: Option<&BlockHeader>,
         from: u64,
         to: u64,
         groups: &[LogGroup],
         chunk: &mut usize,
         sent: &AtomicUsize,
     ) -> Result<Window, RpcError> {
-        fetch_window(&self.rpc, from, to, groups, chunk, sent, usize::MAX).await
+        let rpc = self.rpc.on_branch(branch);
+        fetch_window(&rpc, from, to, groups, chunk, sent, usize::MAX).await
     }
 
     async fn archive_window(
         &self,
+        branch: Option<&BlockHeader>,
         from: u64,
         to: u64,
         groups: &[LogGroup],
@@ -250,7 +263,8 @@ impl LogSource for RpcSource<'_> {
         budget: usize,
     ) -> Result<Window, RpcError> {
         let sent = AtomicUsize::new(0);
-        fetch_window(&self.rpc, from, to, groups, chunk, &sent, budget)
+        let rpc = self.rpc.on_branch(branch);
+        fetch_window(&rpc, from, to, groups, chunk, &sent, budget)
             .await
             .map_err(|error| match error {
                 RpcError::Budget { .. } => error,
@@ -323,10 +337,17 @@ pub(crate) async fn fetch_window(
                 usize::MAX => usize::MAX,
                 limit => limit - spent,
             };
-            match rpc
+            let read = rpc
                 .get_logs_with_cause(from, out.reached, &address, &group.topics, remaining)
-                .await
-            {
+                .await;
+            // The range an earlier chunk narrowed is kept for the next pass.
+            if lacks_trusted_block(&read) && out.reached < to && budget != usize::MAX {
+                return Err(RpcError::Budget {
+                    upper: out.reached,
+                    requests: sent.load(Ordering::SeqCst) - before,
+                });
+            }
+            match read {
                 Ok((logs, upper, _, cause)) => {
                     // In the window, `upper <= to` fits i64.
                     let in_window = upper >= from && upper <= out.reached;

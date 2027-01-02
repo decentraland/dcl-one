@@ -44,7 +44,7 @@ use super::nft_index::{self, NftIndex};
 use super::sales_index::{self, POLYGON as POLYGON_SALES};
 use super::trade_events::{self, TradeEventsIndex};
 use super::{MarketSettings, MarketplaceState, Settings, SharedState};
-use crate::chain_index::rpc::Rpc;
+use crate::chain_index::rpc::{BlockHeader, Rpc};
 use crate::chain_index::runtime::walker;
 
 tokio::task_local! {
@@ -150,6 +150,18 @@ struct FakeChain {
     by_number_parents: Mutex<HashMap<u64, String>>,
     requests: AtomicUsize,
     get_logs: AtomicUsize,
+    /// The highest block of the node that answers `eth_getLogs`: it sends
+    /// the logs it has and no error.
+    logs_node_head: std::sync::atomic::AtomicU64,
+    /// So many log reads land on a node without the last block of the range.
+    logs_node_lags: AtomicUsize,
+    /// Log reads of this address land on a node without the last block.
+    logs_node_lacks: Mutex<Option<String>>,
+    /// Log reads land on a node on another branch, which holds no log.
+    logs_node_strays: std::sync::atomic::AtomicBool,
+    /// The hash a log read's batch gives this block, once: the chain moves
+    /// between the header and the logs.
+    logs_node_hash: Mutex<HashMap<u64, String>>,
     /// Answer eth_getLogs without `blockTimestamp` (the Polygon backends that do).
     strip_timestamps: std::sync::atomic::AtomicBool,
     /// Logs without their `blockHash`, as an endpoint that omits it.
@@ -309,6 +321,11 @@ impl FakeChain {
             by_number_parents: Mutex::new(HashMap::new()),
             requests: AtomicUsize::new(0),
             get_logs: AtomicUsize::new(0),
+            logs_node_head: std::sync::atomic::AtomicU64::new(u64::MAX),
+            logs_node_lags: AtomicUsize::new(0),
+            logs_node_lacks: Mutex::new(None),
+            logs_node_strays: std::sync::atomic::AtomicBool::new(false),
+            logs_node_hash: Mutex::new(HashMap::new()),
             strip_timestamps: std::sync::atomic::AtomicBool::new(false),
             strip_block_hash: std::sync::atomic::AtomicBool::new(false),
             fail_chain_id: std::sync::atomic::AtomicBool::new(false),
@@ -362,6 +379,25 @@ impl FakeChain {
             Some((from, salt)) if block >= from => format!("0x{salt:02x}{block:062x}"),
             _ => format!("0x{:064x}", block),
         }
+    }
+
+    /// The end header of the node that answers `eth_getLogs`.
+    fn log_node_header(&self, number: u64) -> Option<BlockHeader> {
+        let lags = self
+            .logs_node_lags
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        let has = lags.is_err() && number <= self.logs_node_head.load(Ordering::SeqCst);
+        has.then(|| BlockHeader {
+            number,
+            hash: match self.logs_node_strays.load(Ordering::SeqCst) {
+                true => format!("0x57{number:062x}"),
+                false => {
+                    let once = self.logs_node_hash.lock().remove(&number);
+                    once.unwrap_or_else(|| self.hash_of(number))
+                }
+            },
+            timestamp: time_of(number),
+        })
     }
 
     /// The chain reorganizes from `from` on: every block from there has
@@ -428,6 +464,17 @@ async fn rpc(
     axum::Json(body): axum::Json<Value>,
 ) -> axum::response::Response {
     chain.requests.fetch_add(1, Ordering::SeqCst);
+    // A log read is one request here. One node answers its batch: the
+    // header, then the logs.
+    let (body, log_node) = match crate::chain_index::rpc::log_batch(&body) {
+        Some((logs, end)) => {
+            let lacks = chain.logs_node_lacks.lock().clone();
+            let behind = lacks.is_some_and(|address| logs["params"][0]["address"] == address);
+            let end = chain.log_node_header(end).filter(|_| !behind);
+            (logs, Some(end))
+        }
+        None => (body, None),
+    };
     match chain.invalid_http_response.load(Ordering::SeqCst) {
         status @ (401 | 403) => return (StatusCode::from_u16(status as u16).unwrap(), axum::Json(json!({
             "jsonrpc":"2.0", "id":body["id"], "error":{"code":-32000,"message":"authentication failed"}
@@ -591,6 +638,14 @@ async fn rpc(
                 *chain.logs.lock() = logs;
                 *chain.fork_from.lock() = fork;
             }
+            let answered = match log_node {
+                Some(end) if chain.logs_node_strays.load(Ordering::SeqCst) => {
+                    let none = json!({ "jsonrpc": "2.0", "id": one["id"], "result": [] });
+                    crate::chain_index::rpc::log_batch_answer(end, none)
+                }
+                Some(end) => crate::chain_index::rpc::log_batch_answer(end, answered),
+                None => answered,
+            };
             axum::Json(answered).into_response()
         }
     }
@@ -808,6 +863,9 @@ fn answer(chain: &FakeChain, body: &Value) -> Value {
             let hits: Vec<Value> = logs
                 .iter()
                 .filter(|l| (from..=to).contains(&hex_u64(&l["blockNumber"])))
+                .filter(|l| {
+                    hex_u64(&l["blockNumber"]) <= chain.logs_node_head.load(Ordering::SeqCst)
+                })
                 .filter(|l| {
                     addresses.contains(&l["address"].as_str().unwrap().to_ascii_lowercase())
                 })
@@ -4117,6 +4175,11 @@ async fn an_advanced_nft_cursor_repairs_estate_creations_after_publication_and_r
     });
     assert!(pass(&small, &url, &NftIndex::new(net)).await.published);
     assert_eq!(marker().await.unwrap(), (first as i64 - 1, last as i64));
+    // Only the log node is on another branch, with no creation there.
+    chain.logs_node_strays.store(true, Ordering::SeqCst);
+    assert!(pass(&small, &url, &NftIndex::new(net)).await.published);
+    assert_eq!(marker().await.unwrap(), (first as i64 - 1, last as i64));
+    chain.logs_node_strays.store(false, Ordering::SeqCst);
 
     // This first window spans the first two event blocks. Its request budget
     // stops before the next creation block; the next owner resumes there.
@@ -8357,10 +8420,9 @@ async fn the_window_end_supplies_only_missing_times_for_its_own_hash() {
         if !strip_hash && strip_time && prior_blocks == 0 {
             // A log from the new fork cannot borrow the opening fork's time.
             // Fetch its timestamp, then reject the changed closing bracket.
-            chain
-                .first_header_hash
-                .lock()
-                .insert(101, chain.hash_of(100));
+            for opening in [&chain.first_header_hash, &chain.logs_node_hash] {
+                opening.lock().insert(101, chain.hash_of(100));
+            }
             chain.calls.lock().clear();
             let result =
                 walker::read_window(&source, 1, 101, &groups, &mut chunk, &mut None, None).await;
@@ -10424,6 +10486,64 @@ async fn mana_sync_atomic_replay_and_reorg() {
     db.drop().await;
 }
 
+/// The endpoint is several nodes: the one that serves the headers has the
+/// target, the one that serves the logs is behind, or on another branch. Its
+/// short answer fails the pass, so the next one still reads the log it left out.
+#[tokio::test]
+async fn a_log_node_without_the_walks_blocks_loses_no_event() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    use super::mana_transfers::{self, ManaTransfersIndex};
+    let event = |block: u64| crate::chain_index::rpc::RpcLog {
+        address: mana_transfers::contract(ChainNet::Matic),
+        topics: vec![
+            mana_transfers::TRANSFER.into(),
+            format!("0x{:0>64}", &ALICE[2..]),
+            format!("0x{:0>64}", &BOB[2..]),
+        ],
+        data: format!("0x{:064x}", 1),
+        block_number: format!("0x{block:x}"),
+        log_index: "0x0".into(),
+        block_timestamp: Some(format!("0x{:x}", time_of(block))),
+        block_hash: None,
+        transaction_hash: Some(format!("0x{block:064x}")),
+    };
+    let chain = FakeChain::new(100, vec![event(90), event(97)], 10_000, 1000);
+    chain.finalized_lag.store(2, Ordering::SeqCst);
+    chain.logs_node_head.store(95, Ordering::SeqCst);
+    let url = serve(chain.clone()).await;
+    let state = state_over(db.pool.clone(), &url, index_settings(100, 10_000), false);
+    let index = ManaTransfersIndex {
+        net: ChainNet::Matic,
+    };
+    let stored = || async {
+        sqlx::query_as::<_, (i64, Option<i64>)>(
+            "SELECT (SELECT count(*) FROM shop.mana_transfer), (SELECT last_block FROM shop.chain_cursor WHERE indexer = 'mana_transfers')",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    };
+    let error = try_pass(&state, &url, &index).await.unwrap_err();
+    assert!(format!("{error:#}").contains("returned null"), "{error:#}");
+    assert_eq!(stored().await, (0, Some(-1)), "no block is covered");
+
+    chain.logs_node_head.store(u64::MAX, Ordering::SeqCst);
+    chain.logs_node_strays.store(true, Ordering::SeqCst);
+    let error = try_pass(&state, &url, &index).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("another block 98"),
+        "{error:#}"
+    );
+    assert_eq!(stored().await, (0, Some(-1)), "no block is covered");
+
+    chain.logs_node_strays.store(false, Ordering::SeqCst);
+    assert!(pass(&state, &url, &index).await.published);
+    assert_eq!(stored().await, (2, Some(98)));
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn mana_sync_failed_window_rolls_back_and_legacy_cursor_replays() {
     let Some(db) = ScratchDb::create().await else {
@@ -10669,12 +10789,13 @@ impl chain_walk::LogSource for Recording<'_> {
     }
     async fn window(
         &self,
+        branch: Option<&BlockHeader>,
         from: u64,
         to: u64,
         groups: &[chain_walk::LogGroup],
         chunk: &mut usize,
     ) -> Result<chain_walk::Window, crate::chain_index::rpc::RpcError> {
-        let mut window = self.inner.window(from, to, groups, chunk).await?;
+        let mut window = self.inner.window(branch, from, to, groups, chunk).await?;
         if self.bad_prefix {
             window.reached = to + 1;
         }
@@ -15628,6 +15749,79 @@ mod supervisor {
         }
     }
 
+    /// One log request of a shared window lands on a node without the last
+    /// block. It is asked again, and no member leaves the walk.
+    #[tokio::test]
+    async fn one_lagging_log_node_costs_one_request_and_keeps_the_walk_shared() {
+        let mut sends = Vec::new();
+        for lags in [0, 1] {
+            let Some(db) = ScratchDb::create().await else {
+                return;
+            };
+            let chain = FakeChain::new(52, vec![], 1_000, 1_000);
+            chain.finalized_lag.store(2, Ordering::SeqCst);
+            let url = serve(chain.clone()).await;
+            let settings = walk_settings();
+            let st = state_over(db.pool.clone(), &url, settings.clone(), false);
+            let indexes: [Arc<dyn ChainIndex>; 2] = [
+                Arc::new(super::super::mana_transfers::ManaTransfersIndex {
+                    net: ChainNet::Matic,
+                }),
+                Arc::new(TradeEventsIndex::mainnet(ChainNet::Matic)),
+            ];
+            for index in &indexes {
+                assert!(publish(&st, &url, index.as_ref()).await.published);
+            }
+            let at = chain_group::Checkpoint::of(
+                &chain_walk::cursor(&db.pool, chain_walk::INDEXER_MANA, ChainNet::Matic)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+            let members = indexes
+                .into_iter()
+                .enumerate()
+                .map(|(slot, index)| chain_group::Member {
+                    slot,
+                    index,
+                    holdings: Arc::default(),
+                    lease: None,
+                    gate: None,
+                })
+                .collect();
+            *chain.head.lock() = 100;
+            chain.logs_node_lags.store(lags, Ordering::SeqCst);
+            let counted = AtomicUsize::new(0);
+            let ends = chain_group::walk_together(
+                &db.pool,
+                Rpc::at(&st.http, &url),
+                &settings,
+                members,
+                &at,
+                Duration::from_secs(60),
+                &counted,
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(chain.logs_node_lags.load(Ordering::SeqCst), 0);
+            assert_eq!(ends.len(), 2);
+            for (slot, end) in &ends {
+                assert!(
+                    matches!(end, chain_group::MemberEnd::Walked { .. }),
+                    "member {slot} left the shared walk"
+                );
+            }
+            for indexer in [chain_walk::INDEXER_MANA, INDEXER_TRADE_EVENTS] {
+                assert_eq!(last_block(&db.pool, indexer).await, 98);
+            }
+            sends.push(counted.load(Ordering::SeqCst));
+            db.drop().await;
+        }
+        assert_eq!(sends[1], sends[0] + 1);
+    }
+
     /// Two windows committed, then the third window's second request
     /// refused: each member stays at the second window and falls back with
     /// what its own filters left it, the walk's count is every request the
@@ -19733,12 +19927,13 @@ mod compare_sources_tests {
         }
         async fn window(
             &self,
+            branch: Option<&BlockHeader>,
             from: u64,
             to: u64,
             groups: &[chain_walk::LogGroup],
             chunk: &mut usize,
         ) -> Result<chain_walk::Window, crate::chain_index::rpc::RpcError> {
-            let mut w = self.0.window(from, to, groups, chunk).await?;
+            let mut w = self.0.window(branch, from, to, groups, chunk).await?;
             w.charge = w.requests * self.1;
             Ok(w)
         }
@@ -19844,6 +20039,36 @@ mod compare_sources_tests {
                 .await
                 .unwrap();
         assert!(resumed.published, "{resumed:?}");
+        db.drop().await;
+    }
+
+    /// A lane reads below the cursor, so its logs must come from a node that
+    /// has the cursor's block: an empty answer from another branch leaves the
+    /// lane where it was.
+    #[tokio::test]
+    async fn a_lane_takes_no_logs_from_another_branch() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let (chain, url, st, late, _) = caught_up_with_owed_lane(&db, 100).await;
+        let ix = NftIndex::new(ChainNet::Matic);
+        let progress = || async {
+            sqlx::query_as::<_, (Option<i64>, i64)>(
+                "SELECT backfilled_to_block, (SELECT count(*) FROM shop.nft_event e WHERE e.contract_address = c.contract_address) \
+                 FROM shop.nft_contract c WHERE contract_address = $1",
+            )
+            .bind(late)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+        };
+        chain.logs_node_strays.store(true, Ordering::SeqCst);
+        let error = try_pass(&st, &url, &ix).await.unwrap_err();
+        assert!(format!("{error:#}").contains("another block"), "{error:#}");
+        assert_eq!(progress().await, (None, 0));
+        chain.logs_node_strays.store(false, Ordering::SeqCst);
+        assert!(pass(&st, &url, &ix).await.published);
+        assert_eq!(progress().await.1, 1, "the late collection's transfer");
         db.drop().await;
     }
 

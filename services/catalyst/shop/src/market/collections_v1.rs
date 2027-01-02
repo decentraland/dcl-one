@@ -1351,12 +1351,13 @@ mod tests {
         }
         async fn window(
             &self,
+            branch: Option<&crate::chain_index::rpc::BlockHeader>,
             from: u64,
             to: u64,
             groups: &[LogGroup],
             chunk: &mut usize,
         ) -> Result<crate::chain_index::logs::Window, crate::chain_index::rpc::RpcError> {
-            let w = self.inner.window(from, to, groups, chunk).await?;
+            let w = self.inner.window(branch, from, to, groups, chunk).await?;
             self.log_requests
                 .fetch_add(w.requests, std::sync::atomic::Ordering::SeqCst);
             Ok(w)

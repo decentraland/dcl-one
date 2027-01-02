@@ -72,6 +72,8 @@ def land_samples():
 
 
 def response(request, events, chain=137):
+    if isinstance(request, list):
+        return [response(call, events, chain) for call in request]
     method, params = request["method"], request["params"]
     if method == "eth_chainId":
         value = hex(chain)
@@ -95,9 +97,11 @@ class Reconcile(unittest.TestCase):
         self.calls = []
 
         def post(request):
-            self.calls.append((request["method"], request["params"]))
-            reply = response(request, [log()] if logs is None else logs, index.chain)
-            return modify(reply) if modify else reply
+            batch = request if isinstance(request, list) else [request]
+            self.calls += [(call["method"], call["params"]) for call in batch]
+            replies = response(batch, [log()] if logs is None else logs, index.chain)
+            replies = [modify(reply) for reply in replies] if modify else replies
+            return replies[::-1] if isinstance(request, list) else replies[0]
 
         with (patch.dict(os.environ, ENV if env is None else env, clear=True),
               patch.object(check.Provider, "post", side_effect=post),
@@ -125,7 +129,7 @@ class Reconcile(unittest.TestCase):
         header = "eth_getBlockByNumber"
         self.assertEqual(self.calls, [
             ("eth_chainId", []), (header, ["finalized", False]), (header, ["0xa", False]),
-            ("eth_getLogs", [dict(fromBlock="0x9", toBlock="0xa",
+            (header, ["0xa", False]), ("eth_getLogs", [dict(fromBlock="0x9", toBlock="0xa",
                                   address=[check.MANA], topics=[[check.TRANSFER]])]),
             (header, ["0x9", False]), (header, ["0xa", False])])
         self.assertEqual(self.sample(rows=[], logs=[])["provider_events"], 0)
@@ -143,7 +147,7 @@ class Reconcile(unittest.TestCase):
 
     def test_a_difference_is_reported_only_when_the_provider_repeats_it(self):
         def late(reply):
-            # The first log read misses the newest event, as a lagging backend's does.
+            # The first log read misses the newest event.
             return reply | dict(result=[]) if reply["id"] == 4 else reply
         report = self.sample(modify=late)
         self.assertEqual((report["reason"], report["rpc_requests"]), ("unstable_logs", 6))
@@ -152,6 +156,36 @@ class Reconcile(unittest.TestCase):
         report = self.sample(rows=[])
         self.assertEqual((report["outcome"], report["missing"], report["rpc_requests"]), ("different", 1, 7))
         self.assertEqual([m for m, _ in self.calls].count("eth_getLogs"), 2)
+
+    def test_logs_count_only_from_a_backend_with_the_branch_block(self):
+        # The backend repeats the omission, so reading again cannot reveal it.
+        for change, why in [
+            (dict(result=None), "reference_behind"),
+            (dict(result=dict(number="0xa", hash=PRIOR, timestamp="0x5a")), "branch_mismatch"),
+            (dict(result=dict(number="0x9", hash=HASH, timestamp="0x5a")), "wrong_header"),
+            (dict(error=dict(code=-32003, message="private")), "rpc_response"),
+            (dict(error=dict(code=-32000, message="private: header not found")), "reference_behind"),
+            (dict(error=dict(code=-32000, message="Block Not Found")), "reference_behind"),
+            (dict(error=dict(code=-39001, message="Unknown block")), "reference_behind"),
+            (dict(error=dict(code=429, message=None)), "rpc_response"),
+            (dict(error="header not found"), "rpc_response"),
+            (dict(id=4), "rpc_response"),
+        ]:
+            with self.subTest(why=why, change=change):
+                report = self.sample(logs=[], modify=lambda r: r | change if r["id"] == 0 else r)
+                self.assertEqual((report["outcome"], report["reason"], report["rpc_requests"]),
+                                 ("incomplete", why, 4))
+
+    def test_a_backend_without_the_branch_block_is_behind_also_when_it_refuses_the_logs(self):
+        def behind(reply):
+            if reply["id"] == 0:
+                return reply | dict(result=None)
+            if reply["id"] == 4:
+                return dict(jsonrpc="2.0", id=4, error=dict(code=-32602, message="past the head"))
+            return reply
+        report = self.sample(modify=behind)
+        self.assertEqual((report["outcome"], report["reason"], report["rpc_requests"]),
+                         ("incomplete", "reference_behind", 4))
 
     def test_one_connection_serves_the_run_and_a_closed_one_is_replaced(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -271,7 +305,9 @@ class Reconcile(unittest.TestCase):
             with self.subTest(request_id=request_id, why=why):
                 result = self.sample(rows=[], modify=lambda r: r | replacement if r["id"] == request_id else r)
                 self.assertEqual(result["reason"], why)
-                self.assertEqual(len(self.calls), request_id)
+                self.assertEqual(result["rpc_requests"], request_id)
+                # Requests 4 and 6 read the logs, and carry a header with them.
+                self.assertEqual(len(self.calls), request_id + (request_id >= 4) + (request_id >= 6))
 
     def test_a_log_time_is_optional(self):
         for time in ({}, dict(blockTimestamp=None), dict(blockTimestamp="0x59")):
@@ -305,7 +341,7 @@ class Reconcile(unittest.TestCase):
         logs, rows = land_samples()
         report = self.sample(index="land", rows=rows, logs=logs)
         self.assertEqual((report["outcome"], report["provider_events"], report["chain_id"]), ("equal", 9, 1))
-        self.assertEqual(self.calls[3][1][0]["address"], [check.LAND, check.ESTATE])
+        self.assertEqual(self.calls[4][1][0]["address"], [check.LAND, check.ESTATE])
         for i, stored in enumerate(rows):
             for field in list(stored)[2:]:
                 if stored["kind"] == "transfer" and field in ("from_address", "tx_hash"):
@@ -335,7 +371,7 @@ class Reconcile(unittest.TestCase):
         dense = [logs[0] | dict(blockNumber=hex(n), blockHash="0x" + "56" * 32) for n in range(11, tip)]
 
         def finalized(reply):
-            if reply["id"] in (2, 3):
+            if reply["id"] in (0, 2, 3):
                 reply["result"].update(number=hex(tip), hash=HASH, timestamp="0x5a")
             return reply
         report = self.sample(index="land", rows=[], logs=dense, blocks=tip, modify=finalized,

@@ -11628,11 +11628,12 @@ and the backfill and publication checks still run. Rebuilds always fold.
 **Reorgs.** Each window is read inside a bracket: the header at its end
 (`to`) before and after its logs, and between them the header at the block
 the window actually reached (an endpoint may narrow it) and the header at
-the checkpoint it extends. The walk assumes an endpoint that answers from
-one branch between two equal answers for the header at `to`. Under that
-assumption, the reached block's hash names the branch the logs came from,
-and the predecessor proves the window extends what was committed; a hash
-cannot attest logs from an endpoint that mixes branches. The nft backfill
+the checkpoint it extends. The logs come only from a node that has the
+opening header's block (see below). The other headers and the block times are
+separate requests, and the walk assumes that they answer from one branch
+between two equal answers for the header at `to`. Under that assumption, the
+reached block's hash names the branch the logs came from, and the predecessor
+proves the window extends what was committed. The nft backfill
 lanes read below the cursor, each read bracketed by the cursor block's
 header, which must stay its stored hash; each lane window's closing read
 opens the next. A window that extends a hashed checkpoint costs one header
@@ -11642,6 +11643,35 @@ both solo and grouped walks use the finalized header as the opening witness
 for the first window ending at its height. A narrowed window can leave the
 same `to` for the next window, which reads a fresh opening header. Each
 window reads the closing header at `to` after the logs.
+
+An endpoint can be several nodes. A node that has not reached the end of a
+range, or that is on another branch, answers `eth_getLogs` with the logs it
+has and no error. So every range the shared client reads (the walks, their
+lanes and repairs, LAND rights and the Credits usage index) goes out as one
+JSON-RPC batch: `eth_getBlockByNumber` first, then `eth_getLogs`. One node
+answers a batch in order, so it had the block before it searched the logs. The
+block is one the reader trusts, at or above the end of the range: the window's
+opening header, the cursor's block for a lane or a repair, the checkpoint for
+LAND's transfer repair, the finalized block for the usage index. A node that
+has it with the same hash is on that branch and has every block below it.
+Every request of a window asks for the same block, also after its range
+narrows. A lane whose cursor stores no hash has no such block: it asks for the
+last block of its own range and accepts any hash.
+
+When the block is missing (a null header, or an error such as "header not
+found"), the client asks for the same range up to two more times, the second
+time after half a second, within the caller's request budget and deadline:
+another node can answer. A block that stays missing, or has another hash, fails
+the read and the cursor does not move. Some readers store the end of a narrower
+range for their next pass, as LAND does. If the range was already narrower,
+for these addresses or for the ones read before them, they store it then too
+and the pass ends as it does at its request limit. In every other case a solo
+pass fails, a shared walk sends each member back to walk alone, and LAND pauses
+its pass if the block is missing and fails it if the hash differs. The next
+pass starts at the cursor with a new header. An endpoint that refuses this batch
+of two calls cannot serve an index. This does not detect a gateway that splits
+one batch over several nodes, a node that changes branch in the middle of a
+batch, or a node that has pruned the logs of blocks it still has.
 
 Each advance records the block it reached, with its hash and time, in
 `shop.chain_checkpoint`. One statement per window upserts the incoming

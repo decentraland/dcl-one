@@ -142,6 +142,7 @@ async fn lookup(
     // One bounded, indexed deposit lookup. Never search the full history.
     let from = tip.number.saturating_sub(2047);
     let (found, _, _) = rpc
+        .on_branch(Some(tip))
         .get_logs_bounded(
             from,
             tip.number,
@@ -482,6 +483,10 @@ mod tests {
                 let hash = hash.clone();
                 let other = other.clone();
                 async move {
+                    let (q, logs_end) = match crate::chain_index::rpc::log_batch(&q) {
+                        Some((logs, end)) => (logs, Some(end)),
+                        None => (q, None),
+                    };
                     let key = if q["method"] == "eth_getBlockByNumber" {
                         q["params"][0].as_str().unwrap()
                     } else {
@@ -514,7 +519,19 @@ mod tests {
                         "eth_getTransactionReceipt" => receipt,
                         _ => panic!("unexpected method"),
                     };
-                    axum::Json(json!({"jsonrpc":"2.0","id":1,"result":result}))
+                    let answer = json!({"jsonrpc":"2.0","id":1,"result":result});
+                    axum::Json(match logs_end {
+                        Some(end) => {
+                            let hash = if end == 1 { &hash } else { &other };
+                            let header = BlockHeader {
+                                number: end,
+                                hash: hash.clone(),
+                                timestamp: 16,
+                            };
+                            crate::chain_index::rpc::log_batch_answer(Some(header), answer)
+                        }
+                        None => answer,
+                    })
                 }
             }),
         );

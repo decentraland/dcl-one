@@ -148,8 +148,9 @@ pub fn check_coverage(from: u64, to: u64, reached: u64, logs: &[RpcLog]) -> anyh
     Ok(())
 }
 
-/// The solo and shared walks require the same chain evidence. An endpoint
-/// must answer from one branch between equal headers at `to`. The finalized
+/// The solo and shared walks require the same chain evidence. The logs come
+/// only from a node that has the opening header's block. The other reads must
+/// answer from one branch between equal headers at `to`. The finalized
 /// header can open that bracket only at the very same height. A narrowed
 /// range needs its own end header inside the original bracket.
 pub async fn read_window(
@@ -175,7 +176,7 @@ pub async fn read_window(
     };
     anyhow::ensure!(before.number == to, "window opening header mismatch");
     let window = source
-        .window(from, to, groups, chunk)
+        .window(Some(&before), from, to, groups, chunk)
         .await
         .with_context(|| format!("eth_getLogs [{from}, {to}]"))?;
     requests += window.requests;
@@ -328,12 +329,14 @@ mod tests {
         }
         async fn window(
             &self,
+            branch: Option<&BlockHeader>,
             from: u64,
             to: u64,
             _groups: &[LogGroup],
             _chunk: &mut usize,
         ) -> Result<Window, RpcError> {
             assert_eq!((from, to), (2, 9));
+            assert_eq!(branch.map(|block| block.number), Some(9));
             Ok(Window {
                 reached: self.reached,
                 requests: 3,

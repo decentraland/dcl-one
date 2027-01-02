@@ -66,8 +66,8 @@ use sqlx::{PgConnection, PgPool};
 use super::errors::ApiError;
 use super::reconcile::CreditUsageDiff;
 use super::store::Credits;
+use crate::chain_index::rpc::{BlockHeader, RpcError, hex_to_i64, numbered_header};
 pub use crate::chain_index::rpc::{Rpc, RpcLog};
-use crate::chain_index::rpc::{RpcError, hex_to_i64};
 use crate::http::Outbound;
 use crate::jobs::{JobContext, PeriodicCfg};
 
@@ -522,7 +522,10 @@ pub struct BlockRef {
     pub time: NaiveDateTime,
 }
 
-fn block_ref(number: u64, timestamp: i64) -> Result<BlockRef, IndexError> {
+fn block_ref(header: &BlockHeader) -> Result<BlockRef, IndexError> {
+    let BlockHeader {
+        number, timestamp, ..
+    } = *header;
     DateTime::from_timestamp(timestamp, 0)
         .map(|t| BlockRef {
             number,
@@ -542,7 +545,7 @@ pub async fn chain_id(rpc: &Rpc<'_>) -> Result<i64, IndexError> {
 
 /// The chain's `finalized` block; an endpoint that refuses or does not know
 /// the tag gets the head minus [`FALLBACK_CONFIRMATIONS`].
-pub async fn finalized(rpc: &Rpc<'_>) -> Result<BlockRef, IndexError> {
+pub async fn finalized(rpc: &Rpc<'_>) -> Result<BlockHeader, IndexError> {
     let v = rpc
         .call("eth_getBlockByNumber", json!(["finalized", false]))
         .await?;
@@ -551,28 +554,22 @@ pub async fn finalized(rpc: &Rpc<'_>) -> Result<BlockRef, IndexError> {
             .get("number")
             .and_then(Value::as_str)
             .and_then(hex_u64);
-        let timestamp = block
-            .get("timestamp")
-            .and_then(Value::as_str)
-            .and_then(hex_to_i64);
-        return match (number, timestamp) {
-            (Some(n), Some(t)) => block_ref(n, t),
-            _ => Err(IndexError::Malformed(format!(
-                "the finalized block has no number/timestamp: {block}"
-            ))),
-        };
+        return number
+            .and_then(|n| numbered_header(block, n))
+            .ok_or_else(|| {
+                IndexError::Malformed(format!("the finalized block has no usable header: {block}"))
+            });
     }
     let n = rpc
         .head_block()
         .await?
         .saturating_sub(FALLBACK_CONFIRMATIONS);
-    block_at(rpc, n).await
+    Ok(rpc.block_header(n).await?)
 }
 
 /// One block's number and chain time.
 pub async fn block_at(rpc: &Rpc<'_>, number: u64) -> Result<BlockRef, IndexError> {
-    let header = rpc.block_header(number).await?;
-    block_ref(number, header.timestamp)
+    block_ref(&rpc.block_header(number).await?)
 }
 
 /// `credits.usage_index_cursor`, one row per chain.
@@ -969,8 +966,9 @@ impl UsageIndex {
         Ok((usages, executions, reached, used))
     }
 
-    /// Reads the [`REREAD_BLOCKS`] up to the cursor again and adds what the
-    /// earlier read missed. The cursor stays where it is. The pass's budget
+    /// Reads the [`REREAD_BLOCKS`] up to the cursor again, as far as `known`,
+    /// and adds what the earlier read missed. The cursor stays where it is, and
+    /// no block below them is read: the fold starts there. The pass's budget
     /// does not count these requests, so a small one still advances. A window
     /// is no wider than the endpoint was seen to take.
     async fn reread(
@@ -978,11 +976,12 @@ impl UsageIndex {
         rpc: &Rpc<'_>,
         contract: &str,
         last_block: i64,
+        known: i64,
         ctx: Option<&JobContext>,
         outcome: &mut PassOutcome,
     ) -> Result<(), IndexError> {
         let from = (last_block + 1 - REREAD_BLOCKS).max(block_column(self.settings.start_block)?);
-        let (Ok(mut next), Ok(to)) = (u64::try_from(from), u64::try_from(last_block)) else {
+        let (Ok(mut next), Ok(to)) = (u64::try_from(from), u64::try_from(known)) else {
             return Ok(());
         };
         while next <= to {
@@ -1198,14 +1197,18 @@ impl UsageIndex {
             indexed_to: row.last_block,
             ..Default::default()
         };
-        self.reread(&rpc, contract, row.last_block, ctx, &mut outcome)
+        // Both reads take logs only from a node that has this finalized block.
+        let logs = rpc.on_branch(Some(&final_block));
+        // The node that answered can be behind the one the cursor was read from.
+        let known = row.last_block.min(block_column(final_block.number)?);
+        self.reread(&logs, contract, row.last_block, known, ctx, &mut outcome)
             .await
             .context("eth_getLogs of the last blocks")?;
         let from = u64::try_from(row.last_block.saturating_add(1))
             .with_context(|| format!("usage cursor at negative block {}", row.last_block))?;
         if from <= target {
             self.sync_range(
-                &rpc,
+                &logs,
                 contract,
                 from,
                 target,
@@ -1273,7 +1276,7 @@ impl UsageIndex {
             return Ok(outcome);
         }
         let through = if target == final_block.number {
-            final_block
+            block_ref(&final_block)?
         } else {
             block_at(&rpc, target).await.context("the target block")?
         };

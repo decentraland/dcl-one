@@ -19,6 +19,8 @@ class Review(unittest.TestCase):
         original = Path.read_text
         for name, guard in [
             (staged.RUNTIME / "walker.rs", "check_end_evidence(&window.logs, &times.value, &header)?;"),
+            (staged.RUNTIME / "walker.rs", ".window(Some(&before), from, to, groups, chunk)"),
+            (staged.RUNTIME.parent / "rpc.rs", "return Err(RpcError::OtherBranch(last));"),
             (staged.SERVICE / "jobs/src/lib.rs", "let _ = self.unlock(change.slot, name).await;"),
             (staged.SERVICE / "jobs/src/lib.rs", 'self.lose_all("the lease connection failed while releasing");'),
         ]:

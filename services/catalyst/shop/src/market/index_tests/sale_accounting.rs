@@ -850,9 +850,10 @@ async fn sales_history_repair_resumes_at_the_next_window_and_discovers_store_iss
         addresses: vec![CARL.into(), DAVE.into()],
         topics: json!([[sales_index::TOPIC_ISSUE]]),
     }];
-    let budget_error = chain_walk::LogSource::archive_window(&source, s, s, &groups, &mut 1, 1)
-        .await
-        .unwrap_err();
+    let budget_error =
+        chain_walk::LogSource::archive_window(&source, None, s, s, &groups, &mut 1, 1)
+            .await
+            .unwrap_err();
     assert!(matches!(
         budget_error,
         crate::chain_index::rpc::RpcError::Budget { requests: 1, .. }
@@ -871,6 +872,30 @@ async fn sales_history_repair_resumes_at_the_next_window_and_discovers_store_iss
     .await
     .unwrap();
     assert_eq!(charged, chain_walk::Spent::default());
+    // An empty answer from another branch does not count as a repaired window.
+    chain.logs_node_strays.store(true, Ordering::SeqCst);
+    let error = sale_history::repair(
+        &db.pool,
+        &source,
+        &sales_index::POLYGON,
+        &owner,
+        Some((tip, &anchor)),
+        150,
+        &mut 100,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains(&format!("another block {tip}")),
+        "{error:#}"
+    );
+    assert_eq!(
+        sale_history::pending(&db.pool, &sales_index::POLYGON)
+            .await
+            .unwrap(),
+        Some(s as i64)
+    );
+    chain.logs_node_strays.store(false, Ordering::SeqCst);
     for (expected, calls) in [(Some((s + 10_000) as i64), 0), (None, 5)] {
         let owner = chain_walk::test_owner(&db.pool, &sales_index::POLYGON, &settings).await;
         sale_history::repair(
@@ -2214,6 +2239,57 @@ async fn archive_repair_carries_a_narrowed_range_across_passes() {
     panic!("a one-block window must make progress on this budget");
 }
 
+/// The first address narrows the range and the node of the second one stays
+/// behind. The next pass asks for the narrower range at once.
+#[tokio::test]
+async fn a_sales_repair_keeps_its_narrowed_range_past_a_lagging_node() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let first = sales_index::POLYGON.start_block();
+    let tip = first + 500;
+    let chain = FakeChain::new(tip + 64, vec![], 100, 100);
+    let url = serve(chain.clone()).await;
+    let settings = index_settings(100, 100_000);
+    let st = state_over(db.pool.clone(), &url, settings.clone(), false);
+    let hash = chain.hash_of(tip);
+    sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,chain_id,start_block,last_block,last_block_hash,full_history)
+        VALUES('sales','matic',137,$1,$2,$3,true)")
+        .bind(first as i64).bind(tip as i64).bind(&hash).execute(&db.pool).await.unwrap();
+    let source = chain_walk::RpcSource::new(Rpc::at(&st.http, &url));
+    let owner = chain_walk::test_owner(&db.pool, &sales_index::POLYGON, &settings).await;
+    let mut reads = Vec::new();
+    *chain.logs_node_lacks.lock() = Some(sales_index::BID_V2_MATIC.into());
+    for expected in [
+        (Some(first as i64 + 99), None),
+        (None, Some(first as i64 + 99)),
+    ] {
+        let before = chain.get_logs.load(Ordering::SeqCst);
+        crate::market::sale_history::repair(
+            &db.pool,
+            &source,
+            &sales_index::POLYGON,
+            &owner,
+            Some((tip, &hash)),
+            20,
+            &mut 100,
+        )
+        .await
+        .unwrap();
+        reads.push(chain.get_logs.load(Ordering::SeqCst) - before);
+        let kept: (Option<i64>, Option<i64>) =
+            sqlx::query_as("SELECT sale_repair_upper,sale_verified_through FROM shop.chain_cursor")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(kept, expected);
+        *chain.logs_node_lacks.lock() = None;
+    }
+    // Two for the first address and three for the second, then one for each.
+    assert_eq!(reads, [5, 3]);
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn trade_verdict_survives_an_incomplete_sales_window_and_its_repair() {
     let Some(db) = ScratchDb::create().await else {
@@ -2723,6 +2799,11 @@ async fn an_advanced_ethereum_sales_cursor_repairs_the_bid_lifecycle_after_publi
     // Two-block windows: the repaired creations stay out of the book until
     // the last window refolds it.
     let small = state_over(db.pool.clone(), &url, index_settings(20, 2), false);
+    // An empty answer from a node on another branch repairs nothing.
+    chain.logs_node_strays.store(true, Ordering::SeqCst);
+    assert!(pass(&small, &url, &ix).await.published);
+    assert_eq!(marker().await.unwrap(), (DEPLOYMENT - 1, last as i64));
+    chain.logs_node_strays.store(false, Ordering::SeqCst);
     // A creation the repair cannot decode fails its window, as the forward
     // walk fails, and the marker holds before it: the history is never
     // called complete without that bid.

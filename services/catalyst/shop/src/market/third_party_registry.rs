@@ -878,6 +878,7 @@ mod tests {
 
         async fn window(
             &self,
+            _: Option<&BlockHeader>,
             _: u64,
             _: u64,
             _: &[LogGroup],
@@ -888,12 +889,14 @@ mod tests {
 
         async fn archive_window(
             &self,
+            branch: Option<&BlockHeader>,
             from: u64,
             to: u64,
             groups: &[LogGroup],
             _: &mut usize,
             budget: usize,
         ) -> Result<Window, RpcError> {
+            assert_eq!(branch.map(|block| block.number), Some(self.tip));
             assert_eq!(groups.len(), 1);
             assert_eq!(groups[0].addresses, log_group(POLYGON.contract).addresses);
             assert_eq!(groups[0].topics, log_group(POLYGON.contract).topics);

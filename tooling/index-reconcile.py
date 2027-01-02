@@ -281,18 +281,50 @@ def wallet(topic):
     return "0x" + data[26:]
 
 
+def lacks_block(reply):
+    """Whether a header's error says that the backend does not have the block."""
+    error = reply.get("error") if isinstance(reply, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    return isinstance(message, str) and any(
+        text in message.lower() for text in ("header not found", "block not found", "unknown block"))
+
+
 def fetch(index, provider, cursor, stored, report):
+    def result(reply, i):
+        require(isinstance(reply, dict) and reply.get("jsonrpc") == "2.0"
+                and type(reply.get("id")) is int and reply["id"] == i
+                and "error" not in reply and "result" in reply, "rpc_response")
+        return reply["result"]
+
     def rpc(method, *params):
         report["rpc_requests"] += 1
         i = report["rpc_requests"]
-        reply = provider.post(dict(jsonrpc="2.0", id=i, method=method, params=list(params)))
-        require(isinstance(reply, dict) and reply.get("jsonrpc") == "2.0"
-                and type(reply.get("id")) is int and reply["id"] == i
-                and "error" not in reply and reply.get("result") is not None, "rpc_response")
-        return reply["result"]
+        value = result(provider.post(dict(jsonrpc="2.0", id=i, method=method, params=list(params))), i)
+        require(value is not None, "rpc_response")
+        return value
+
+    def logs_with_header(tag, log_filter):
+        report["rpc_requests"] += 1
+        i = report["rpc_requests"]
+        # The header goes first: a backend runs a batch in order, so it had
+        # this block before it searched the logs.
+        calls = {0: ("eth_getBlockByNumber", [tag, False]), i: ("eth_getLogs", [log_filter])}
+        replies = provider.post([dict(jsonrpc="2.0", id=n, method=method, params=params)
+                                 for n, (method, params) in calls.items()])
+        require(isinstance(replies, list) and len(replies) == len(calls), "rpc_response")
+        replies = {r.get("id"): r for r in replies if isinstance(r, dict)}
+        # Before the logs: a backend behind the block can refuse them too.
+        require(not lacks_block(replies.get(0)), "reference_behind")
+        block = result(replies.get(0), 0)
+        require(block is not None, "reference_behind")
+        logs = result(replies.get(i), i)
+        require(logs is not None, "rpc_response")
+        return block, logs
 
     def header(tag):
-        block = rpc("eth_getBlockByNumber", tag, False)
+        return read_header(tag, rpc("eth_getBlockByNumber", tag, False))
+
+    def read_header(tag, block):
         height = quantity(block["number"])
         require(tag == "finalized" or height == int(tag, 16), "wrong_header")
         return height, word(block["hash"]), quantity(block["timestamp"])
@@ -310,8 +342,9 @@ def fetch(index, provider, cursor, stored, report):
     headers = {tip: anchor}
 
     def events():
-        logs = rpc("eth_getLogs", dict(fromBlock=hex(lo), toBlock=hex(hi),
-                                      address=list(index.addresses), topics=[list(index.topics)]))
+        block, logs = logs_with_header(hex(tip), dict(
+            fromBlock=hex(lo), toBlock=hex(hi), address=list(index.addresses), topics=[list(index.topics)]))
+        require(read_header(hex(tip), block) == anchor, "branch_mismatch")
         require(isinstance(logs, list), "invalid_logs")
         require(len(logs) <= MAX_ROWS, "rpc_row_limit")
         rows = {}
@@ -335,8 +368,8 @@ def fetch(index, provider, cursor, stored, report):
 
     rows = events()
     if rows != stored:
-        # A backend behind the one that served the headers omits the newest
-        # logs without an error. Report only a difference it repeats.
+        # A backend can answer with only some of the logs and no error. Report
+        # only a difference the provider repeats.
         provider.close()
         time.sleep(REREAD_SECONDS)
         require(events() == rows, "unstable_logs")

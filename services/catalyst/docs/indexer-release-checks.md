@@ -193,11 +193,27 @@ succeeds. Check the subsequent solo attempt for new finalized rows in
 extend the idle timer within the five-minute cap. Only committed rows
 survive cancellation.
 
-On a provider that refuses batches, 200 individual reads at 1.6 seconds
-each need at least 320 seconds. The early commits let the next attempt
+On a provider that refuses batches of this size, 200 individual reads at 1.6
+seconds each need at least 320 seconds. The early commits let the next attempt
 resume from the saved finalized positions. Check for new rows even if
 the gate reaches its five-minute limit. Repeatedly seeing the same
 positions can indicate invalid replies or a rewind.
+
+A provider must take a batch of two calls. Every log read of an index sends
+`eth_getBlockByNumber` and `eth_getLogs` in one, so an endpoint that refuses it
+serves no index, and no retry or shorter range helps. Before a rollout, and
+before an index gets another endpoint, send this batch to each endpoint an
+index reads, including the Credits usage index and LAND rights. Use a recent
+block and a contract of that chain:
+
+```sh
+curl -sS -H 'content-type: application/json' "$RPC_URL" --data '[
+  {"jsonrpc":"2.0","id":2,"method":"eth_getBlockByNumber","params":["<block>",false]},
+  {"jsonrpc":"2.0","id":1,"method":"eth_getLogs","params":[{"fromBlock":"<block>","toBlock":"<block>","address":["<contract>"]}]}]'
+```
+
+The answer must be an array with a `result` for both ids, and the block must
+have a hash. Keep the previous endpoint if it is a single error.
 
 For rollout, apply the schema upgrade before enabling a writer that depends
 on it. Compare the new reader with the existing answer at the same block
