@@ -2,79 +2,105 @@
 import ReactEcs, { Label, Button as DCLButton, UiEntity } from '@dcl/sdk/react-ecs';
 import { Color4 } from '@dcl/sdk/math';
 import { isMobile } from '@dcl/sdk/platform';
-import type { IEngine, PointerEventsSystem } from '@dcl/sdk/ecs';
-import type { ISDKHelpers, IPlayersHelper } from '@dcl/asset-packs/dist/definitions';
-import * as panelApi from '@dcl/asset-packs/dist/admin-toolkit-ui/panel-api';
-
-const {
-  state,
-  COLORS,
-  RADIUS,
-  SPACING,
-  TYPE,
-  TabType,
-  IconTab,
-  Divider,
-  setActiveTab,
-  togglePanel,
-  isPreview,
-  getContentUrl,
-  getAdminConfig,
-  isAllowedAdmin,
-  getSceneAdminsCache,
-  getSceneBansCache,
-  VideoControl,
-  ModerationControl,
-  SmartItemsControl,
-  TextAnnouncementsControl,
-  TextAnnouncements,
-  SpeakerShowcase,
-  SharePresentationModal,
-  ModalUserList,
-  UserListType,
-} = panelApi;
-
-// Optional helper that older @dcl/asset-packs releases lack: accessed through the namespace so
-// this smart item also compiles against the release that the installed @dcl/sdk-commands brings.
-type PanelApiExtensions = {
-  selectedTrack?: (engine: IEngine) => string | undefined;
-};
-const panelApiExtensions = panelApi as PanelApiExtensions;
-const getActiveTrackSid = (engine: IEngine) =>
-  panelApiExtensions.selectedTrack
-    ? panelApiExtensions.selectedTrack(engine)
-    : state.videoControl.showcase.activeTrackSid;
+import type { IEngine } from '@dcl/sdk/ecs';
+import type players from '@dcl/sdk/players';
+import { TextAnnouncements, TextAnnouncementsControl } from './Announcements';
+import { serverStatus, type ServerStatus } from './client';
+import { getAdminConfig } from './config';
+import { Divider, IconTab, assetUrl } from './controls';
+import { isPreview } from './gatekeeper';
+import { bannedUsers, isAdmin, sceneAdmins } from './moderation';
+import { ModerationControl } from './ModerationControl';
+import { TabType, setActiveTab, state, togglePanel } from './panel';
+import { SmartItemsControl } from './SmartItemsControl';
+import { COLORS, RADIUS, SPACING, TYPE } from './theme';
+import { ModalUserList } from './UserListDialog';
+import { selectedTrack } from './video';
+import { VideoControl } from './VideoControl';
+import { SharePresentationModal, SpeakerShowcase } from './VideoDialogs';
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // EDITABLE ADMIN PANEL
 //
 // This is the in-world admin panel's layout. It's plain @dcl/react-ecs and yours to change: add a
-// tab, rearrange the header, drop in clickable links, rebrand it. The heavy tab contents
-// (moderation, video, smart items, announcements) and the backend come from @dcl/asset-packs, so
-// you only edit the shell here. `AdminTools.ts` passes this to `createAdminToolkitUI`.
+// tab, rearrange the header, drop in clickable links, rebrand it. Every tab is drawn by the files
+// next to this one:
+//   moderation   ModerationControl.tsx, UserListDialog.tsx, moderation.ts
+//   video        VideoControl.tsx, VideoDialogs.tsx, video.ts
+//   smart items  SmartItemsControl.tsx
+//   announcements  Announcements.tsx
+//   shared controls (icons, buttons, text field, dialog)  controls.tsx, theme.ts
+//   what is open and picked in the panel  panel.ts
+//
+// What an admin changes is shared by the scene's multiplayer server:
+//   server.ts     runs on the server: it checks that an admin sent each change, holds what the
+//                 screens show, and tells every player
+//   client.ts     runs for every player: it asks the server what to show, and applies it
+//   messages.ts   the messages between the two
+// `mount.ts` puts the panel on the screen. The item needs an SDK that has the multiplayer server
+// (the item's minSdkVersion), and the scene's `scene.json` needs "authoritativeMultiplayer": true.
+//
+// The only thing it takes from @dcl/asset-packs is `getActionEvents` (smartItems.ts), which plays
+// the actions of other smart items.
 //
 // Example — add a link button in the header (import openExternalUrl from '~system/RestrictedActions'):
 //   <DCLButton value="Docs" onMouseDown={() => openExternalUrl({ url: 'https://decentraland.org' })} />
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
-const ADMIN_ICONS = {
-  get control() {
-    return `${getContentUrl()}/admin_toolkit/assets/icons/admin-panel-control-button.png`;
-  },
-  get background() {
-    return `${getContentUrl()}/admin_toolkit/assets/backgrounds/admin-tool-background.png`;
-  },
+const STATUS_COLORS = {
+  pending: COLORS.info,
+  error: COLORS.danger,
+  success: COLORS.success,
 };
 
+/** The panel's word about the scene's server, above every tab. */
+function StatusBar({ tone, text, detail }: ServerStatus) {
+  return (
+    <UiEntity
+      uiTransform={{
+        width: '100%',
+        flexDirection: 'row',
+        alignItems: 'center',
+        padding: { left: SPACING.xxl, right: SPACING.xxl, top: SPACING.md, bottom: SPACING.md },
+      }}
+      uiBackground={{ color: COLORS.surface }}
+    >
+      <UiEntity
+        uiTransform={{
+          width: 8,
+          height: 8,
+          borderRadius: 4,
+          flexShrink: 0,
+          margin: { right: SPACING.md },
+        }}
+        uiBackground={{ color: STATUS_COLORS[tone] }}
+      />
+      <UiEntity uiTransform={{ flexDirection: 'column', alignItems: 'flex-start' }}>
+        <Label
+          value={`<b>${text}</b>`}
+          fontSize={TYPE.label}
+          color={STATUS_COLORS[tone]}
+        />
+        {detail && (
+          <Label
+            value={detail}
+            fontSize={TYPE.small}
+            color={COLORS.textTertiary}
+          />
+        )}
+      </UiEntity>
+    </UiEntity>
+  );
+}
+
+/** Everything the item draws for a player. `player` is that player. */
 export function renderAdminPanel(
   engine: IEngine,
-  _pointerEventsSystem: PointerEventsSystem,
-  _sdkHelpers?: ISDKHelpers,
-  playersHelper?: IPlayersHelper,
+  player: ReturnType<(typeof players)['getPlayer']>,
 ) {
-  const config = getAdminConfig(engine);
-  const player = playersHelper?.getPlayer();
-  const isPlayerAdmin = isAllowedAdmin(engine, config, player);
+  const config = getAdminConfig();
+  const isPlayerAdmin = isAdmin(player?.userId);
+  const status = serverStatus();
 
   // Desktop: row layout anchored top-right. Mobile: anchored top-left inside the safe zone.
   const outerPosition = isMobile() ? { top: 16, left: 300 } : { top: 120, right: 14 };
@@ -153,6 +179,7 @@ export function renderAdminPanel(
               </UiEntity>
             </UiEntity>
             <Divider />
+            {status && <StatusBar {...status} />}
             <UiEntity
               uiTransform={{
                 width: '100%',
@@ -162,31 +189,14 @@ export function renderAdminPanel(
               }}
             >
               {state.activeTab === TabType.TEXT_ANNOUNCEMENT_CONTROL ? (
-                <TextAnnouncementsControl
-                  engine={engine}
-                  state={state}
-                  player={player}
-                />
+                <TextAnnouncementsControl player={player} />
               ) : null}
-              {state.activeTab === TabType.VIDEO_CONTROL ? (
-                <VideoControl
-                  engine={engine}
-                  state={state}
-                  playerAddress={player?.userId}
-                />
-              ) : null}
+              {state.activeTab === TabType.VIDEO_CONTROL ? <VideoControl engine={engine} /> : null}
               {state.activeTab === TabType.SMART_ITEMS_CONTROL ? (
-                <SmartItemsControl
-                  engine={engine}
-                  state={state}
-                />
+                <SmartItemsControl engine={engine} />
               ) : null}
               {state.activeTab === TabType.MODERATION_CONTROL && (
-                <ModerationControl
-                  engine={engine}
-                  player={player}
-                  sceneAdmins={getSceneAdminsCache()}
-                />
+                <ModerationControl sceneAdmins={sceneAdmins()} />
               )}
             </UiEntity>
           </UiEntity>
@@ -201,7 +211,7 @@ export function renderAdminPanel(
               pointerFilter: 'block',
             }}
             uiBackground={{
-              texture: { src: ADMIN_ICONS.background },
+              texture: { src: assetUrl('backgrounds/admin-tool-background.png') },
               textureMode: 'stretch',
               color: Color4.create(1, 1, 1, 1),
             }}
@@ -216,7 +226,7 @@ export function renderAdminPanel(
                 justifyContent: 'center',
               }}
               uiBackground={{
-                texture: { src: ADMIN_ICONS.control },
+                texture: { src: assetUrl('icons/admin-panel-control-button.png') },
                 textureMode: 'stretch',
                 color: Color4.create(1, 1, 1, 1),
               }}
@@ -225,45 +235,33 @@ export function renderAdminPanel(
           </UiEntity>
         </UiEntity>
       ) : null}
-      <TextAnnouncements
-        engine={engine}
-        state={state}
-      />
+      <TextAnnouncements />
     </UiEntity>,
     state.moderationControl.showModalAdminList && (
       <ModalUserList
-        users={getSceneAdminsCache() ?? []}
+        users={sceneAdmins()}
         engine={engine}
-        type={UserListType.ADMIN}
+        type="admin"
       />
     ),
     state.moderationControl.showModalBanList && (
       <ModalUserList
-        users={getSceneBansCache() ?? []}
+        users={bannedUsers()}
         engine={engine}
-        type={UserListType.BAN}
+        type="ban"
       />
     ),
-    isPlayerAdmin &&
-      state.videoControl.showcase.show &&
-      state.videoControl.showcase.onSelectTrack &&
-      state.videoControl.showcase.onSetDefault &&
-      state.videoControl.showcase.onClose && (
-        <SpeakerShowcase
-          participants={state.videoControl.participants}
-          activeTrackSid={getActiveTrackSid(engine)}
-          onSelectTrack={state.videoControl.showcase.onSelectTrack}
-          onSetDefault={state.videoControl.showcase.onSetDefault}
-          onClose={state.videoControl.showcase.onClose}
-        />
-      ),
-    isPlayerAdmin &&
-      state.videoControl.sharePresentation.show &&
-      state.videoControl.sharePresentation.onClose && (
-        <SharePresentationModal
-          onClose={state.videoControl.sharePresentation.onClose}
-          streamingKey={state.videoControl.dclCast?.streamingKey ?? ''}
-        />
-      ),
+    isPlayerAdmin && state.videoControl.showcase && (
+      <SpeakerShowcase
+        participants={state.videoControl.participants}
+        activeTrackSid={selectedTrack(engine)}
+        onSelectTrack={state.videoControl.showcase.onSelectTrack}
+        onSetDefault={state.videoControl.showcase.onSetDefault}
+        onClose={state.videoControl.showcase.onClose}
+      />
+    ),
+    isPlayerAdmin && state.videoControl.sharePresentation && (
+      <SharePresentationModal onClose={state.videoControl.sharePresentation.onClose} />
+    ),
   ];
 }
