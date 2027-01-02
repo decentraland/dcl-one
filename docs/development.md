@@ -44,8 +44,8 @@ GStreamer scans its plugins. A stack started before the ingress existed needs
 | `trades-snapshot <file>` | Snapshot for `FOUNDATION_DEV_TRADES_SNAPSHOT` |
 | `env` | App URLs, `FOUNDATION_DEV_TEST_DATABASE_URL`, `FOUNDATION_DEV_STACK_PROFILE` |
 
-Without this Chrome profile, `/play` logs `pulse: webtransport connect failed`
-and shows no other avatars:
+Without this Chrome profile, `/play` logs a `pulseDriverFailed` event whose error
+is `webtransport connect failed`, and shows no other avatars:
 
 ```sh
 "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --user-data-dir="$(mktemp -d)" \

@@ -774,3 +774,48 @@ fn the_driver_probes_the_uplink_and_releases_held_frames_on_its_own_wake() {
     stop.store(true, Ordering::Relaxed);
     driver.join().unwrap();
 }
+
+/// Inputs the gate lets through, which it does on a healthy link, are measured against the
+/// servers' input budget: the driver reports an overrun and still sends every one.
+#[test]
+fn the_driver_reports_inputs_beyond_the_server_budget() {
+    let mut server = loopback_host();
+    let port = server.socket().local_addr().unwrap().port();
+    let (mut link, channels) = pulse_channels(128);
+    let stop = Arc::new(AtomicBool::new(false));
+    let driver = spawn(
+        PulseTransportConfig {
+            host: "127.0.0.1".to_owned(),
+            port,
+            cert_hash: None,
+        },
+        channels,
+        stop.clone(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !matches!(link.status.try_recv(), Ok(PulseStatus::Connected)) {
+        assert!(Instant::now() < deadline, "never connected");
+        let _ = server.service();
+        thread::sleep(Duration::from_millis(1));
+    }
+
+    // Forty inputs, far past the budget's burst of 16 however slowly the driver takes them. A
+    // control frame between two inputs keeps them from collapsing into one.
+    for tag in 0..40 {
+        assert!(link.send(frame(FrameKind::Input, tag)));
+        assert!(link.send(frame(FrameKind::Control, tag)));
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !link
+        .uplink()
+        .is_some_and(|uplink| uplink.input_budget_overruns >= 1)
+    {
+        assert!(Instant::now() < deadline, "no overrun reported");
+        let _ = server.service();
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(link.uplink().unwrap().discrete_budget_overruns, 0);
+
+    stop.store(true, Ordering::Relaxed);
+    driver.join().unwrap();
+}
