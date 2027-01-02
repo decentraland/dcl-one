@@ -465,15 +465,16 @@ export function parcel(c: Context, use: keyof Parcels, got: (token: Token) => vo
   };
 }
 
-/** Takes down each signed listing once. A removal that stopped before anything was sent can be tried again. */
-export function removals(wallet: () => Pick<Context["a"]["wallet"], "signed" | "sent" | "submissions">) {
+/** Takes down each listing once. A removal that stopped before anything was sent is tried once more, in the same step. */
+export function removals(wallet: () => Pick<Context["a"]["wallet"], "signed" | "rentals" | "sent" | "submissions">, kind: "signed" | "rentals" = "signed") {
   let gone = 0;
   return {
-    left: () => wallet().signed.length > gone,
+    left: () => wallet()[kind].length > gone,
     async remove(press: () => Promise<void>) {
       const { sent: { length }, submissions } = wallet();
-      try { await press(); }
-      finally { if (wallet().submissions > submissions) gone++; }
+      const unsent = () => wallet().submissions === submissions;
+      try { await press().catch(error => { if (!unsent()) throw error; return press(); }); }
+      finally { if (!unsent()) gone++; }
       if (wallet().sent.length !== length + 1) throw new Error("no listing cancellation was sent");
     },
   };
@@ -519,9 +520,11 @@ export function emailListing(change: boolean): Variant {
             async run(s) {
               if (!land || !listings.left()) return "There was no listing";
               const { page } = c.a;
-              await opensLand(c, c.a, land);
-              await page.getByTestId("land-remove").click({ timeout: PAGE_MS });
-              await listings.remove(() => removeListing(page, s));
+              await listings.remove(async () => {
+                await opensLand(c, c.a, land);
+                await page.getByTestId("land-remove").click({ timeout: PAGE_MS });
+                await removeListing(page, s);
+              });
               await listedAt(c, s, land, null);
             },
           },
@@ -558,19 +561,19 @@ function listForRent(c: Context, token: () => Token, periods: Period[]): Step {
 }
 
 function removeRental(c: Context, token: () => Token, taken = () => false): Step {
+  const listings = removals(() => c.a.wallet, "rentals");
   return {
     name: "A removes the rental listing", part: "after", actor: "A",
     ...(c.gas ? { always: true } : {}), asks: [{ maybe: asked => stopsRenting(token())(asked) }],
     async run(s) {
-      if (!c.a.wallet.rentals.length || taken()) return "There is no open listing";
+      if (!listings.left() || taken()) return "There is no open listing";
       const { page } = c.a;
-      await manages(c, c.a, token(), "Remove rent listing", s);
-      const dialog = page.getByTestId("shop-remove-rental");
-      const before = c.a.wallet.sent.length;
-      await ready(dialog, "Remove listing").click({ timeout: PAGE_MS });
       const done = ready(page.getByTestId("shop-remove-rental-done"), "Done");
-      await finishWith(page, s, { what: "removing the rental", done, failed: failedSend(c) });
-      if (c.a.wallet.sent.length !== before + 1) throw new Error("the page says removed without a cancellation");
+      await listings.remove(async () => {
+        await manages(c, c.a, token(), "Remove rent listing", s);
+        await ready(page.getByTestId("shop-remove-rental"), "Remove listing").click({ timeout: PAGE_MS });
+        await finishWith(page, s, { what: "removing the rental", done, failed: failedSend(c) });
+      });
       await done.click();
       await forRentAt(c, s, token(), null);
     },

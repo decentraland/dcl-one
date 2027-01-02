@@ -125,6 +125,8 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
         if (limits.audit) { delete limits.audit.expires; delete limits.audit.listing; }
       }
     },
+    /** Whether the run has sent the removal of its rental listing `id`, which the page then asks about until it shows as closed. */
+    removed: (id: string | undefined) => !!id && id === limits.audit?.listing?.id && !!trade?.posted && calls.includes("bumpAssetIndex"),
     async offer(body: Fields, sign: () => Promise<Hex>) {
       const step = wallet.allows;
       const chain = limits.chain;
@@ -326,6 +328,7 @@ export function requestKind(url: URL, origin: string, method: string, body: unkn
     return reads.some(r => r.test(url.pathname)) ? "public" : "deny";
   }
   if (login && url.href === origin + "/internal/thirdweb-sign" && method === "POST") return "challenge";
+  if (!login && method === "PATCH" && listsRent(id) && refreshed(url, origin)) return "refresh";
   if (method !== "POST") return "deny";
   const batch = Array.isArray(body) ? body : [body];
   if (node && batch.length && batch.every(q => rpc(q) && [...READS, "eth_chainId", "net_version"].includes(q.method))) return "read";
@@ -359,6 +362,10 @@ async function session(request: Request) {
 }
 
 const mainnetNodes = new Set(["https://rpc.decentraland.org/mainnet", "https://rpc.decentraland.org/polygon", "https://ethereum-rpc.publicnode.com/"]);
+/** The rental listing that the page asks the Shop to read from the chain again, by its ID. */
+const refreshed = (url: URL, origin: string) =>
+  url.href === origin + url.pathname ? /^\/shop-api\/v1\/rentals-listings\/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/.exec(url.pathname)?.[1] : undefined;
+
 export function refusedReadOnly(url: URL, method: string, body: unknown) {
   if (method === "GET" || method === "HEAD") {
     return !/(^|\.)(thirdweb\.(com|io)|magic\.link|magic\.auth)$/.test(url.hostname) &&
@@ -492,7 +499,8 @@ export async function protectEmail(context: BrowserContext, page: Page, sites: s
         catch (error) { if (!closing) throw error; }
         return;
       }
-      if (kind === "public" || kind === "preflight" || kind === "read") {
+      if (kind === "refresh" && (req.postData() !== null || !gate.removed(refreshed(url, origin)))) throw new Error();
+      if (kind === "public" || kind === "preflight" || kind === "read" || kind === "refresh") {
         // Only a transport failure on an authorized read can end quietly. Redirects still cut.
         const response = await forward(route, body ?? undefined).catch(() => null);
         if (!response) return route.abort();
