@@ -126,8 +126,11 @@ export function tradeSlots(id: "UC-11b" | "UC-18a", { seller, buyer }: Holders, 
           !fields.every(v => /^0x[0-9a-f]{64}$/i.test(v) && BigInt(v) !== 0n))
         throw Error("Unexpected local order");
       // Marketplace.getTradeId packs the salt and caller, then the single received asset.
-      const prior = keccak256(concat([salt, caller]));
-      const tradeId = keccak256(concat([prior, bid ? collection : AMOY_MANA, word(bid ? 1n : 10n ** 18n)]));
+      const tradeIdFor = (who: Hex) => {
+        const prior = keccak256(concat([salt, who]));
+        return keccak256(concat([prior, bid ? collection : AMOY_MANA, word(bid ? 1n : 10n ** 18n)]));
+      };
+      const tradeId = tradeIdFor(caller);
       const key = mapping(signer, digest);
       bound = true;
       // Checkout also checks the two older keys. This listing's signature is fresh, so neither
@@ -138,6 +141,12 @@ export function tradeSlots(id: "UC-11b" | "UC-18a", { seller, buyer }: Holders, 
         allow(market, mapping(handle, 6)); // signatureUses
       }
       allow(market, mapping(tradeId, 9)); // usedTradeIds
+      if (listingHash !== undefined) {
+        // The seller's page quotes its own listing. Its fresh salt had no used trade ID at the pin.
+        allow(market, mapping(tradeIdFor(seller), 9));
+        // The newly generated seller had given the marketplace no MANA allowance at the pin.
+        allow(AMOY_MANA, mapping(market, mapping(seller, 1)));
+      }
       return { key, tradeId };
     },
   };

@@ -78,7 +78,7 @@ const deniedPosts = new Map([
   ["page invalid signature", "acceptance"],
   ["page closed gate", "reservation"],
 ]);
-const failures = [...deniedPosts.keys(), ...stale, ...unsigned.slice(2), "page missing bid", "page wrong acceptance", "lost", "id only", "changed", "bad read", "no row", "unknown", "bad publication", "bad nonce", "wrong recipient", "wrong status",
+const failures = [...deniedPosts.keys(), ...stale, ...unsigned.slice(2), "page missing bid", "page wrong acceptance", "page seller accepts", "page seller posts", "lost", "id only", "changed", "bad read", "no row", "unknown", "bad publication", "bad nonce", "wrong recipient", "wrong status",
   "missing receipt", "wrong head", "wrong debit"];
 for (const fault of ["listing", "bid", "page listing", "page bid", ...failures]) test("guarded order through the gateway / " + fault, async t => {
   t.mock.timers.enable({ apis: ["Date"], now });
@@ -233,8 +233,10 @@ for (const fault of ["listing", "bid", "page listing", "page bid", ...failures])
       const proof = await acceptance(t, draft, draft.post(signed));
       const meta = envelope({ ...t, account: caller }, "market", proof.data, true);
       if (fault === "page wrong acceptance") Object.assign(meta, { extra: true });
-      const sig = await api(taker, { params: [caller, JSON.stringify(meta)] }) as Hex;
-      await api(taker, { headers: {}, body: { transactionData: { from: caller, params: [market, relayData(caller, proof.data, sig, true)] } } });
+      const requester = fault === "page seller accepts" ? "a" : taker;
+      const sig = await api(requester, { params: [caller, JSON.stringify(meta)] }) as Hex;
+      const sender = fault === "page seller posts" ? "a" : taker;
+      await api(sender, { headers: {}, body: { transactionData: { from: caller, params: [market, relayData(caller, proof.data, sig, true)] } } });
       assert.equal(published, 2);
       return gate.complete();
     };
@@ -243,7 +245,7 @@ for (const fault of ["listing", "bid", "page listing", "page bid", ...failures])
     else await assert.rejects(run());
     await assert.rejects(run());
     const reached = pass || [...stale, "wrong status", "wrong head", "missing receipt", "wrong debit"].includes(fault);
-    assert.equal(callerSign.mock.callCount(), Number(reached));
+    assert.equal(callerSign.mock.callCount(), Number(reached || fault === "page seller posts"));
     if (reached) assert.equal(boundOrder, true);
     if (["lost", "changed", "bad read", "no row"].includes(fault)) assert.equal(boundOrder, false);
     if (pass) for (const count of [0, 1]) for (const who of [a, b])
@@ -254,6 +256,6 @@ for (const fault of ["listing", "bid", "page listing", "page bid", ...failures])
     const label = deniedPosts.get(fault);
     assert.equal(posts, Number(!unsigned.includes(fault) && !label));
     if (label) assert.deepEqual(errors.mock.calls.map(c => c.arguments), [["Local trade refused at " + label]]);
-    assert.equal(tick, Number(reached || ["unknown", "bad publication", "page wrong acceptance", "page missing bid"].includes(fault)));
+    assert.equal(tick, Number(reached || ["unknown", "bad publication", "page wrong acceptance", "page seller accepts", "page seller posts", "page missing bid"].includes(fault)));
   });
 });
