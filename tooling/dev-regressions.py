@@ -17,14 +17,25 @@ BROAD = "tooling/catalyst-test.sh " + SELECTION
 VENDOR = "cargo test --locked --manifest-path library/vendor/rusty_enet/Cargo.toml --lib"
 VENDOR_CHECK = "cargo check --locked --manifest-path library/vendor/rusty_enet/Cargo.toml --all-features --all-targets"
 BEVY = '"${test_runner[@]}" cargo test --all "${runtime_features[@]}" --profile ci-test --locked -- --test-threads=1'
-BEVY_RUNTIME_FEATURES = (
-    "          test_runner=()\n"
-    "          runtime_features=()\n"
-    '          if [ "$RUNNER_OS" = Linux ]; then\n'
-    '            test_runner=(python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" --parallel-avatar target/cargo-messages/native-tests.jsonl)\n'
-    "            runtime_features=(--features dcl_deno_ipc/embed-scene-runtime)\n"
-    "          fi\n"
-)
+# The native test step, without its comments.
+BEVY_STEP = """        env:
+          DCL_TEST_REQUIRE_SCENE_HOST_SANDBOX: '1'
+          RUSTC_WRAPPER: ${{ runner.os == 'Windows' && steps.compiler-cache.outcome == 'success' && 'sccache' || '' }}
+        run: |
+          rm -rf target/cargo-timings
+          test_runner=()
+          runtime_features=()
+          if [ "$RUNNER_OS" = Linux ]; then
+            test_runner=(python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" --parallel-avatar target/cargo-messages/native-tests.jsonl)
+            runtime_features=(--features dcl_deno_ipc/embed-scene-runtime)
+          fi
+          if ! cargo test --all "${runtime_features[@]}" --profile ci-test --locked --timings --no-run --message-format=json-render-diagnostics > target/cargo-messages/native-tests.jsonl; then
+            [ -n "${RUSTC_WRAPPER:-}" ] || exit 1
+            export RUSTC_WRAPPER=
+            cargo test --all "${runtime_features[@]}" --profile ci-test --locked --timings --no-run --message-format=json-render-diagnostics > target/cargo-messages/native-tests.jsonl
+          fi
+          python3 "$GITHUB_WORKSPACE/tooling/dev-regressions.py" --bevy-artifacts target/cargo-messages/native-tests.jsonl
+          """ + BEVY + "\n"
 EXTERNAL_COMMAND = "python3 tooling/dev-regressions.py --archipelago-external"
 RUNTIME = 'make -C "$FOUNDATION_DEV_ROOT" catalyst-test || broad=$?'
 SEQUENCE = [
@@ -494,22 +505,15 @@ def validate_bevy_workflow(workflow):
     require([line for line in job.splitlines() if line.startswith("    if:")] == [condition], "native Bevy test job selection condition changed/disabled")
     steps = re.findall(r"^      - name: Run the native test suite\n(.*?)(?=^      - |^    [\w-]+:|\Z)", job, re.M | re.S)
     require(len(steps) == 1, "native Bevy runtime step missing/duplicated")
-    step = steps[0]
-    require(not re.search(r"^        if:", step, re.M), "native Bevy runtime step must not be conditional")
-    require("        run: |\n" in step, "native Bevy runtime step must run its script")
-    require("          DCL_TEST_REQUIRE_SCENE_HOST_SANDBOX: '1'\n" in step,
-            "native Bevy must run the Linux required-sandbox fixtures")
-    command = "          " + BEVY + "\n"
-    require(workflow.count(command) == 1 and step.endswith(command), "native Bevy runtime invocation moved/changed; retain the unfiltered lane")
-    # The array adds the embedded runtime on Linux. Freeze its setup and uses so it cannot
-    # select a subset of the workspace or make the compile and test runs use different features.
-    before, found, after = step.partition(BEVY_RUNTIME_FEATURES)
-    feature_use = 'cargo test --all "${runtime_features[@]}" --profile ci-test --locked'
-    require(found and "runtime_features" not in before
-            and "test_runner" not in before and after.count("test_runner") == 1
-            and after.count("runtime_features") == after.count(feature_use) == 3,
-            "native Bevy must build and run the entire workspace with the embedded runtime on Linux")
-    require("        working-directory: rendering/bevy-explorer/source\n" in job, "native Bevy workspace default changed")
+    # Pin the whole step: an early exit, a tolerated failure or another shell would skip or hide
+    # the tests. Comment lines are inert.
+    step = "".join(line for line in steps[0].splitlines(True) if line.strip() and not line.lstrip().startswith("#"))
+    require(step == BEVY_STEP,
+            "native Bevy runtime step must build and run the entire workspace and fail with it; update the guard's pinned step with the workflow")
+    require(workflow.count("          " + BEVY + "\n") == 1, "native Bevy runtime invocation duplicated")
+    require(not re.search(r"""^    ["']?continue-on-error["']?\s*:""", job, re.M), "native Bevy test job must not tolerate failures")
+    require("    defaults:\n      run:\n        working-directory: rendering/bevy-explorer/source\n        shell: bash\n" in job,
+            "native Bevy workspace or shell default changed")
 
 
 def catalyst_env(cwd):

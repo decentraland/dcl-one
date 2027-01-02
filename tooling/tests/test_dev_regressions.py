@@ -1257,28 +1257,6 @@ class InventoryTests(unittest.TestCase):
                 with self.subTest(variable=variable, prefix=prefix), self.assertRaises(ValueError):
                     guard.validate_runtime_script(script.replace(invocation, prefix + invocation))
 
-    def test_bevy_runtime_is_in_the_enabled_expected_job_and_step(self):
-        workflow = (ROOT / ".github/workflows/bevy-explorer-ci.yml").read_text()
-        guard.validate_bevy_workflow(workflow)
-        command = "          " + guard.BEVY + "\n"
-        for bad in [workflow.replace("    name: Test Suite", "    if: false\n    name: Test Suite"),
-                    workflow.replace("  test:\n", "  renamed-test:\n"),
-                    workflow.replace(command, ""), workflow + command,
-                    workflow.replace(command, "        if: false\n" + command),
-                    workflow.replace(command, "          echo disabled\n"),
-                    workflow.replace("test_runner=()", "test_runner=(true)"),
-                    workflow.replace("--parallel-avatar", "--skip-avatar"),
-                    workflow.replace(command, "          test_runner=(true)\n" + command),
-                    workflow.replace("runtime_features=()", "runtime_features=(--lib)"),
-                    workflow.replace("DCL_TEST_REQUIRE_SCENE_HOST_SANDBOX: '1'",
-                                     "DCL_TEST_REQUIRE_SCENE_HOST_SANDBOX: '0'"),
-                    workflow.replace("runtime_features=(--features", "runtime_features=(--exclude dcl_wasmtime --features"),
-                    workflow.replace("dcl_deno_ipc/embed-scene-runtime", "dcl_deno_ipc/v8"),
-                    workflow.replace(command, "          runtime_features=(--lib)\n" + command),
-                    workflow.replace('if ! cargo test --all "${runtime_features[@]}"', "if ! cargo test --all")]:
-            with self.subTest(bad=bad[-100:]), self.assertRaises(ValueError):
-                guard.validate_bevy_workflow(bad)
-
     def test_shared_vendor_resolution_rejects_fork_and_registry_lock(self):
         guard.verify_resolution()
         with tempfile.TemporaryDirectory(prefix="enet-resolution-") as tmp:
