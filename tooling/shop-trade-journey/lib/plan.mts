@@ -7,6 +7,7 @@ import { tradesMasks } from "./masks.mts";
 import { newCards } from "./new-cards.mts";
 import { holdExpiry, worldLimits, type WorldBuy } from "./world-limits.mts";
 import { NAME_LISTINGS } from "./case.mts";
+import { paymentGas } from "./email-budget.mts";
 import { PREPARE, type HatsState } from "./creator.mts";
 import { networkOf } from "./levels.mts";
 import type { Place } from "./places.mts";
@@ -26,8 +27,8 @@ const GAS = {
   "buy new": [349_700, 420_000, true], "buy two new": [565_000, 620_000, false], "take a listing or an offer": [424_400, 434_200, true],
   "relayed: pay with Credits": [677_000, 780_000, true], "relayed: pay for two with Credits": [893_000, 1_000_000, false], "pay with Credits": [480_000, 580_000, false],
   "allow MANA": [46_000, 60_000, false], "allow items": [47_000, 60_000, false], "disallow": [30_000, 50_000, false], "cancel": [72_000, 100_000, false], "transfer": [158_000, 185_000, true],
-  "take a LAND's listing or offer": [650_000, 1_000_000, false], "transfer a LAND": [130_000, 220_000, false],
-  "rent": [1_085_000, 1_600_000, false], "take a rental down": [55_000, 80_000, false], "claim": [140_000, 230_000, false],
+  "take a LAND's listing or offer": [650_000, Number(paymentGas("accept")), false], "transfer a LAND": [130_000, 220_000, false],
+  "rent": [1_085_000, Number(paymentGas("acceptListing")), false], "take a rental down": [55_000, 80_000, false], "claim": [140_000, 230_000, false],
   "register a NAME": [280_000, 450_000, false],
   "relayed: open sales": [110_000, 160_000, false], "close sales": [45_000, 80_000, false], "relayed: issue": [180_000, 260_000, false], "end a discount": [70_000, 110_000, false],
 } as const satisfies Record<string, readonly [number, number, boolean]>;
@@ -470,6 +471,8 @@ export const SENDS: Record<string, (p: Pages) => void> = {
     p.send("use case", "email account", "Rents B's LAND for one day", "rent");
     p.entry.moves.push({ from: "email account", to: "B and the Rentals contract", mana: 1 });
     p.entry.stays.push("B's LAND stays locked for 24 hours after acceptance, then B can claim it. No rental allowance remains.");
+    p.entry.stays.push("B takes down its rental listing if the LAND wasn't rented, and pays the gas. If that fails, anyone can rent it until it expires.");
+    p.entry.stays.push("The Rentals contract keeps B's permission for its LAND.");
   },
   "UC-30c": p => {
     p.given("B", "rentals", false);
@@ -493,6 +496,8 @@ export const SENDS: Record<string, (p: Pages) => void> = {
     p.pays("B", "the marketplace", FEE);
     p.closed("B");
     p.entry.stays.push("B keeps the LAND. The marketplace retains permission for LAND sales.");
+    p.entry.stays.push("B cancels its offer if it wasn't accepted, and pays the gas. If that fails, the LAND's owner can take 1 MANA until it expires.");
+    p.entry.stays.push("The marketplace keeps B's permission to spend any amount of its MANA.");
   },
   "UC-27e": p => emailBuys(p, true),
   "UC-25j": p => emailBuys(p, false),

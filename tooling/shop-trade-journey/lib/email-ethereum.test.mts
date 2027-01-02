@@ -6,7 +6,7 @@ import { SEPOLIA_LAND, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { Waiting } from "./evidence.mts";
 import { nameReview, wearableForSale, previewFigures, takeDay, emailRentalPhase, netOfOne, onePurchase } from "./email-cases.mts";
 import { checkMainnets, compareHoldings } from "./email-funds.mts";
-import { keccak256, encodeFunctionData, erc20Abi, parseEther, toHex, type Hex } from "viem";
+import { TransactionReceiptNotFoundError, keccak256, encodeFunctionData, erc20Abi, parseEther, toHex, type Hex } from "viem";
 import { SEPOLIA, AMOY } from "./places.mts";
 import { handsRecord, letsSpendMana } from "./stops.mts";
 import { testnetWallet } from "./wallet.mts";
@@ -383,12 +383,12 @@ describe("what the email account can send", () => {
     const call = (to: string, functionName: string, args: readonly unknown[], nonce = 3) => ({ transactionPayload: { ...tx, nonce: toHex(nonce), to, data: encodeFunctionData({ abi: CALLS, functionName, args } as never) } });
     const allows = (nonce?: number) => call(SEPOLIA_LAND, "setApprovalForAll", [SEPOLIA.marketplace, true], nonce);
     const accept = (nonce?: number) => call(SEPOLIA.marketplace, "accept", [[]], nonce);
-    const start = (receipts = "success", most = budget * 3n) => {
+    const start = (receipts = "success", most = budget * 3n, lag?: { ms: number; every: number }, asked = () => {}, count = (now: number) => now) => {
       const wallet = testnetWallet({ chainId: SEPOLIA.chain.id, address: account.address, allowedTo: [SEPOLIA.mana, SEPOLIA.marketplace, SEPOLIA_LAND], holds: false });
       wallet.allows = () => null;
       let nonce = 3;
-      const receipt = async ({ hash }: { hash: Hex }) => ({ status: receipts, transactionHash: hash, from: account.address, gasUsed: 1n, effectiveGasPrice: 1n });
-      const gate = guardEmail(wallet, { caseId: "UC-27d", nonce: 3, budget: most, pending: async () => nonce, mainnets: async () => {}, chain: { getTransactionReceipt: receipt } as never });
+      const receipt = async ({ hash }: { hash: Hex }) => (asked(), { status: receipts, transactionHash: hash, from: account.address, gasUsed: 1n, effectiveGasPrice: 1n });
+      const gate = guardEmail(wallet, { caseId: "UC-27d", lag, nonce: 3, budget: most, pending: async () => count(nonce), mainnets: async () => {}, chain: { getTransactionReceipt: receipt } as never });
       const sends = async (body: ReturnType<typeof call>) => {
         let raw: Hex | undefined;
         await gate.sign(body, async () => raw = await account.signTransaction(checkedTransaction(body, nonce, budget)));
@@ -421,6 +421,27 @@ describe("what the email account can send", () => {
     const roomy = start();
     await roomy.sends(allows());
     await assert.rejects(roomy.sends(payment(paymentGas("accept") + 1n)), /email-payment-gas/);
+    // A node that is behind is asked again, for a short time. Any other answer stops the payment at once.
+    const behind = (fails: number, error: Error = new TransactionReceiptNotFoundError({ hash: `0x${"0".repeat(64)}` })) => {
+      let reads = 0;
+      const late = start("success", budget * 3n, { ms: 40, every: 1 }, () => { if (reads++ < fails) throw error; });
+      return { ...late, reads: () => reads };
+    };
+    const late = behind(2);
+    await late.sends(allows());
+    await late.sends(accept(4));
+    assert.equal(late.reads(), 3);
+    for (const [fails, error, most] of [[Infinity, undefined, Infinity], [1, new Error("unavailable"), 1]] as const) {
+      const never = behind(fails, error);
+      await never.sends(allows());
+      await assert.rejects(never.sends(accept(4)), error ? /unavailable/ : /could not be found/);
+      assert.ok(never.reads() <= most);
+    }
+    // The same for the count of its transactions, and never when it is ahead.
+    let reads = 0;
+    const counts = (answer: (now: number) => number) => start("success", budget * 3n, { ms: 40, every: 1 }, undefined, answer);
+    await counts(now => reads++ < 2 ? now - 1 : now).sends(allows());
+    for (const by of [-1, 1]) await assert.rejects(counts(now => now + by).sends(allows()), /the nonce or the step changed/);
     const reverted = start("reverted");
     await reverted.sends(allows());
     await assert.rejects(reverted.sends(accept(4)), /email-receipt-invalid/);

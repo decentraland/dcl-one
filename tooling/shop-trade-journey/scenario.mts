@@ -488,7 +488,7 @@ export async function tellsPlan(asked: Asked, scenarios: Scenario[], runs: strin
   writeFileSync(file, JSON.stringify({ ...told, notCounted }, null, 1));
   const journeys = scenarios.filter(isJourney);
   if (journeys.length) console.log(`NOT COUNTED BELOW: ${journeys.length === 1 ? "a journey" : `${journeys.length} journeys`}, which this selection would send first with --spend-gas: ${journeys.map((s) => s.id).join(", ")}. --tier full is the same without them.`);
-  for (const id of otherBuyers) console.log(`NOT COUNTED BELOW: ${id}. A different wallet buys in this case. While a batch can run it, plan it by itself to see its cost.`);
+  for (const id of otherBuyers) console.log(`NOT COUNTED BELOW: ${id}. B is another wallet in this case. A batch can run it, but plan it by itself to see its cost.`);
   console.log(`${forecastText(told, asked)}\n\nNothing was sent. The whole plan: ${file}`);
   return true;
 }

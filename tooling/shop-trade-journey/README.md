@@ -200,7 +200,7 @@ and at most, which is the limit's with every call taking the most gas that it ha
 refuse. Then it adds them up for each payer against what they hold, and says who would run short first and what would cover
 it, how many calls the relay takes from each wallet, and where a limit would stop the batch. It also says which of the
 selection wouldn't run, and why. All of it goes to `<date>-<time>-plan/plan.json` too. It doesn't cover the journeys: with
-`all` or their names, it says which ones it leaves out. Nor does it count buying an Estate, and it says so when that one is
+`all` or their names, it says which ones it leaves out, and the same for a case in which B is another wallet, unless it is the only one. Nor does it count buying an Estate, and it says so when that one is
 selected.
 
 `lib/plan.mts` has what each use case sends, and a test fails when one with something to send isn't there. The gas of each
@@ -428,6 +428,7 @@ listing expires: take it down by hand in B's My items.
 In UC-27d and UC-29f the email account sends up to two transactions, in order: its permission, if it is missing, and then
 the sale or the rent. It gives the permission only if the budget left still covers the most gas that payment may ask for, at
 the same fee (1,000,000 for the sale and 1,600,000 for the rent); otherwise it signs nothing. B can send its own permission and one cancellation, and signs one offer or one rental listing.
+UC-27d stops before sending anything when B allows the marketplace only part of its MANA.
 
 - **UC-27d:** the email account accepts B's offer of 1 MANA for the LAND whose decimal token ID is in `E2E_EMAIL_LAND`.
   B keeps the LAND. Both permissions for the marketplace stay on: B's MANA and the email account's LAND.

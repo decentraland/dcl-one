@@ -352,6 +352,8 @@ export async function cancelLeftOpen(c: Context, x: Person, note: (text: string)
   }
   // Every rental listing of a LAND ends as its count grows, which a rental or a removal does too. One signed for the next
   // count opens then: each is looked at in turn, and a node that is behind doesn't hide what was just taken down.
+  // One that was sent and not mined yet may be renting it: it is waited for first.
+  if (x.wallet.rentals.length) await callsMade(c, note);
   const ended = new Map<string, bigint>();
   for (const r of [...x.wallet.rentals].sort((one, other) => Number(BigInt(one.index) - BigInt(other.index)))) {
     const land = `${r.contract}:${r.tokenId}`;

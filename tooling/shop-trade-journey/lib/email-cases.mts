@@ -2,8 +2,8 @@
 import { erc721Abi, erc20Abi, formatEther, formatUnits, parseAbi, parseEther } from "viem";
 import { simulateOfferAllowance } from "./email-gate.mts";
 import { sentFromNow } from "./actor.mts";
-import { manaPermission, needsGas, type Variant } from "./case.mts";
-import { cancelLeftOpen } from "./direct.mts";
+import { manaPermission, needsGas, startsWith, type Variant } from "./case.mts";
+import { cancelLeftOpen, isSet } from "./direct.mts";
 import { SEPOLIA_LAND, SEPOLIA_MASKS, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 import type { Asked } from "./asked.mts";
 import { Waiting, type StepTools, type Stops } from "./evidence.mts";
@@ -319,25 +319,25 @@ export const emailWearable: Variant = {
 
 /**
  * Waits until the block before the newest one was made at or after the start time that B signed, so that a node one block
- * behind accepts the listing too. Returns how many seconds after that time the newest block was made.
+ * behind accepts the listing too. A read that fails is tried again. Returns how many seconds after that time the newest block was made.
  */
 export async function listingStarted(c: Context, s: Pick<StepTools, "wait">): Promise<number> {
   const signed = c.b.wallet.signed.filter((x) => x.contract.toLowerCase() === SEPOLIA.marketplace.toLowerCase());
   const starts = Number((signed[0]?.message.checks as { effective?: unknown } | undefined)?.effective);
   if (signed.length !== 1 || !Number.isSafeInteger(starts) || starts <= 0) throw new Error("B has to have signed one listing with a start time");
   return s.wait("two blocks since the listing started", async () => {
-    const { number, timestamp } = await c.chain.getBlock();
-    if (Number(timestamp) <= starts) return undefined;
-    const before = await c.chain.getBlock({ blockNumber: number - 1n });
-    return Number(before.timestamp) >= starts ? Number(timestamp) - starts : undefined;
+    const newest = await c.chain.getBlock().catch(() => undefined);
+    if (!newest || Number(newest.timestamp) <= starts) return undefined;
+    const before = await c.chain.getBlock({ blockNumber: newest.number - 1n }).catch(() => undefined);
+    return before && Number(before.timestamp) >= starts ? Number(newest.timestamp) - starts : undefined;
   }, INDEXED_MS);
 }
 
-/** One sale uses exactly the permission that covered one open offer. No setup transaction changes that permission. */
 /** The dialog is read right after the purchase, before the next step closes it and opens the page. */
 const withDialog = (dialog: Step, [bought, page, ...rest]: Step[]): Step[] => [bought!, dialog,
   { ...page!, name: "The LAND's page says it is A's and offers no Buy: right after closing the dialog, and then after a reload" }, ...rest];
 
+/** One sale uses exactly its price in permission. `renew`: an open offer already covers it. If not, the purchase may give it first. */
 export function emailPurchase(renew: boolean): Variant {
   return {
     v: renew ? "e" : "j", title: renew ? "an email account whose permission is off" : "an email account",
@@ -674,7 +674,15 @@ export const emailAccept = needsGas({
     return [
       parcel(c, "shared", t => { land = t; }),
       checkFee(c, false, value => { net = value; }),
-      allowsMarketplace(c, c.b, true, SEPOLIA),
+      {
+        ...allowsMarketplace(c, c.b, true, SEPOLIA),
+        async run() {
+          const mana = { what: "MANA", for: SEPOLIA.marketplace } as const;
+          // Changing a partial allowance takes two transactions, and B may send two in all: its permission and a cancellation.
+          if (!await isSet(c, c.b, mana, true) && !await isSet(c, c.b, mana, false)) throw new Waiting("B needs no marketplace allowance or an unlimited one");
+          return startsWith(c, c.b, mana, true);
+        },
+      },
       {
         name: "B offers 1 MANA for the selected LAND", part: "given", actor: "B",
         asks: [asked => signs("offer", land, "1", SEPOLIA)(asked)],
