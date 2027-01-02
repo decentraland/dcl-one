@@ -5,7 +5,7 @@ import { capGas, MAX_GWEI } from "./fees.mts";
 import { CALLS } from "./asked.mts";
 import { SEPOLIA_LAND, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { Waiting } from "./evidence.mts";
-import { nameReview, wearableForSale, previewFigures, takeDay, emailRentalPhase, netOfOne, onePurchase } from "./email-cases.mts";
+import { removals, nameReview, wearableForSale, previewFigures, takeDay, emailRentalPhase, netOfOne, onePurchase } from "./email-cases.mts";
 import { checkMainnets, compareHoldings } from "./email-funds.mts";
 import { TransactionReceiptNotFoundError, keccak256, encodeFunctionData, erc20Abi, parseEther, parseGwei, toHex, type Hex } from "viem";
 import { SEPOLIA, AMOY } from "./places.mts";
@@ -710,6 +710,33 @@ describe("one LAND purchase from an email account", () => {
       if (id === "UC-26e") assert.ok(steps.findIndex(s => s.name.startsWith("A removes")) < steps.findIndex(s => s.name.includes("1.5 MANA")));
     }
   });
+});
+
+it("tries a removal once more, and only if it stopped before anything was sent", async () => {
+  for (const kind of ["signed", "rentals"] as const) {
+    const wallet = { signed: [] as object[], rentals: [] as object[], sent: [] as string[], submissions: 0 };
+    const listings = removals(() => wallet as never, kind);
+    assert.ok(!listings.left());
+    wallet[kind].push({});
+    let pressed = 0;
+    const stops = async () => { pressed++; throw new Error("the button never worked"); };
+    const sends = async () => { pressed++; wallet.submissions++; wallet.sent.push("0x01"); };
+    assert.ok(listings.left());
+    await assert.rejects(listings.remove(stops), /never worked/);
+    assert.equal(pressed, 2);
+    await assert.rejects(listings.remove(async () => {}), /no listing cancellation/);
+    assert.ok(listings.left());
+    pressed = 0;
+    await listings.remove(() => pressed ? sends() : stops());
+    assert.equal(pressed, 2);
+    assert.ok(!listings.left());
+    // A cancellation whose reply was lost may have been sent: it isn't pressed again.
+    wallet[kind].push({});
+    pressed = 0;
+    await assert.rejects(listings.remove(async () => { wallet.submissions++; await stops(); }), /never worked/);
+    assert.equal(pressed, 1);
+    assert.ok(!listings.left());
+  }
 });
 
 describe("claiming the email account's rented parcel", () => {

@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
-import { encodeAbiParameters, erc721Abi, hashTypedData, keccak256, parseAbi, parseEther, toHex, zeroHash, type Hex } from "viem";
-import { SEPOLIA_LAND, SEPOLIA_MASKS } from "./contracts.mts";
+import { encodeAbiParameters, erc721Abi, hashTypedData, keccak256, parseAbi, parseEther, toHex, zeroAddress, zeroHash, type Hex } from "viem";
+import { SEPOLIA_LAND, SEPOLIA_MASKS, SEPOLIA_RENTALS } from "./contracts.mts";
 import type { ChainClient } from "./funding.mts";
 import { SEPOLIA } from "./places.mts";
 import { TYPES } from "./staged.mts";
-import { maskEnd } from "./stops.mts";
+import { maskEnd, rentalEnds } from "./stops.mts";
 
 const chainId = SEPOLIA.chain.id;
 const domain = { name: SEPOLIA.signsAs, version: "1.0.0", verifyingContract: SEPOLIA.marketplace, salt: toHex(chainId, { size: 32 }) };
@@ -18,7 +18,7 @@ const abi = parseAbi([
 type Side = "bid" | "public_nft_order";
 const matches = (actual: unknown, expected: unknown) => {
   const normalize = (v: unknown) => JSON.parse(JSON.stringify(v, (k, x) =>
-    ["signer", "beneficiary", "from", "verifyingContract", "contractAddress"].includes(k) && typeof x === "string" ? x.toLowerCase() : x));
+    ["signer", "beneficiary", "from", "verifyingContract", "contractAddress", "target", "rentalContractAddress"].includes(k) && typeof x === "string" ? x.toLowerCase() : x));
   if (!isDeepStrictEqual(normalize(actual), normalize(expected))) throw new Error("email-offer-mismatch");
 };
 
@@ -63,7 +63,7 @@ function tradeTerms(body: Record<string, unknown>, address: Hex, type: Side, ass
   const bySigner = (hash: Hex) => keccak256(encodeAbiParameters([{ type: "address" }, { type: "bytes32" }], [address, hash]));
   const key = bySigner(hashTypedData(data as never));
   return {
-    data, price,
+    data, price, expires: expiration, rent: false,
     async current(chain: ChainClient) {
       const [market, owner, holder] = await Promise.all([
         chain.readContract({ ...read, functionName: "contractSignatureIndex" }),
@@ -100,6 +100,70 @@ function tradeTerms(body: Record<string, unknown>, address: Hex, type: Side, ass
         chain.readContract({ ...read, functionName: "cancelledSignatures", args: [key] }),
       ]);
       return uses !== 0n ? "bought" : cancelled === true ? "cancelled" : "open";
+    },
+  };
+}
+
+const uint = (name: string) => ({ name, type: "uint256" });
+const LISTING = [{ name: "signer", type: "address" }, { name: "contractAddress", type: "address" }, uint("tokenId"), uint("expiration"),
+  { name: "indexes", type: "uint256[3]" }, { name: "pricePerDay", type: "uint256[]" }, { name: "maxDays", type: "uint256[]" }, { name: "minDays", type: "uint256[]" }, { name: "target", type: "address" }];
+const rentals = parseAbi([
+  "function getContractIndex() view returns (uint256)",
+  "function getSignerIndex(address) view returns (uint256)",
+  "function getAssetIndex(address, uint256, address) view returns (uint256)",
+  "function getRental(address, uint256) view returns (address lessor, address tenant, uint256 endDate)",
+]);
+
+/** The page sends a rental's signature with a last byte of 27 or 28, also when the signer answered 0 or 1. */
+const sent = (signature: Hex) => signature.replace(/0([01])$/, (_, v) => v === "0" ? "1b" : "1c");
+
+/** The rental of exactly this LAND, to anyone, for 1 or 7 days at this MANA a day, until the end of the day that the page's form starts with. */
+export function rentalTerms(body: Record<string, unknown>, address: Hex, tokenId: string | undefined, price: string) {
+  const signer = address.toLowerCase();
+  const indexes = (body.typedData as { message?: { indexes?: unknown } } | undefined)?.message?.indexes;
+  if (!tokenId || !Array.isArray(indexes) || indexes.length !== 3 || !indexes.every(v => typeof v === "string" && /^(0|[1-9]\d{0,77})$/.test(v)) ||
+      typeof body.token !== "string" || !body.token) throw new Error("email-offer-checks");
+  const expires = rentalEnds(Date.now());
+  const perDay = String(parseEther(price));
+  const days = ["1", "7"];
+  const data = {
+    domain: { name: "Rentals", version: "1", chainId, verifyingContract: SEPOLIA_RENTALS }, types: { Listing: LISTING }, primaryType: "Listing",
+    message: { signer, contractAddress: SEPOLIA_LAND, tokenId, expiration: String(expires), indexes, pricePerDay: days.map(() => perDay), maxDays: days, minDays: days, target: zeroAddress },
+  };
+  matches(body, { from: signer, kind: "typedData", chainId, token: body.token, typedData: data });
+  const read = { address: SEPOLIA_RENTALS, abi: rentals } as const;
+  const land = { address: SEPOLIA_LAND, abi: erc721Abi, functionName: "ownerOf", args: [BigInt(tokenId)] } as const;
+  const asset = [SEPOLIA_LAND, BigInt(tokenId), address] as const;
+  return {
+    data, price, expires, rent: true,
+    async current(chain: ChainClient) {
+      const [holder, ...now] = await Promise.all([
+        chain.readContract(land),
+        chain.readContract({ ...read, functionName: "getContractIndex" }),
+        chain.readContract({ ...read, functionName: "getSignerIndex", args: [address] }),
+        chain.readContract({ ...read, functionName: "getAssetIndex", args: asset }),
+      ]);
+      if (now.join() !== indexes.join()) throw new Error("email-offer-index");
+      if (holder.toLowerCase() !== signer) throw new Error("email-sale-owner");
+    },
+    publication(value: Record<string, unknown>, signature: Hex) {
+      matches(value, {
+        network: "ETHEREUM", chainId, expiration: expires * 1000, contractAddress: SEPOLIA_LAND, tokenId, nonces: indexes,
+        periods: days.map(d => ({ minDays: Number(d), maxDays: Number(d), pricePerDay: perDay })),
+        rentalContractAddress: SEPOLIA_RENTALS, signature: sent(signature), target: zeroAddress,
+      });
+    },
+    /** A rent raises the index too, so whether somebody rented it is read first, all at one block. */
+    async ended(chain: ChainClient): Promise<"rented" | "cancelled" | "open"> {
+      const { number: blockNumber, timestamp } = await chain.getBlock();
+      const [holder, [lessor, , end], index] = await Promise.all([
+        chain.readContract({ ...land, blockNumber }),
+        chain.readContract({ ...read, functionName: "getRental", args: [SEPOLIA_LAND, BigInt(tokenId)], blockNumber }),
+        chain.readContract({ ...read, functionName: "getAssetIndex", args: asset, blockNumber }),
+      ]);
+      if (holder.toLowerCase() === SEPOLIA_RENTALS || (lessor.toLowerCase() === signer && end > timestamp)) return "rented";
+      if (holder.toLowerCase() !== signer || index < BigInt(indexes[2])) throw new Error("email-sale-owner");
+      return index > BigInt(indexes[2]) ? "cancelled" : "open";
     },
   };
 }

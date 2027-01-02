@@ -73,7 +73,7 @@ async function balances(chain: ChainClient, sites: string, address: Hex) {
 
 export type EmailAudit = { attempts: { hash: Hex; cost: bigint; gas?: bigint }[]; expires?: number; published?: boolean;
   /** The listing that this run has signed, until the chain shows it cancelled. */
-  listing?: { price: string; expires: number; published?: boolean; id?: string; state(): Promise<"bought" | "cancelled" | "open"> } };
+  listing?: { price: string; expires: number; rent?: true; published?: boolean; id?: string; state(): Promise<"bought" | "rented" | "cancelled" | "open"> } };
 export async function emailFunds(chain: ChainClient, sites: string, address: Hex, mainnets: Mainnets) {
   await checkMainnets(address, mainnets);
   const final = () => balances(chain, sites, address);
@@ -107,12 +107,12 @@ export async function reconcileEmail(run: RunRecord, a: Actor, others: Actor[], 
     run.emailOffer = { until: new Date(audit.expires * 1000).toISOString(), published: !!audit.published };
   }
   if (audit.listing) {
-    const { price, expires, published, id, state } = audit.listing;
+    const { price, expires, rent, published, id, state } = audit.listing;
     const now = await state().catch(() => "unknown" as const);
     // A cancellation read here still came too late for the run, and the guard's own failure says so.
     if (now !== "cancelled") {
-      failures.push(now === "bought" ? "email-listing-bought" : now === "open" ? "email-listing-open" : "email-listing-unknown");
-      run.emailListing = { price, until: new Date(expires * 1000).toISOString(), published: !!published, state: now, ...(id ? { id } : {}) };
+      failures.push("email-listing-" + now);
+      run.emailListing = { price, until: new Date(expires * 1000).toISOString(), published: !!published, state: now, ...(rent ? { rent } : {}), ...(id ? { id } : {}) };
     }
   }
   const may = sellsToEmail(run.uc);

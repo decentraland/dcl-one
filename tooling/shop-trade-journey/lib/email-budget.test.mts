@@ -7,7 +7,7 @@ import { parseEther, parseGwei, toHex } from "viem";
 import { emailFailure } from "./email-failure.mts";
 import { CASES } from "./cases.mts";
 import { capGas, MAX_GWEI } from "./fees.mts";
-import { emailBudget, offerBudget, quoteFits, heldBesideEmail, leftForPayment, nextCall, paymentGas, payableEmail, sellsToEmail, claimCase, claimSelection, receiptCost, cancellation } from "./email-budget.mts";
+import { emailBudget, offerBudget, quoteFits, saleDateHolds, heldBesideEmail, leftForPayment, nextCall, paymentGas, payableEmail, sellsToEmail, claimCase, claimSelection, receiptCost, cancellation } from "./email-budget.mts";
 import type { ChainClient } from "./funding.mts";
 import { SEPOLIA } from "./places.mts";
 
@@ -30,7 +30,7 @@ test("a fee quote near the run's gas price limit stops a paid case before its cl
   // With the default limit, 10 gwei on Sepolia, an offer keeps its own 4. The Shop counts at most 3 of a tip.
   capGas(MAX_GWEI);
   // The permission, at 165,000 gas, and the payment have to fit in four fifths of the budget at the quoted fee.
-  for (const [id, budget, gas] of [["UC-27d", "0.003", 1_200_000n], ["UC-26d", "0.0005", 400_000n], ["UC-26e", "0.0005", 600_000n], ["UC-29f", "0.003", 1_765_000n], ["UC-29f", "0.0015", 1_765_000n],
+  for (const [id, budget, gas] of [["UC-27d", "0.003", 1_200_000n], ["UC-26d", "0.0005", 400_000n], ["UC-28d", "0.0005", 400_000n], ["UC-28e", "0.0005", 400_000n], ["UC-26e", "0.0005", 600_000n], ["UC-29f", "0.003", 1_765_000n], ["UC-29f", "0.0015", 1_765_000n],
     ["UC-25j", "0.0022", 1_165_000n], ["UC-31c", "0.0022", 450_000n]] as const) {
     const quote = (parseEther(budget) * 8n / 10n) / gas;
     await quoteFits(id, at(quote / 2n, quote % 2n), parseEther(budget));
@@ -42,12 +42,26 @@ test("a fee quote near the run's gas price limit stops a paid case before its cl
   await assert.rejects(offerBudget(at(gwei("2"), 1n), cancellation, "offer"), /email-offer-fee-limit/);
 });
 
+test("a case that lists doesn't start within an hour of the change of its last day, clock changes included", t => {
+  const prior = process.env.TZ;
+  t.after(() => { if (prior === undefined) delete process.env.TZ; else process.env.TZ = prior; });
+  process.env.TZ = "Europe/Madrid";
+  for (const [at, ok] of [["2027-01-10T22:59:00+01:00", true], ["2027-01-10T23:00:00+01:00", false], ["2027-01-11T00:00:00+01:00", true],
+    ["2027-02-26T22:30:00+01:00", false], ["2027-02-26T23:30:00+01:00", true], ["2027-10-02T00:30:00+02:00", false]] as const) {
+    for (const id of ["UC-26d", "UC-26e", "UC-28d", "UC-28e"]) {
+      if (ok) saleDateHolds(id, Date.parse(at));
+      else assert.throws(() => saleDateHolds(id, Date.parse(at)), /email-sale-date/, at);
+    }
+    saleDateHolds("UC-27d", Date.parse(at));
+  }
+});
+
 test("one paid email case per invocation and one durable claim per case, including retries", () => {
   const dir = mkdtempSync(join(tmpdir(), "scenario-"));
   try {
     let total = 0n;
     for (const s of CASES.filter(s => s.email)) {
-      const lists = ["UC-26d", "UC-26e"].includes(s.id);
+      const lists = ["UC-26d", "UC-26e", "UC-28d", "UC-28e"].includes(s.id);
       const offer = lists || ["UC-43h", "UC-27c"].includes(s.id);
       const two = ["UC-27d", "UC-29f"].includes(s.id);
       const limit = s.id === "UC-26e" ? "0.0024" : offer ? "0.0016" : two ? "0.003" : "0.0022";
@@ -72,7 +86,7 @@ test("one paid email case per invocation and one durable claim per case, includi
       claimCase(s.id, plan()!, dir);
       assert.throws(() => claimCase(s.id, plan()!, dir));
     }
-    assert.equal(total, parseEther("0.0176"));
+    assert.equal(total, parseEther("0.0208"));
     assert.equal(cancellation, parseEther("0.0008"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -158,7 +172,7 @@ test("a paid case sends its calls in order, once each, and only its permission m
   }
   assert.ok(nextCall("UC-31c", [], "safeTransferFrom") && nextCall("UC-25j", [], "accept"));
   assert.equal(nextCall("UC-31c", ["transferFrom"], "safeTransferFrom"), false);
-  for (const id of ["UC-43h", "UC-27c", "UC-26d", "UC-01a"]) for (const call of [...sell, ...rent]) assert.equal(nextCall(id, [], call), false);
+  for (const id of ["UC-43h", "UC-27c", "UC-26d", "UC-28d", "UC-01a"]) for (const call of [...sell, ...rent]) assert.equal(nextCall(id, [], call), false);
 });
 
 test("a payment may ask for more gas than the Shop's estimate of what runs have used", () => {

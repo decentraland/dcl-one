@@ -4,8 +4,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { readJson } from "./response.mts";
 import { TransactionReceiptNotFoundError, erc20Abi, parseEther, verifyTypedData, decodeFunctionData, encodeFunctionData, isAddress, keccak256, parseGwei, parseTransaction, recoverTransactionAddress, serializeTransaction, toHex, type Hex } from "viem";
 import type { APIResponse, BrowserContext, Page, Request, Route } from "playwright-core";
-import { cancellation, listingPrices, offerBudget, payableEmail, leftForPayment, nextCall, paymentGas, receiptCost } from "./email-budget.mts";
-import { offerTerms, saleTerms } from "./email-offer.mts";
+import { cancellation, listingPrices, listsRent, offerBudget, payableEmail, leftForPayment, nextCall, paymentGas, receiptCost } from "./email-budget.mts";
+import { offerTerms, rentalTerms, saleTerms } from "./email-offer.mts";
 import { askedOfWallet } from "./email.mts";
 import type { EmailAudit } from "./email-funds.mts";
 import type { ChainClient } from "./funding.mts";
@@ -59,12 +59,14 @@ async function checkSignature(raw: Hex, tx: Approval, address: Hex) {
 }
 
 export type EmailLimits = { audit?: EmailAudit; caseId?: string; land?: string; mainnets?(): Promise<void>; chain?: ChainClient; clear?(): boolean; nonce: number; budget: bigint; pending(): Promise<number>; lag?: { ms: number; every: number } };
+const listingTerms = (id = "") => listsRent(id) ? rentalTerms : saleTerms;
 export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
   let { nonce, budget } = limits;
   const prices = listingPrices(limits.caseId ?? "");
   const offer = limits.caseId === "UC-43h" || limits.caseId === "UC-27c" || !!prices;
   /** The listings of this run whose cancellation the chain has confirmed. */
   let ended = 0;
+  const cancelMethod = listsRent(limits.caseId ?? "") ? "bumpAssetIndex" : "cancelSignature";
   const cancels = () => (prices?.length ?? 1) - ended;
   let busy = false;
   let closed = false;
@@ -73,7 +75,7 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
   let cancelling = false;
   /** The calls sent in this run, in order. */
   const calls: string[] = [];
-  let trade: { terms: ReturnType<typeof offerTerms>; step: TestnetWallet["allows"]; signature: Hex; posted: boolean } | undefined;
+  let trade: { terms: ReturnType<typeof offerTerms> | ReturnType<typeof rentalTerms>; step: TestnetWallet["allows"]; signature: Hex; posted: boolean } | undefined;
   const reservations: { hash: Hex; cost: bigint; gas?: bigint }[] = limits.audit?.attempts ?? [];
   const ready = () => !closed && !signing && !trading && limits.clear?.() !== false;
   /** A node may be a block behind the one that answered the page. Only that is waited for, and never for long. */
@@ -96,7 +98,7 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
   async function cancelledSale({ terms }: NonNullable<typeof trade>) {
     for (const until = Date.now() + ms;;) {
       const now = await terms.ended(limits.chain!);
-      if (now === "bought") throw new Error("email-listing-bought");
+      if (now === "bought" || now === "rented") throw new Error("email-listing-" + now);
       if (now === "cancelled") return;
       if (Date.now() >= until) throw new Error("email-offer-still-open");
       await sleep(every);
@@ -118,10 +120,13 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
       if (trade) {
         if (!limits.chain || !trade.posted || !cancelling) throw new Error("email-cancellation-missing");
         if (prices) await cancelledSale(trade);
-        else await trade.terms.cancelled(limits.chain, trade.signature);
+        else if ("cancelled" in trade.terms) await trade.terms.cancelled(limits.chain, trade.signature);
+        else throw new Error("email-cancellation-missing");
         if (limits.audit) { delete limits.audit.expires; delete limits.audit.listing; }
       }
     },
+    /** Whether the run has sent the removal of its rental listing `id`, which the page then asks about until it shows as closed. */
+    removed: (id: string | undefined) => !!id && id === limits.audit?.listing?.id && !!trade?.posted && calls.includes("bumpAssetIndex"),
     async offer(body: Fields, sign: () => Promise<Hex>) {
       const step = wallet.allows;
       const chain = limits.chain;
@@ -140,7 +145,7 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
         }
         const reserve = BigInt(cancels()) * cancellation;
         if (budget < reserve) throw new Error("email-offer-unexpected");
-        const terms = prices ? saleTerms(body, wallet.address, limits.land, prices[ended]!) : offerTerms(body, wallet.address, limits.caseId!);
+        const terms = prices ? listingTerms(limits.caseId)(body, wallet.address, limits.land, prices[ended]!) : offerTerms(body, wallet.address, limits.caseId!);
         const expected = JSON.stringify(body);
         await settled();
         if (!ready() || wallet.allows !== step) throw new Error("email-step-changed");
@@ -152,8 +157,8 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
           if (!ready() || wallet.allows !== step || wallet.holds || wallet.chainId() !== SEPOLIA.chain.id ||
               budget < reserve || JSON.stringify(body) !== expected) throw new Error("email-step-changed");
           trading = true;
-          const expires = Number(terms.data.message.checks.expiration);
-          if (limits.audit && prices) limits.audit.listing = { price: terms.price, expires, state: () => terms.ended(chain) };
+          const { expires } = terms;
+          if (limits.audit && prices) limits.audit.listing = { price: terms.price, expires, ...(terms.rent ? { rent: true as const } : {}), state: () => terms.ended(chain) };
           else if (limits.audit) limits.audit.expires = expires;
           const signature = bytes(await sign());
           if (!await verifyTypedData({ ...terms.data, signature, address: wallet.address } as never)) throw new Error("email-offer-invalid");
@@ -178,7 +183,7 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
         const tx = checkedTransaction(body, nonce, budget - (offer && !wallet.holds ? BigInt(cancels() - Number(cancel)) * cancellation : 0n));
         if (!wallet.holds && limits.caseId) {
           const method = decodeFunctionData({ abi: CALLS, data: tx.data }).functionName;
-          if (!payableEmail(limits.caseId) || cancelling || (cancel ? method !== "cancelSignature" :
+          if (!payableEmail(limits.caseId) || cancelling || (cancel ? method !== cancelMethod :
               (offer ? reservations.length || method !== (prices ? "setApprovalForAll" : "approve") : reservations.length !== calls.length || !nextCall(limits.caseId, calls, method))))
             throw new Error("email-call-unexpected");
           // A permission is given only if its payment still fits: a case that stops between the two uses up its one try.
@@ -323,6 +328,7 @@ export function requestKind(url: URL, origin: string, method: string, body: unkn
     return reads.some(r => r.test(url.pathname)) ? "public" : "deny";
   }
   if (login && url.href === origin + "/internal/thirdweb-sign" && method === "POST") return "challenge";
+  if (!login && method === "PATCH" && listsRent(id) && refreshed(url, origin)) return "refresh";
   if (method !== "POST") return "deny";
   const batch = Array.isArray(body) ? body : [body];
   if (node && batch.length && batch.every(q => rpc(q) && [...READS, "eth_chainId", "net_version"].includes(q.method))) return "read";
@@ -356,6 +362,10 @@ async function session(request: Request) {
 }
 
 const mainnetNodes = new Set(["https://rpc.decentraland.org/mainnet", "https://rpc.decentraland.org/polygon", "https://ethereum-rpc.publicnode.com/"]);
+/** The rental listing that the page asks the Shop to read from the chain again, by its ID. */
+const refreshed = (url: URL, origin: string) =>
+  url.href === origin + url.pathname ? /^\/shop-api\/v1\/rentals-listings\/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/.exec(url.pathname)?.[1] : undefined;
+
 export function refusedReadOnly(url: URL, method: string, body: unknown) {
   if (method === "GET" || method === "HEAD") {
     return !/(^|\.)(thirdweb\.(com|io)|magic\.link|magic\.auth)$/.test(url.hostname) &&
@@ -489,7 +499,8 @@ export async function protectEmail(context: BrowserContext, page: Page, sites: s
         catch (error) { if (!closing) throw error; }
         return;
       }
-      if (kind === "public" || kind === "preflight" || kind === "read") {
+      if (kind === "refresh" && (req.postData() !== null || !gate.removed(refreshed(url, origin)))) throw new Error();
+      if (kind === "public" || kind === "preflight" || kind === "read" || kind === "refresh") {
         // Only a transport failure on an authorized read can end quietly. Redirects still cut.
         const response = await forward(route, body ?? undefined).catch(() => null);
         if (!response) return route.abort();
@@ -557,7 +568,7 @@ export async function protectEmail(context: BrowserContext, page: Page, sites: s
         });
         return await route.fulfill({ json: { jsonrpc: "2.0", id: body.id, result }, headers: { "access-control-allow-origin": origin } });
       }
-      if (kind === "trade" && fields(body)) {
+      if ((kind === "trade" || kind === "rental") && fields(body)) {
         gate.publish(body);
         const response = await fetchOnce(route, body);
         if (!response.ok()) throw new Error();
@@ -587,7 +598,7 @@ export async function protectEmail(context: BrowserContext, page: Page, sites: s
             if (!limits.chain || !step || wallet.chainId() !== SEPOLIA.chain.id) throw new Error();
             const typed = body.typedData as { message?: { received?: { value?: unknown }[] } } | undefined;
             const price = prices.find(p => String(parseEther(p)) === typed?.message?.received?.[0]?.value);
-            await saleTerms(body, wallet.address, limits.land, price ?? prices[0]!).current(limits.chain);
+            await listingTerms(limits.caseId)(body, wallet.address, limits.land, price ?? prices[0]!).current(limits.chain);
             if (wallet.allows !== step || cut.length) throw new Error();
           }
           const before = wallet.wanted.length;
