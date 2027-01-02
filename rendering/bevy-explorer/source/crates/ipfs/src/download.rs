@@ -639,7 +639,7 @@ impl IpfsIo {
         Ok(data)
     }
 
-    /// Atomically publish bytes under a native cache key. Each writer owns its staging file.
+    /// Atomically publish bytes under a native cache key ([`publish_cache_file`]).
     pub async fn cache_bytes(&self, key: &str, data: &[u8]) -> anyhow::Result<()> {
         let Some(root) = self.cache_path() else {
             return Ok(());
@@ -647,36 +647,45 @@ impl IpfsIo {
         let Some(destination) = root.join_relative(key) else {
             anyhow::bail!("refusing to cache under `{key}`");
         };
-        let pid = std::process::id();
-        let (path, file) = loop {
-            let sequence = self.next_cache_part.fetch_add(1, Ordering::Relaxed);
-            let Some(path) = root.join_relative(format!("{key}.part-{pid}-{sequence}")) else {
-                anyhow::bail!("refusing to cache under `{key}`");
-            };
-            match async_fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-                .await
-            {
-                Ok(file) => break (path, file),
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error.into()),
-            }
-        };
-        let mut staging = CacheTemp {
-            path,
-            published: false,
-        };
-        // On cancellation the file handle must close before the guard removes the staging file.
-        let mut file = file;
-        file.write_all(data).await?;
-        file.sync_all().await?;
-        drop(file);
-        async_fs::rename(&staging.path, destination).await?;
-        staging.published = true;
-        Ok(())
+        Ok(publish_cache_file(&destination, data).await?)
     }
+}
+
+/// Numbers the staging files of this process: writers of one entry never share a name.
+static NEXT_CACHE_PART: AtomicU64 = AtomicU64::new(0);
+
+/// Atomically publish `data` as the native cache file `destination`: a reader, or the next run
+/// after a kill, finds the file it replaces or the whole new one. Each writer owns its staging
+/// file, which is beside `destination`.
+pub async fn publish_cache_file(destination: &Path, data: &[u8]) -> std::io::Result<()> {
+    let pid = std::process::id();
+    let (path, file) = loop {
+        let sequence = NEXT_CACHE_PART.fetch_add(1, Ordering::Relaxed);
+        // without the destination's name, which may already be as long as a file name can be
+        let path = destination.with_file_name(format!(".part-{pid}-{sequence}"));
+        match async_fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .await
+        {
+            Ok(file) => break (path, file),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    let mut staging = CacheTemp {
+        path,
+        published: false,
+    };
+    // On cancellation the file handle must close before the guard removes the staging file.
+    let mut file = file;
+    file.write_all(data).await?;
+    file.sync_all().await?;
+    drop(file);
+    async_fs::rename(&staging.path, destination).await?;
+    staging.published = true;
+    Ok(())
 }
 
 struct CacheTemp {
@@ -684,7 +693,7 @@ struct CacheTemp {
     published: bool,
 }
 
-// R14 exception: removes the staging file `cache_bytes` created. A cancelled caller is dropped
+// R14 exception: removes the staging file `publish_cache_file` created. A cancelled caller is dropped
 // mid-await, so this is the only code of it that still runs, on the caller's own task.
 impl Drop for CacheTemp {
     fn drop(&mut self) {

@@ -505,13 +505,21 @@ fn cache_fixture(label: &str) -> (Arc<IpfsIo>, PathBuf) {
 #[tokio::test]
 async fn cache_writer_skips_a_stale_staging_file() {
     let (io, dir) = cache_fixture("stale-staging");
-    let stale = dir.join(format!("asset.part-{}-0", std::process::id()));
-    std::fs::write(&stale, b"other writer").unwrap();
+    // the names this process numbers next, past what other tests can take meanwhile
+    let next = NEXT_CACHE_PART.load(Ordering::Relaxed);
+    let stale: Vec<_> = (next..next + 64)
+        .map(|sequence| dir.join(format!(".part-{}-{sequence}", std::process::id())))
+        .collect();
+    for path in &stale {
+        std::fs::write(path, b"other writer").unwrap();
+    }
     io.cache_bytes("asset", b"verified").await.unwrap();
     assert_eq!(std::fs::read(dir.join("asset")).unwrap(), b"verified");
-    assert_eq!(std::fs::read(&stale).unwrap(), b"other writer");
     std::fs::remove_file(dir.join("asset")).unwrap();
-    std::fs::remove_file(stale).unwrap();
+    for path in stale {
+        assert_eq!(std::fs::read(&path).unwrap(), b"other writer");
+        std::fs::remove_file(path).unwrap();
+    }
     std::fs::remove_dir(dir).unwrap();
 }
 

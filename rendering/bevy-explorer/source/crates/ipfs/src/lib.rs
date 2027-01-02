@@ -14,6 +14,7 @@ use download::{InFlightDownloads, RequestMetrics};
 pub use failed_remotes::{may_pass_on_retry, DownloadFailed, RETRY_AFTER as DOWNLOAD_RETRY_AFTER};
 use failed_remotes::{FailedRemotes, Repeat};
 mod priority_gate;
+pub use download::publish_cache_file;
 pub use priority_gate::{PriorityGate, Ticket};
 #[cfg(feature = "ipfs_debug")]
 mod ipfs_debug;
@@ -1351,7 +1352,6 @@ pub struct IpfsIo {
     is_preview: bool, // determines whether we always retry failed assets immediately
     default_io: Box<dyn ErasedAssetReader>,
     default_fs_path: Option<PathBuf>,
-    next_cache_part: AtomicU64,
     realm_config_receiver: tokio::sync::watch::Receiver<Option<RealmConfig>>,
     realm_config_sender: tokio::sync::watch::Sender<Option<RealmConfig>>,
     pub context: AsyncRwLock<IpfsContext>,
@@ -1394,7 +1394,6 @@ impl IpfsIo {
             is_preview,
             default_io,
             default_fs_path,
-            next_cache_part: AtomicU64::new(0),
             realm_config_receiver: receiver,
             realm_config_sender: sender,
             context: AsyncRwLock::new(IpfsContext {

@@ -1,5 +1,5 @@
 use std::{
-    io::Cursor,
+    io::{Cursor, Read},
     path::{Path, PathBuf},
     str::FromStr,
     sync::{Arc, OnceLock},
@@ -12,6 +12,7 @@ pub use dcl_imposter_tiles::{
 };
 use dcl_imposter_tiles::{Spec, SpecImposter};
 use ipfs::{ipfs_path::IpfsPath, IpfsIo};
+use platform::JoinRelativeExt;
 use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
@@ -218,7 +219,12 @@ pub(crate) fn write_imposter(
 ) -> anyhow::Result<()> {
     let path = spec_path(cache_path, id, parcel, level);
     std::fs::create_dir_all(path.parent().unwrap())?;
-    serde_json::to_writer(std::fs::File::create(&path)?, baked_scene)?;
+    let spec = serde_json::to_vec(baked_scene)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    bevy::tasks::block_on(ipfs::publish_cache_file(&path, &spec))?;
+    // refused: nothing is baked in the browser
+    #[cfg(target_arch = "wasm32")]
+    std::fs::write(&path, spec)?;
     let Some(root) = zip_output else {
         return Ok(());
     };
@@ -363,35 +369,50 @@ pub async fn load_imposter_remote(
         }
         Err(platform::FetchError::Body(e)) => return Err(anyhow::anyhow!(e)),
     };
-    let mut zip = ZipArchive::new(Cursor::new(bytes))?;
+    let zip = ZipArchive::new(Cursor::new(bytes))?;
     let root = file_root(ipfs.cache_path(), false, id, level);
-    platform_fs::create_dir_all(&root).await?;
+    let spec = spec_path(ipfs.cache_path(), id, parcel, level);
+    unpack(zip, &root, &spec).await
+}
 
-    #[cfg(not(target_arch = "wasm32"))]
-    zip.extract(root)?;
+/// Puts a tile's archive into `root`. A readable `spec`, the tile's own, marks the tile as cached,
+/// so the old one goes first and the new one comes last: an unpack that stops part-way leaves a
+/// tile to fetch again, not a spec beside textures that are missing or of another bake.
+async fn unpack<T: AsRef<[u8]>>(
+    mut zip: ZipArchive<Cursor<T>>,
+    root: &Path,
+    spec: &Path,
+) -> Result<(), anyhow::Error> {
+    platform_fs::create_dir_all(root).await?;
+    match platform_fs::remove_file(spec).await {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => (),
+    }
 
-    #[cfg(target_arch = "wasm32")]
-    {
-        // spec last: a readable spec marks the tile as cached, so an aborted load must not
-        // leave one beside a half-written texture
-        let mut indices: Vec<usize> = (0..zip.len()).collect();
-        indices.sort_by_key(|&i| {
-            zip.by_index_raw(i)
-                .is_ok_and(|f| f.name().is_ok_and(|name| name.ends_with("-spec.json")))
-        });
-        for i in indices {
-            use futures_lite::io::AsyncWriteExt;
-            use std::io::Read;
-
+    let mut indices: Vec<usize> = (0..zip.len()).collect();
+    indices.sort_by_key(|&i| {
+        zip.by_index_raw(i)
+            .is_ok_and(|f| f.name().is_ok_and(|name| name.ends_with("-spec.json")))
+    });
+    for i in indices {
+        let (path, data) = {
             let mut file = zip.by_index(i)?;
-            let outpath = root.clone().join(
-                file.enclosed_name()
-                    .ok_or(anyhow::anyhow!("bad filename in zip?"))?,
-            );
-            let mut outfile = platform_fs::File::create(&outpath).await?;
-            let mut buf = Vec::default();
-            file.read_to_end(&mut buf)?;
-            outfile.write_all(&buf).await?;
+            let path = file
+                .enclosed_name()
+                .and_then(|name| root.join_relative(name))
+                .ok_or(anyhow::anyhow!("bad filename in zip?"))?;
+            let mut data = Vec::default();
+            file.read_to_end(&mut data)?;
+            (path, data)
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        ipfs::publish_cache_file(&path, &data).await?;
+        // the browser's store has no rename
+        #[cfg(target_arch = "wasm32")]
+        {
+            use futures_lite::io::AsyncWriteExt;
+            let mut file = platform_fs::File::create(&path).await?;
+            file.write_all(&data).await?;
         }
     }
 
@@ -542,5 +563,197 @@ mod tests {
             "https://imposters.example.test/imposters/v1/0/1,-2.00000000000000000000000000000007.zip\
              ?realm=https%3A%2F%2Fworlds.example.test%2Fworld%2Fa.dcl.eth%2Fabout"
         );
+    }
+
+    const TILE: IVec2 = IVec2::new(4, 6);
+    const OLD: &[u8] = &[1; 65536];
+    const NEW: &[u8] = &[2; 65536];
+
+    /// A baked scene whose spec takes well over 8 KiB.
+    fn baked_scene(crc: u128) -> BakedScene {
+        let spec = ImposterSpec {
+            scale: 1.0,
+            region_min: Vec3::ZERO,
+            region_max: Vec3::ONE,
+            overhang: 0.0,
+        };
+        BakedScene {
+            imposters: (0..256).map(|x| (IVec2::new(x, 0), spec)).collect(),
+            crc,
+            ..default()
+        }
+    }
+
+    /// Writes the spec of the tile's newer bake, as a bake without an archive does.
+    fn write_newer_spec(cache: &Path) -> anyhow::Result<()> {
+        write_imposter(Some(cache), "realm", TILE, 1, &baked_scene(2), None)
+    }
+
+    /// The cached tile `TILE`, in a cache folder of its own: its texture, floor and spec.
+    struct CachedTile {
+        cache: PathBuf,
+        texture: PathBuf,
+        floor: PathBuf,
+        spec: PathBuf,
+    }
+
+    impl CachedTile {
+        fn new(label: &str) -> Self {
+            let cache = std::env::temp_dir().join(format!(
+                "imposter-spec-{label}-{}",
+                bevy::asset::uuid::Uuid::new_v4()
+            ));
+            let tile = Self {
+                texture: texture_path(Some(&cache), "realm", TILE, 1),
+                floor: floor_path(Some(&cache), "realm", TILE, 1),
+                spec: spec_path(Some(&cache), "realm", TILE, 1),
+                cache,
+            };
+            std::fs::create_dir_all(tile.root()).unwrap();
+            std::fs::write(&tile.texture, OLD).unwrap();
+            std::fs::write(&tile.floor, OLD).unwrap();
+            std::fs::write(&tile.spec, serde_json::to_vec(&baked_scene(1)).unwrap()).unwrap();
+            tile
+        }
+
+        fn root(&self) -> &Path {
+            self.spec.parent().unwrap()
+        }
+
+        /// The key of the spec a later run reads, if it can.
+        fn crc(&self) -> Option<u128> {
+            let spec = std::fs::read(&self.spec).ok()?;
+            Some(serde_json::from_slice::<BakedScene>(&spec).unwrap().crc)
+        }
+
+        /// Unpacks an archive of the tile's newer bake, with the spec first in it.
+        fn unpack_newer(&self) -> Result<(), anyhow::Error> {
+            use std::io::Write;
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            let spec = serde_json::to_vec(&baked_scene(2)).unwrap();
+            for (path, data) in [
+                (&self.spec, &*spec),
+                (&self.texture, NEW),
+                (&self.floor, NEW),
+            ] {
+                let name = path.file_name().unwrap().to_str().unwrap();
+                zip.start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(data).unwrap();
+            }
+            let zip = ZipArchive::new(zip.finish().unwrap()).unwrap();
+            bevy::tasks::block_on(unpack(zip, self.root(), &self.spec))
+        }
+
+        /// Checks that the tile's folder holds these files alone and removes the cache.
+        #[track_caller]
+        fn assert_holds_only(self, files: &[&Path]) {
+            for file in files {
+                std::fs::remove_file(file).unwrap();
+            }
+            // each refuses a folder with anything left in it
+            for folder in self.root().ancestors() {
+                std::fs::remove_dir(folder).unwrap();
+                if folder == self.cache {
+                    break;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unpacking_a_newer_bake_replaces_the_tile_under_a_reader_of_the_old_one() {
+        let tile = CachedTile::new("unpack");
+        let mut reader = std::fs::File::open(&tile.texture).unwrap();
+        tile.unpack_newer().unwrap();
+        let mut read = Vec::new();
+        reader.read_to_end(&mut read).unwrap();
+        assert!(read == OLD, "the reader's texture changed under it");
+        drop(reader);
+        assert!(std::fs::read(&tile.texture).unwrap() == NEW);
+        assert!(std::fs::read(&tile.floor).unwrap() == NEW);
+        assert_eq!(tile.crc(), Some(2));
+        let (texture, floor, spec) = (tile.texture.clone(), tile.floor.clone(), tile.spec.clone());
+        tile.assert_holds_only(&[&texture, &floor, &spec]);
+    }
+
+    /// A readable spec marks the tile as cached, so neither the archive's nor the one it replaces
+    /// may be beside a mix of old and new textures.
+    #[test]
+    fn an_unpack_that_stops_part_way_leaves_no_spec() {
+        let tile = CachedTile::new("stopped");
+        // nothing can be put in place of a folder
+        std::fs::remove_file(&tile.floor).unwrap();
+        std::fs::create_dir(&tile.floor).unwrap();
+        assert!(tile.unpack_newer().is_err());
+        assert_eq!(tile.crc(), None);
+        std::fs::remove_dir(&tile.floor).unwrap();
+        let texture = tile.texture.clone();
+        tile.assert_holds_only(&[&texture]);
+    }
+
+    #[test]
+    fn writing_a_spec_replaces_the_old_one_under_its_reader() {
+        let tile = CachedTile::new("spec");
+        let old = std::fs::read(&tile.spec).unwrap();
+        let mut reader = std::fs::File::open(&tile.spec).unwrap();
+        write_newer_spec(&tile.cache).unwrap();
+        let mut read = Vec::new();
+        reader.read_to_end(&mut read).unwrap();
+        assert!(read == old, "the reader's spec changed under it");
+        drop(reader);
+        assert_eq!(tile.crc(), Some(2));
+        let (texture, floor, spec) = (tile.texture.clone(), tile.floor.clone(), tile.spec.clone());
+        tile.assert_holds_only(&[&texture, &floor, &spec]);
+    }
+
+    /// The write stops part-way, as on a full disk: a file size limit cuts it off.
+    #[cfg(unix)]
+    #[test]
+    fn writing_a_spec_that_runs_out_of_room_keeps_the_old_one() {
+        const CHILD: &str = "DCL_IMPOSTERS_TEST_LIMITED_CACHE";
+        if let Some(cache) = std::env::var_os(CHILD) {
+            assert!(write_newer_spec(cache.as_ref()).is_err());
+            return;
+        }
+        let tile = CachedTile::new("limited");
+        // the limit holds for a whole process, so a child runs this test under it
+        let child = std::process::Command::new("sh")
+            .args(["-c", "trap '' XFSZ; ulimit -f 8; exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "imposter_spec::tests::writing_a_spec_that_runs_out_of_room_keeps_the_old_one",
+            ])
+            .env(CHILD, &tile.cache)
+            .output()
+            .unwrap();
+        // a child whose test has another name runs none and succeeds
+        let ran = String::from_utf8_lossy(&child.stdout).contains("1 passed");
+        assert!(child.status.success() && ran, "{child:?}");
+        assert_eq!(tile.crc(), Some(1));
+        let (texture, floor, spec) = (tile.texture.clone(), tile.floor.clone(), tile.spec.clone());
+        tile.assert_holds_only(&[&texture, &floor, &spec]);
+    }
+
+    /// Another program holds the spec locked and shares neither writes nor its replacement.
+    #[cfg(windows)]
+    #[test]
+    fn writing_a_spec_that_another_program_blocks_keeps_the_old_one() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ_WRITE: u32 = 1 | 2;
+
+        let tile = CachedTile::new("blocked");
+        let holder = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ_WRITE)
+            .open(&tile.spec)
+            .unwrap();
+        holder.lock().unwrap();
+        assert!(write_newer_spec(&tile.cache).is_err());
+        drop(holder);
+        assert_eq!(tile.crc(), Some(1));
+        let (texture, floor, spec) = (tile.texture.clone(), tile.floor.clone(), tile.spec.clone());
+        tile.assert_holds_only(&[&texture, &floor, &spec]);
     }
 }
