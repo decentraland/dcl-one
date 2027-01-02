@@ -126,6 +126,10 @@ test("a paid case sends its calls in order, once each, and only its permission m
   for (const id of ["UC-43h", "UC-27c", "UC-26d", "UC-01a"]) for (const call of [...sell, ...rent]) assert.equal(nextCall(id, [], call), false);
 });
 
+test("a payment may ask for more gas than the Shop's estimate of what runs have used", () => {
+  for (const [pays, used] of [["accept", 647_917n], ["acceptListing", 1_083_951n]] as const) assert.ok(paymentGas(pays) * 10n >= used * 13n, pays);
+});
+
 test("only a permission has to leave its payment in the budget", () => {
   for (const [id, allows, pays] of [["UC-27d", "setApprovalForAll", "accept"], ["UC-29f", "approve", "acceptListing"], ["UC-25j", "approve", "accept"]] as const) {
     assert.ok(paymentGas(pays) > 0n);

@@ -33,6 +33,6 @@ it("lists a different buyer apart from skipped cases in the printed and saved ba
   assert.deepEqual(plan.skipped.map((s: { id: string }) => s.id), [blocked.id]);
   const text = log.mock.calls.map(call => call.arguments.join(" ")).join("\n");
   const [before, skipped] = text.split("Selected, and it wouldn't run");
-  assert.ok(before!.includes(other.id) && before!.includes("a batch can run it"));
+  assert.ok(before!.includes(other.id) && before!.includes("B is another wallet in this case"));
   assert.ok(skipped!.includes(blocked.id) && !skipped!.includes(other.id));
 });

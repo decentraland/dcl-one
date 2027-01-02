@@ -415,10 +415,11 @@ describe("the LAND that B sells to an email account", () => {
     }
   });
   it("is opened only once a node one block behind would sell it too", async () => {
-    const context = (starts: unknown[], times: number[]) => {
+    const context = (starts: unknown[], times: number[], fails = -1) => {
       let newest = 1;
       const getBlock = async ({ blockNumber }: { blockNumber?: bigint } = {}) => {
         const number = blockNumber ?? BigInt(newest);
+        if (newest === 4 && number === BigInt(fails)) throw new Error("block not found");
         return { number, timestamp: BigInt(times[Number(number)]!) };
       };
       const b = { wallet: { signed: starts.map((effective) => ({ contract: SEPOLIA.marketplace, message: { checks: { effective } } })) } };
@@ -440,6 +441,12 @@ describe("the LAND that B sells to an email account", () => {
       assert.equal(tries(), 4);
     }
     await assert.rejects(context(["113"], [88, 100, 112, 124]).run(), /Timed out/);
+    // Either read can fail on a node that is behind.
+    for (const fails of [3, 4]) {
+      const { run, tries } = context(["113"], [88, 100, 112, 124, 136, 148], fails);
+      assert.equal(await run(), 148 - 113);
+      assert.equal(tries(), 5);
+    }
     for (const starts of [[], ["113", "114"], [undefined], ["0"], ["soon"]]) await assert.rejects(context(starts, [88, 200, 212]).run(), /one listing with a start time/);
   });
   it("is bought with a permission of exactly its price, which goes first only if it is missing", async (t) => {
@@ -583,7 +590,33 @@ describe("the permissions of a run on Sepolia", () => {
   });
 });
 
+it("an accepted offer doesn't start from a partial MANA allowance of B, and sends nothing", async () => {
+  for (const allowed of [0n, 1n, maxUint256]) {
+    const { c, x, mana, calls } = onSepolia();
+    Object.assign(c, { gas: true, b: x });
+    mana.set(SEPOLIA.marketplace.toLowerCase(), allowed);
+    const step = emailAccept.steps(c).find((s) => /marketplace spend its MANA/.test(s.name))!;
+    const run = step.run({} as never);
+    if (allowed === 1n) await assert.rejects(run, /no marketplace allowance or an unlimited one/); else await run;
+    assert.equal(calls.length, allowed ? 0 : 1);
+  }
+});
+
 describe("cancelLeftOpen, with a rental", () => {
+  it("waits for a rent already sent before it reads the count, and then sends nothing", async () => {
+    for (const mined of [true, false]) {
+      const { c, x, wallet, counts, calls } = onSepolia();
+      Object.assign(c.b, { wallet: { sent: [ZEROS] }, relay: [] });
+      Object.assign(c.chain, { waitForTransactionReceipt: async ({ hash }: { hash: Hex }) => {
+        if (hash === ZEROS && !mined) throw new Error("Timed out");
+        if (hash === ZEROS) counts.set("1", 1n);
+        return { status: "success" };
+      } });
+      wallet.rentals.push({ what: "to rent it", contract: SEPOLIA_LAND as Hex, tokenId: "1", index: "0" });
+      assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: mined ? 0 : 1, left: [] });
+      assert.equal(calls.length, mined ? 0 : 1);
+    }
+  });
   it("takes down once what is still open for each LAND, and nothing that already ended", async () => {
     const { c, x, wallet, counts, calls } = onSepolia();
     const listing = (tokenId: string, index = "0") => ({ what: `to rent out ${tokenId}`, contract: SEPOLIA_LAND as Hex, tokenId, index });

@@ -143,6 +143,8 @@ describe("the plan", () => {
     const pay = plan("UC-29f")[0]!;
     assert.deepEqual(pay.sends.filter(x => x.by === "email account").map(s => s.gas), ["allow MANA", "rent"]);
     assert.equal(pay.moves.find(m => m.from === "email account")?.mana, 1);
+    assert.match(pay.stays.join(" "), /takes down its rental listing if the LAND wasn't rented.*keeps B's permission/);
+    assert.match(plan("UC-27d")[0]!.stays.join(" "), /cancels its offer if it wasn't accepted.*keeps B's permission to spend any amount/);
   });
   it("counts one purchase and the exact permission left after restoring an offer", () => {
     for (const id of ["UC-27e", "UC-25j"]) {

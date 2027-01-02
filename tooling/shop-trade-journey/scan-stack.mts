@@ -57,8 +57,8 @@ try {
     const range = base + "..HEAD";
     const messages = git("log", "--no-color", "--no-show-signature", "--format=%B", range);
     for (const line of messages.split(/\r?\n/)) {
-      if (/^Co-authored-by:\s+[^<>]+<[^<>\s]+@[^<>\s]+>\s*$/i.test(line)) continue;
-      if (sensitive(line)) refuse("commit message");
+      // Only the address of a co-author is let through.
+      if (sensitive(line.replace(/^(Co-authored-by:\s+[^<>]+)<[^<>\s]+@[^<>\s]+>\s*$/i, "$1"))) refuse("commit message");
     }
     for (const row of git("rev-list", "--parents", range).trim().split("\n").filter(Boolean)) {
       const [commit, ...parents] = row.split(" ");

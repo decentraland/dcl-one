@@ -92,7 +92,7 @@ test("the public scan checks subjects and bodies in the whole range except co-au
   const base = git("rev-parse", "HEAD");
   commit("plain\n\n" + author);
   assert.equal(scan(base).status, 0);
-  for (const text of [fake, "subject\n\n" + fake + "\n" + author, "subject\n\n" + author.replace("Co-authored-by", "Contact")]) {
+  for (const text of [fake, "subject\n\n" + fake + "\n" + author, "subject\n\n" + author.replace("Co-authored-by", "Contact"), "subject\n\n" + author.replace("Test", fake)]) {
     const last = git("rev-parse", "HEAD");
     commit(text);
     commit("plain");
