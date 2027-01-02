@@ -6,14 +6,7 @@ use std::sync::LazyLock;
 use super::content_quality::build_content_quality_condition;
 use super::rows::{ActiveRows, PlaceListFilters, PlaceOrderBy};
 use crate::sanitize::MAX_SANITIZE_PASSES;
-
-/// A literal for a `LIKE ... ESCAPE E'\\'` pattern: `\`, `%` and `_` escaped.
-pub(super) fn like_escape(literal: &str) -> String {
-    literal
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
-}
+use crate::shared::postgres::escape_like;
 
 /// The read-side mirror of the `description_plain` generated column
 /// (schemas/10_explore.sql): as many strip passes as the sanitizer, then every
@@ -417,7 +410,7 @@ pub(super) fn build_where_from(
         binds.push(Bind::TextArray(
             f.partial_names
                 .iter()
-                .map(|name| format!("%{}%", like_escape(&name.to_lowercase())))
+                .map(|name| format!("%{}%", escape_like(&name.to_lowercase())))
                 .collect(),
         ));
         idx += 1;

@@ -2582,6 +2582,54 @@ async fn rental_totals_survive_exact_past_end_and_zero_size_pages() {
     own.drop().await;
 }
 
+/// `_`, `%` and `\` in a search are the characters themselves.
+#[tokio::test]
+async fn a_rental_text_search_takes_wildcards_literally() {
+    use super::db::{ListingFilters, ListingQuery};
+    let Some(own) = crate::test_db::OwnDatabase::create("rental_text_search").await else {
+        return;
+    };
+    let db = Database::new(own.pool.clone());
+    for token in ["1", "2", "3"] {
+        insert(&db, token, LESSOR, &format!("signature-{token}"))
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "UPDATE signatures.rental_assets SET search_text = \
+         CASE token_id WHEN 1 THEN 'My_Land 50%' WHEN 2 THEN 'my land 500' ELSE 'my\\land' END",
+    )
+    .execute(&own.pool)
+    .await
+    .unwrap();
+    for (text, tokens) in [
+        ("my_land", vec!["1"]),
+        ("50%", vec!["1"]),
+        ("y\\l", vec!["3"]),
+        ("land", vec!["1", "2", "3"]),
+    ] {
+        let page = db
+            .get_listings(&ListingQuery {
+                sort_by: None,
+                sort_direction: None,
+                offset: 0,
+                limit: 10,
+                history: false,
+                filter: ListingFilters {
+                    text: Some(text.to_string()),
+                    ..Default::default()
+                },
+            })
+            .await
+            .unwrap();
+        let mut found: Vec<&str> = page.results.iter().map(|r| r.token_id.as_str()).collect();
+        found.sort_unstable();
+        assert_eq!(found, tokens, "{text}");
+        assert_eq!(page.total, tokens.len() as i64, "{text}");
+    }
+    own.drop().await;
+}
+
 #[tokio::test]
 async fn wallet_rentals_rejects_invalid_wallets_and_chains() {
     let app = router(state_over(lazy_pool(), None, false));
