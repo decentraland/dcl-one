@@ -851,10 +851,15 @@ mod tests {
         let mut raw = hourly_year();
         recompute(&mut raw, written).unwrap();
         insert(&pool, "b-ready", "local", &raw).await;
-        // The locked rows sort first and would exhaust a pre-lock LIMIT.
+        // Keep a full window on both sides of the lock. For the rest of the
+        // page only the last start matters for eligibility and the finish time
+        // stays tied. Avoid parsing 1,000 dates per row just to fill the page.
         sqlx::query(
             "INSERT INTO explore.event (id, name, origin, recurrent, finish_at, raw)
-             SELECT 'a-' || n, name, origin, recurrent, finish_at, raw
+             SELECT 'a-' || n, name, origin, recurrent, finish_at,
+                    CASE WHEN n = 1 THEN raw ELSE
+                        jsonb_set(raw, '{recurrent_dates}', jsonb_build_array((raw->'recurrent_dates')->(-1)))
+                    END
              FROM explore.event CROSS JOIN generate_series(1, $1::bigint) AS n
              WHERE id = 'b-ready'",
         )
@@ -862,6 +867,10 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
+        // A LIMIT applied before locking would see only the edited rows.
+        let page = due_series(&pool, now).await.unwrap();
+        assert_eq!(i64::try_from(page.len()).unwrap(), REROLL_BATCH);
+        assert!(page.iter().all(|id| id.starts_with("a-")));
         let mut editor = pool.begin().await.unwrap();
         sqlx::query("SELECT id FROM explore.event WHERE id LIKE 'a-%' FOR UPDATE")
             .execute(&mut *editor)
