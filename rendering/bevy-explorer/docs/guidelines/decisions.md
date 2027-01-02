@@ -2759,9 +2759,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - A tag hides only when the explorer draws it with the value given; any other tag stays in
     the text as written. That includes the tags TextMeshPro knows but the explorer doesn't
     draw yet (`<align>`, `<sup>`, `<font-weight>`, `<sprite>` and the rest), `<link>` with no
-    label, `<mark>` with a refused colour, and `<link>` on a `TextShape`, which has no pointer
-    label. TextMeshPro hides all of these. Showing them tells a creator what this explorer
-    draws, and keeps a tag from changing deployed content later when it starts to be drawn.
+    label, `<mark>` with a refused colour, `<link>` on a `TextShape`, which has no pointer
+    label, and `<cspace>` on a `UiText`, whose layout has no letter spacing. TextMeshPro hides
+    all of these. Showing them tells a creator what this explorer draws, and keeps a tag from
+    changing deployed content later when it starts to be drawn.
   - A `<size>` of zero or less draws at 1/100 of the text's font size, and one that isn't a
     finite number shows as text. On a `UiText`, which rasters each size it draws, a `<size>`
     draws at whole units of the font size. A `TextShape` rasters its glyphs at one size and
@@ -2770,8 +2771,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     draw it at.
   - `<cr>` is stripped like every carriage return: drawing a line over itself, as TextMeshPro
     does, isn't supported by the layout.
-  - An absolute `<size>` on an auto-sized `TextShape` is taken against its `fontSize`, not the
-    size the fit chose, because the spans are built before the fit.
+  - An absolute `<size>` or `<cspace>` on an auto-sized `TextShape` is taken against its
+    `fontSize`, not the size the fit chose, because the spans are built before the fit.
+  - Where a `TextShape` with `<cspace>` wraps with no blank to break at (after a hyphen, inside
+    a word), the space at the break counts in a line's width; TextMeshPro leaves it out. The
+    line can break up to that space early, and a centred or right-aligned one is off by as much.
+  - Tab stops don't follow `<cspace>`: a tab is as wide as it is without it, so columns set with
+    tabs line up only where the same number of letters is spaced before them.
 - **Loading screen tips follow `alfa-audience-loading-screen-tips` only.** The flag's `tips`
   variant lists the tips for new players and for players on their third launch or later. The HUD
   asks the engine for the flag and reads the payload as the engine reads one (the enabled `tips`

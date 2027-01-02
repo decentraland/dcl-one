@@ -4,6 +4,7 @@
 //! mark, color, alpha, size, the case tags, nobr and noparse, and the characters `<br>`,
 //! `<nbsp>`, `<zwsp>`, `<zwj>` and `<shy>` stand for. `<link=label>` labels a `UiText` span
 //! for the pointer; a `TextShape` has no pointer label, so there it shows as written.
+//! `<cspace>` spaces the letters of a `TextShape`; on a `UiText` it shows as written.
 //! `decisions.md` records where this differs from the reference client.
 
 use bevy::color::{Color, Srgba};
@@ -26,6 +27,9 @@ pub(crate) enum Markup {
     EndColor,
     Size(FontSize),
     EndSize,
+    /// `<cspace=-0.1em>`: the space added after each character, until the next `<cspace>`
+    LetterSpacing(LetterSpacing),
+    EndLetterSpacing,
     /// `<link=label>`
     Link(String),
     EndLink,
@@ -72,6 +76,15 @@ impl FontSize {
             FontSize::Scale(scale) => base * scale,
         }
     }
+}
+
+/// A `<cspace>` value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum LetterSpacing {
+    /// `<cspace=2>` or `<cspace=2px>`, in the text's own font size units
+    Absolute(f32),
+    /// `<cspace=0.1em>`: times the size the text has at the tag
+    Scale(f32),
 }
 
 /// The tag at the start of `text`, and its length in bytes (`<` and `>` included). None when
@@ -126,6 +139,8 @@ fn parse_tag(raw: &str) -> Option<Markup> {
         "/color" => Markup::EndColor,
         "size" => Markup::Size(size_value(value?)?),
         "/size" => Markup::EndSize,
+        "cspace" => Markup::LetterSpacing(letter_spacing_value(value?)?),
+        "/cspace" => Markup::EndLetterSpacing,
         "link" => Markup::Link(
             Some(value?.trim_matches('"'))
                 .filter(|label| !label.is_empty())?
@@ -308,11 +323,9 @@ fn named_color(name: &str) -> Option<Color> {
     }
 }
 
-/// A `<size=…>` value: a number, optionally signed, then a unit (`px`, `em` or `%`; none is
-/// px). Only the unit's first letter counts, and a sign makes a px value relative to the
-/// text's font size. A value that isn't a finite number is refused.
-fn size_value(value: &str) -> Option<FontSize> {
-    let value = value.trim();
+/// A number, optionally signed, and the first letter of its unit. None when the number isn't
+/// finite.
+fn number_and_unit(value: &str) -> Option<(f32, Option<char>)> {
     let number_end = value
         .char_indices()
         .find(|(ix, c)| {
@@ -324,12 +337,35 @@ fn size_value(value: &str) -> Option<FontSize> {
         .parse()
         .ok()
         .filter(|n: &f32| n.is_finite())?;
+    Some((number, value[number_end..].chars().next()))
+}
+
+/// A `<size=…>` value: a number, optionally signed, then a unit (`px`, `em` or `%`; none is
+/// px). Only the unit's first letter counts, and a sign makes a px value relative to the
+/// text's font size. A value that isn't a finite number is refused.
+fn size_value(value: &str) -> Option<FontSize> {
+    let value = value.trim();
+    let (number, unit) = number_and_unit(value)?;
     let signed = value.starts_with('+') || value.starts_with('-');
-    match value[number_end..].chars().next() {
+    match unit {
         None | Some('p') if signed => Some(FontSize::Offset(number)),
         None | Some('p') => Some(FontSize::Absolute(number)),
         Some('e') => Some(FontSize::Scale(number)),
         Some('%') => Some(FontSize::Scale(number / 100.0)),
+        _ => None,
+    }
+}
+
+/// A `<cspace=…>` value: a number, optionally signed, then a unit (`px` or `em`; none is px).
+/// A share (`%`) is refused, and so is a number past ±32767.
+fn letter_spacing_value(value: &str) -> Option<LetterSpacing> {
+    let (number, unit) = number_and_unit(value.trim())?;
+    if number.abs() > 32767.0 {
+        return None;
+    }
+    match unit {
+        None | Some('p') => Some(LetterSpacing::Absolute(number)),
+        Some('e') => Some(LetterSpacing::Scale(number)),
         _ => None,
     }
 }
@@ -440,6 +476,32 @@ mod tests {
         );
         assert_eq!(FontSize::Offset(-2.0).resolve(10.0), 8.0);
         assert_eq!(FontSize::Scale(1.5).resolve(10.0), 15.0);
+    }
+
+    #[test]
+    fn reads_every_letter_spacing_form() {
+        for (tag, spacing) in [
+            ("cspace=-0.1em", LetterSpacing::Scale(-0.1)),
+            ("CSPACE=0.0em", LetterSpacing::Scale(0.0)),
+            ("cspace=2", LetterSpacing::Absolute(2.0)),
+            ("cspace=+2.5px", LetterSpacing::Absolute(2.5)),
+        ] {
+            assert_eq!(
+                parse_tag(tag),
+                Some(Markup::LetterSpacing(spacing)),
+                "{tag}"
+            );
+        }
+        assert_eq!(parse_tag("/cspace"), Some(Markup::EndLetterSpacing));
+        for tag in [
+            "cspace",
+            "cspace=",
+            "cspace=wide",
+            "cspace=10%",
+            "cspace=40000",
+        ] {
+            assert_eq!(parse_tag(tag), None, "{tag}");
+        }
     }
 
     #[test]
