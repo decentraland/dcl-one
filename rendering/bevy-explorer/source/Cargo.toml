@@ -364,6 +364,7 @@ wasmtime = { version = "50.0.5", default-features = false, features = [
   "anyhow",
   "profiling",
 ] }
+wasmtime-wizer = { version = "50.0.5", default-features = false }
 sysinfo = { version = "0.34.2", default-features = false, features = [
   "system",
 ] }

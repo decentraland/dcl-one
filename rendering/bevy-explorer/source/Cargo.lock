@@ -4764,6 +4764,8 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "wasmtime",
+ "wasmtime-wizer",
+ "wat",
 ]
 
 [[package]]
@@ -14837,6 +14839,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "wasmtime-wizer"
+version = "50.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03764a2a00c2f55ad999f0b3057360ab5b6008d2ee6d79470108edd216592660"
+dependencies = [
+ "log",
+ "wasm-encoder 0.261.0",
+ "wasmparser 0.261.0",
+ "wasmtime",
 ]
 
 [[package]]

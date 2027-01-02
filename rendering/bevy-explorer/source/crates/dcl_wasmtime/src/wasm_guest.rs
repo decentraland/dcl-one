@@ -322,8 +322,61 @@ fn precompile(wasm: &[u8]) -> wasmtime::Result<Vec<u8>> {
     Engine::new(&config)?.precompile_module(wasm)
 }
 
-/// Compile the modules of the scene runtime and leave them beside this executable, where its
-/// next runs load them instead of compiling. An error if this host cannot load what it wrote.
+/// The guest with its memory as `dcl_prepare` leaves it. What that works out is the same for
+/// every scene, and is then in the file they map instead of in memory of each one's own.
+fn prepared(wasm: &[u8]) -> wasmtime::Result<Vec<u8>> {
+    let mut wizer = wasmtime_wizer::Wizer::new();
+    wizer.init_func("dcl_prepare").keep_init_func(true);
+    let (parsed, instrumented) = wizer.instrument(wasm)?;
+    let engine = Engine::new(&engine_config())?;
+    let module = Module::new(&engine, instrumented)?;
+    // it may ask the host for nothing: the answer would be this run's
+    let mut linker = Linker::new(&engine);
+    linker.define_unknown_imports_as_traps(&module)?;
+    let mut store = Store::new(&engine, ());
+    store.set_epoch_deadline(u64::MAX / 2);
+    let instance = linker.instantiate(&mut store, &module)?;
+    instance
+        .get_typed_func::<(), ()>(&mut store, "dcl_prepare")?
+        .call(&mut store, ())?;
+    wizer
+        .snapshot(&parsed, &mut Prepared { store, instance })
+        .now_or_never()
+        .expect("nothing to wait for")
+}
+
+/// Where `prepared` reads what the guest left.
+struct Prepared {
+    store: Store<()>,
+    instance: wasmtime::Instance,
+}
+
+impl wasmtime_wizer::InstanceState for Prepared {
+    async fn global_get(
+        &mut self,
+        name: &str,
+        _: wasmtime_wizer::ValType,
+    ) -> wasmtime_wizer::SnapshotVal {
+        use wasmtime_wizer::SnapshotVal;
+        let global = self.instance.get_global(&mut self.store, name);
+        match global.expect("an exported global").get(&mut self.store) {
+            wasmtime::Val::I32(value) => SnapshotVal::I32(value),
+            wasmtime::Val::I64(value) => SnapshotVal::I64(value),
+            wasmtime::Val::F32(value) => SnapshotVal::F32(value),
+            wasmtime::Val::F64(value) => SnapshotVal::F64(value),
+            other => panic!("a global of a type the guest has none of: {other:?}"),
+        }
+    }
+
+    async fn memory_contents(&mut self, name: &str, contents: impl FnOnce(&[u8]) + Send) {
+        let memory = self.instance.get_memory(&mut self.store, name);
+        contents(memory.expect("an exported memory").data(&self.store));
+    }
+}
+
+/// Compile the modules of the scene runtime, the guest `prepared`, and leave them beside this
+/// executable, where its next runs load them instead of compiling. An error if this host cannot
+/// load what it wrote.
 pub fn write_precompiled_runtime() -> anyhow::Result<Vec<std::path::PathBuf>> {
     // a module there is mapped from a file opened to be executed, which `File::open` does not ask
     anyhow::ensure!(!cfg!(windows), "not supported on Windows");
@@ -333,6 +386,10 @@ pub fn write_precompiled_runtime() -> anyhow::Result<Vec<std::path::PathBuf>> {
             runtime(asset).ok_or_else(|| anyhow::anyhow!("there is no {}", asset.name()))?;
         let wasm = wasm.map_err(|error| anyhow::anyhow!("{from}: {error}"))?;
         let path = precompiled_path(asset, &wasm)?;
+        let wasm = match asset {
+            RuntimeAsset::Guest => prepared(&wasm)?.into(),
+            _ => wasm,
+        };
         // a running host has the file it loaded mapped, so that one is replaced, not written over
         let unchecked = path.with_extension("unchecked");
         std::fs::write(&unchecked, precompile(&wasm)?)?;
@@ -2250,6 +2307,71 @@ mod tests {
         unsafe { Module::deserialize(&plain, &precompiled) }.unwrap();
     }
 
+    #[test]
+    fn a_prepared_module_starts_with_what_its_preparation_left() {
+        let prepared = prepared(&binary(
+            r#"(module (import "host" "ask" (func))
+            (memory 1) (global $made (mut i32) (i32.const 0))
+            (func (export "dcl_prepare")
+                (i32.store (i32.const 0) (i32.add (memory.grow (i32.const 1)) (i32.const 6)))
+                (global.set $made (i32.const 5)))
+            (func (export "f") (result i32)
+                (i32.add (i32.add (i32.load (i32.const 0)) (memory.size)) (global.get $made))))"#,
+        ))
+        .unwrap();
+
+        let module = Module::new(&ENGINE, prepared).unwrap();
+        let (mut store, instance) = alone(&module);
+        let f = instance.get_typed_func::<(), i32>(&mut store, "f").unwrap();
+        assert_eq!(f.call(&mut store, ()).unwrap(), 7 + 2 + 5);
+    }
+
+    #[test]
+    fn a_module_that_asks_the_host_as_it_is_prepared_is_refused() {
+        let asks = binary(
+            r#"(module (import "host" "ask" (func $ask)) (memory 1)
+            (func (export "dcl_prepare") (call $ask)))"#,
+        );
+        let error = format!("{:?}", prepared(&asks).unwrap_err());
+        assert!(error.contains("`host::ask`"), "{error}");
+    }
+
+    fn binary(text: &str) -> Vec<u8> {
+        wat::parse_str(text).unwrap()
+    }
+
+    // A scene has nothing left to work out: to prepare its guest again takes no memory.
+    #[test]
+    #[cfg_attr(
+        not(feature = "embed-scene-runtime"),
+        ignore = "requires an embedded scene runtime"
+    )]
+    fn the_prepared_guest_has_its_scene_api() {
+        let (_, wasm) = runtime(RuntimeAsset::Guest).unwrap();
+        let wasm = wasm.unwrap();
+        let grown = |wasm: &[u8]| {
+            let (mut store, instance) = alone(&Module::new(&ENGINE, wasm).unwrap());
+            let memory = instance.get_memory(&mut store, "memory").unwrap();
+            let before = memory.data_size(&store);
+            let prepare = instance
+                .get_typed_func::<(), ()>(&mut store, "dcl_prepare")
+                .unwrap();
+            prepare.call(&mut store, ()).unwrap();
+            memory.data_size(&store) - before
+        };
+        assert!(grown(&wasm) > 0);
+        assert_eq!(grown(&prepared(&wasm).unwrap()), 0);
+    }
+
+    fn alone(module: &Module) -> (Store<()>, wasmtime::Instance) {
+        let mut linker = Linker::new(&ENGINE);
+        linker.define_unknown_imports_as_traps(module).unwrap();
+        let mut store = Store::new(&ENGINE, ());
+        store.set_epoch_deadline(u64::MAX / 2);
+        let instance = linker.instantiate(&mut store, module).unwrap();
+        (store, instance)
+    }
+
     // One of other wasm has another name, and one this host cannot run is not the end of the
     // scene: its wasm is compiled. The wasm here rounds the other way, to tell which one ran.
     #[cfg(not(windows))]
@@ -2277,11 +2399,7 @@ mod tests {
         local.get 0 f64.floor))"#;
 
     fn rounded(module: &Module, number: f64) -> f64 {
-        let mut store = Store::new(&ENGINE, ());
-        store.set_epoch_deadline(u64::MAX / 2);
-        let instance = Linker::new(&ENGINE)
-            .instantiate(&mut store, module)
-            .unwrap();
+        let (mut store, instance) = alone(module);
         let f = instance
             .get_typed_func::<f64, f64>(&mut store, "f")
             .unwrap();
