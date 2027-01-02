@@ -269,6 +269,58 @@ async fn the_tables_of_every_pending_step_are_locked_together_up_front() {
     db.drop().await;
 }
 
+/// A window of the rentals walk writes its events and then its cursor. A run
+/// whose step holds the cursor must not wait for those events, so it builds
+/// their index after its commit.
+#[tokio::test]
+async fn the_rental_contract_index_waits_for_a_window_without_a_steps_locks() {
+    let Some(db) = fixture("uf-rental-index").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    sqlx::raw_sql("DROP INDEX shop.rental_event_contract_idx")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (mut window, pid) = holding(
+        &pool,
+        "INSERT INTO shop.rental_event \
+             (network, block_number, log_index, block_time, rentals_address, kind, new_index, tx_hash) \
+         VALUES ('ethereum', 1, 0, 1, '0x01', 'contract_index_updated', 1, '0x01')",
+    )
+    .await;
+    let run = spawn_migrate(
+        &pool,
+        steps(&[(
+            "9313_cursor",
+            "ALTER TABLE shop.chain_cursor ADD COLUMN IF NOT EXISTS s int;",
+        )]),
+    );
+    wait_for(
+        &pool,
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+             WHERE datname = current_database() AND {pid} = ANY (pg_blocking_pids(pid)))"
+        ),
+        "the run waiting for the window",
+    )
+    .await;
+    sqlx::raw_sql(
+        "SET LOCAL lock_timeout = '500ms'; UPDATE shop.chain_cursor SET last_block = last_block",
+    )
+    .execute(&mut *window)
+    .await
+    .expect("the window gets its cursor");
+    window.commit().await.unwrap();
+    let done = run.await.unwrap().unwrap();
+    assert_eq!(done.steps, ["9313_cursor"]);
+    assert_eq!(
+        done.built_concurrently,
+        [Object::Index("shop.rental_event_contract_idx".into())]
+    );
+    db.drop().await;
+}
+
 /// Our wait for `b` starts first, then the holder of `b` asks for
 /// `a`, which we hold: our own deadlock check finds the cycle, our attempt
 /// fails with 40P01 and is retried, and the other session goes on.

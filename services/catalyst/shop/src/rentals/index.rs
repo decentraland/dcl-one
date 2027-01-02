@@ -2552,4 +2552,55 @@ pub(crate) mod tests {
         );
         assert_eq!(status_of(&pool, listing).await.0, "cancelled");
     }
+
+    /// The contract's index is read from its own rows, not from the whole log
+    /// of the venue, for one listing and for an incremental fold.
+    #[tokio::test]
+    async fn a_verdict_does_not_read_the_whole_log_for_the_contract_index() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let land = "0xf87e31492faf9a91b02ee0deaad50d51d56d5d4d";
+        let venue = "0x3a1469499d0be105d4f77045ca403a5f6dc2f3f5";
+        let lessor = "0x00000000000000000000000000000000000000a1";
+        let listing = seed_listing(
+            &pool,
+            land,
+            "1",
+            ["0", "0", "0"],
+            &format!("0x{:0130}", 1),
+            lessor,
+            venue,
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO shop.rental_event (network, block_number, log_index, block_time, rentals_address, kind, \
+                 contract_address, token_id, signer, new_index, tx_hash) \
+             SELECT 'ethereum', n, 0, n, $1, CASE WHEN n = 4000 THEN 'contract_index_updated' ELSE 'asset_index_updated' END, \
+                 CASE WHEN n <> 4000 THEN $2 END, CASE WHEN n <> 4000 THEN 1 + n % 1000 END, \
+                 CASE WHEN n <> 4000 THEN $3 END, 1, '0x' FROM generate_series(1, 8000) n",
+        )
+        .bind(venue)
+        .bind(land)
+        .bind(lessor)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql("ANALYZE shop.rental_event; ANALYZE signatures.rentals")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let scans = "SELECT pg_stat_get_xact_numscans('shop.rental_event'::regclass), \
+                     pg_stat_get_xact_numscans('shop.rental_event_contract_idx'::regclass)";
+        for (since, one) in [(-1, Some((listing, 8_000))), (7_990, None)] {
+            let mut tx = pool.begin().await.unwrap();
+            let before: (i64, i64) = sqlx::query_as(scans).fetch_one(&mut *tx).await.unwrap();
+            changed_verdicts(&mut tx, RentalsChain::Mainnet, venue, since, one)
+                .await
+                .unwrap();
+            let after: (i64, i64) = sqlx::query_as(scans).fetch_one(&mut *tx).await.unwrap();
+            assert_eq!(after.0, before.0, "the whole log was read: {since}");
+            assert!(after.1 > before.1, "the index was not used: {since}");
+        }
+    }
 }
