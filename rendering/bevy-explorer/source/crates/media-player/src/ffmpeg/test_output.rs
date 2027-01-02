@@ -40,7 +40,7 @@ impl HeardOutput {
         }
     }
 
-    /// Plays `decoder`'s sound and hands it to the output, as the engine does.
+    /// Plays `decoder`'s sound and hands it to the output, as the main thread does ([`super::sound`]).
     pub fn play(&mut self, decoder: impl Decoder<Error = AudioDecoderError> + 'static) {
         let sound = self
             .manager

@@ -20,7 +20,9 @@ use ipfs::IpfsResource;
 use livestream_manager::{
     ReceiverImage, ReceiverVolume, SelectedVideoReceiver, VideoTrackSource, LIVEKIT_CURRENT_STREAM,
 };
-use media::{AVCommand, VideoData, VideoInfo};
+use media_player::{
+    AVCommand, MediaImageSizing, MediaPlayerOutput, MediaPlayerPlugin, MediaPlayerSpawner,
+};
 use scene_runner::{
     automatic_testing::SnapshotInProgress,
     renderer_context::RendererSceneContext,
@@ -39,6 +41,9 @@ pub struct VideoPlayerPlugin;
 
 impl Plugin for VideoPlayerPlugin {
     fn build(&self, app: &mut App) {
+        if !app.is_plugin_added::<MediaPlayerPlugin>() {
+            app.add_plugins(MediaPlayerPlugin);
+        }
         app.add_event::<RuntimeAnalytics>();
         app.add_systems(Update, play_videos.before(update_materials));
         app.add_systems(
@@ -87,6 +92,7 @@ fn new_audio_stream_source(
     )>,
     scenes: Query<&RendererSceneContext>,
     ipfs: Res<IpfsResource>,
+    players: Res<MediaPlayerSpawner>,
 ) {
     let entity = trigger.target();
 
@@ -101,15 +107,21 @@ fn new_audio_stream_source(
     };
 
     let sinks = match &(**source) {
-        "" => noop_sinks::<AudioStream>((**source).to_owned(), None),
+        "" => noop_sinks::<AudioStream>(
+            &players,
+            &ipfs,
+            MediaPlayerOutput::AudioOnly { spatial: false },
+        ),
         other => av_sinks::<AudioStream>(
-            (*ipfs).clone(),
+            &players,
+            &ipfs,
             other.to_owned(),
             context.hash.to_string(),
-            None,
+            MediaPlayerOutput::AudioOnly {
+                spatial: av_player.rolloff().is_some(),
+            },
             true,
             false,
-            av_player.rolloff().is_some(),
         ),
     };
 
@@ -133,6 +145,7 @@ fn new_video_player_source(
     scenes: Query<&RendererSceneContext>,
     mut images: ResMut<Assets<Image>>,
     ipfs: Res<IpfsResource>,
+    players: Res<MediaPlayerSpawner>,
 ) {
     let entity = trigger.target();
 
@@ -176,15 +189,22 @@ fn new_video_player_source(
         (_, None) => images.add(video_output_image(basic::FUCHSIA)),
     };
     let sinks = match &(**source) {
-        "" => noop_sinks::<VideoPlayer>((**source).to_owned(), Some(image.clone())),
+        "" => noop_sinks::<VideoPlayer>(
+            &players,
+            &ipfs,
+            MediaPlayerOutput::AudioAndVideo {
+                image: image.clone(),
+            },
+        ),
         other => av_sinks::<VideoPlayer>(
-            (*ipfs).clone(),
+            &players,
+            &ipfs,
             other.to_owned(),
             context.hash.to_string(),
-            Some(image.clone()),
+            MediaPlayerOutput::AudioAndVideo {
+                image: image.clone(),
+            },
             true,
-            false,
-            // every video is loaded with CORS
             false,
         ),
     };
@@ -326,13 +346,8 @@ fn update_av_volume<T: AVPlayer>(
         // source that is still opening reloads at once, before the user walks in; one that is open
         // and paused, as outside the scene, reloads when it next plays
         let panning = rolloff.is_some().then_some(panning);
-        if sinks.sent_panning != panning {
-            sinks.sent_panning = panning;
-            sinks.send_command(AVCommand::Panning(panning)).report();
-        }
-        if sinks.sent_volume != Some(volume) {
-            sinks.sent_volume = Some(volume);
-            sinks.send_command(AVCommand::Volume(volume)).report();
+        for command in sinks.level_changes(volume, panning) {
+            sinks.send_command(command).report();
         }
     }
 }
@@ -399,92 +414,27 @@ fn av_player_should_be_playing_on_remove<T: AVPlayer>(
     sinks.send_command(AVCommand::Pause).report();
 }
 
-fn play_videos(
+pub(crate) fn play_videos(
     mut images: ResMut<Assets<Image>>,
     mut q: Query<(&mut AVSinks<VideoPlayer>, &mut VideoTextureOutput)>,
     snapshot: Option<Res<SnapshotInProgress>>,
 ) {
-    // A software-rendered capture can take several video frames to become ready.
-    // Keep the requested frame until readback, then resume consuming the bounded queue.
+    // A software-rendered capture can take several video frames to become ready: while one is in
+    // progress, the requested frame stays shown and the players' bounded queues hold the rest.
     if snapshot.is_some_and(|snapshot| snapshot.0) {
         return;
     }
 
-    for (mut video_player_sinks, mut output) in q.iter_mut() {
-        let AVSinks {
-            #[cfg(feature = "ffmpeg")]
-                audio: _,
-            video: Some(video),
-            command_sender: _,
-            rate: sink_rate,
-            state: _,
-            sent_event: _,
-            sent_volume: _,
-            sent_panning: _,
-            sent_state: _,
-            #[cfg(feature = "html")]
-                retry: _,
-            _phantom,
-        } = video_player_sinks.as_mut()
-        else {
-            continue;
-        };
-
-        let mut last_frame_received = None;
-        loop {
-            match video.video_receiver.try_recv() {
-                Ok(VideoData::Info(VideoInfo {
-                    width,
-                    height,
-                    rate,
-                    length,
-                })) => {
-                    debug!("resize");
-                    let image = images.get_mut(&video.image).unwrap();
-                    let target_extent = Extent3d {
-                        width: width.max(16),
-                        height: height.max(16),
-                        depth_or_array_layers: 1,
-                    };
-                    if image.texture_descriptor.size != target_extent {
-                        debug!("resize {target_extent:?}");
-                        image.data = None;
-                        image.texture_descriptor.size = target_extent;
-                        image.transfer_priority = RenderAssetTransferPriority::Immediate;
-                        video.resized = true;
-                    }
-                    video.length = Some(length);
-                    *sink_rate = Some(rate);
-                }
-                Ok(VideoData::Frame(frame, time)) => {
-                    last_frame_received = Some(frame);
-                    video.current_time = time;
-                }
-                Err(_) => break,
-            }
-        }
-
-        if let Some(frame) = last_frame_received {
-            trace!("set frame on {:?}", video.image);
-
-            // no pixels: the render world copied the frame into the gpu image itself
-            if let Some(pixels) = frame.data() {
-                let image = images.get_mut(&video.image).unwrap();
-
-                match &mut image.data {
-                    Some(data) => {
-                        data.copy_from_slice(pixels);
-                        image.transfer_priority = RenderAssetTransferPriority::Priority(-2);
-                    }
-                    None => {
-                        image.data = Some(pixels.to_owned());
-                    }
-                }
-            }
-            if video.resized {
-                video.resized = false;
-                output.set_changed();
-            }
+    for (mut sinks, mut output) in q.iter_mut() {
+        let sinks = sinks.as_mut();
+        let update = sinks
+            .player
+            .update_image(&mut images, MediaImageSizing::FollowSource);
+        sinks.rebind_pending |= update.image_resized;
+        // the materials rebind once a frame of the new size is in the image
+        if update.frame_arrived && sinks.rebind_pending {
+            sinks.rebind_pending = false;
+            output.set_changed();
         }
     }
 }
@@ -514,7 +464,7 @@ fn newly_opened_source(
     })
 }
 
-fn publish_av_player_state<T: AVPlayer>(
+pub(crate) fn publish_av_player_state<T: AVPlayer>(
     mut q: Query<(
         &mut AVSinks<T>,
         &T::Source,
@@ -529,26 +479,17 @@ fn publish_av_player_state<T: AVPlayer>(
 ) {
     for (mut video_player_sinks, source, container, is_engine_video) in q.iter_mut() {
         let AVSinks {
-            #[cfg(feature = "ffmpeg")]
-                audio: _,
-            video,
-            command_sender: _,
-            rate: _,
-            state,
+            player,
             sent_event,
-            sent_volume: _,
-            sent_panning: _,
             sent_state,
-            #[cfg(feature = "html")]
-                retry: _,
-            _phantom,
+            ..
         } = video_player_sinks.as_mut();
 
         let Ok(mut context) = scenes.get_mut(container.root) else {
             continue;
         };
 
-        let new_state = *state.borrow_and_update();
+        let new_state = *player.state_mut().borrow_and_update();
         if let Some(source_type) = newly_opened_source(*sent_state, new_state, source) {
             opened.write(RuntimeAnalytics::MediaStreamOpened {
                 scene: container.root,
@@ -572,7 +513,7 @@ fn publish_av_player_state<T: AVPlayer>(
                 &audio_timestamp,
                 &video_timestamp,
                 new_state,
-                video.as_mut(),
+                Some(&*player),
             );
         }
     }
@@ -618,8 +559,6 @@ fn publish_stream_state(
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
-    use bevy::diagnostic::FrameCount;
-    use dcl_component::SceneEntityId;
 
     #[test]
     fn only_a_transition_into_an_open_state_reports_the_source_category() {
@@ -645,250 +584,9 @@ mod snapshot_tests {
             Some(MediaSourceType::SceneContent)
         );
     }
-
-    #[cfg(feature = "ffmpeg")]
-    #[test]
-    fn source_replacement_reports_the_scene_root_and_source_category() {
-        fn scene(world: &mut World) -> Entity {
-            let root = world.spawn_empty().id();
-            world.entity_mut(root).insert(RendererSceneContext::new(
-                dcl_types::SceneId(root),
-                "media-test".to_owned(),
-                String::new(),
-                false,
-                0,
-                String::new(),
-                IVec2::ZERO,
-                default(),
-                Vec::new(),
-                default(),
-                Vec::new(),
-                root,
-                0.,
-                false,
-                "",
-                false,
-                false,
-            ));
-            root
-        }
-
-        fn ready<T: AVPlayer>(world: &mut World, root: Entity, source: T::Source) -> Entity {
-            let mut sinks = noop_sinks::<T>(String::new(), None);
-            sinks.state = tokio::sync::watch::channel(VideoState::VsReady).1;
-            world
-                .spawn((
-                    sinks,
-                    source,
-                    ContainerEntity {
-                        container: root,
-                        root,
-                        container_id: SceneEntityId::ROOT,
-                    },
-                ))
-                .id()
-        }
-
-        let mut app = App::new();
-        app.init_resource::<Time>()
-            .init_resource::<MonotonicTimestamp<PbAudioEvent>>()
-            .init_resource::<MonotonicTimestamp<PbVideoEvent>>()
-            .add_event::<RuntimeAnalytics>()
-            .add_systems(
-                Update,
-                (
-                    publish_av_player_state::<VideoPlayer>,
-                    publish_av_player_state::<AudioStream>,
-                ),
-            );
-        let root = scene(app.world_mut());
-        let first = ready::<VideoPlayer>(
-            app.world_mut(),
-            root,
-            crate::VideoPlayerSource("https://example.net/original".to_owned()),
-        );
-        ready::<VideoPlayer>(
-            app.world_mut(),
-            root,
-            crate::VideoPlayerSource("https://example.net/another-first-open".to_owned()),
-        );
-        app.update();
-        assert_eq!(
-            app.world_mut()
-                .resource_mut::<Events<RuntimeAnalytics>>()
-                .drain()
-                .collect::<Vec<_>>(),
-            vec![
-                RuntimeAnalytics::MediaStreamOpened {
-                    scene: root,
-                    video: true,
-                    source_type: MediaSourceType::Https,
-                };
-                2
-            ]
-        );
-
-        app.world_mut().despawn(first);
-        for path in ["replacement", "another"] {
-            ready::<VideoPlayer>(
-                app.world_mut(),
-                root,
-                crate::VideoPlayerSource(format!("https://example.net/{path}")),
-            );
-        }
-        ready::<AudioStream>(
-            app.world_mut(),
-            root,
-            crate::AudioStreamSource("https://example.net/audio".to_owned()),
-        );
-        let second_scene = scene(app.world_mut());
-        ready::<VideoPlayer>(
-            app.world_mut(),
-            second_scene,
-            crate::VideoPlayerSource("https://example.net/video".to_owned()),
-        );
-        ready::<VideoPlayer>(
-            app.world_mut(),
-            root,
-            crate::VideoPlayerSource("video.mp4".to_owned()),
-        );
-        app.update();
-        let events: Vec<_> = app
-            .world_mut()
-            .resource_mut::<Events<RuntimeAnalytics>>()
-            .drain()
-            .collect();
-        assert_eq!(events.len(), 5);
-        for (scene, video, source_type) in [
-            (root, true, MediaSourceType::Https),
-            (root, false, MediaSourceType::Https),
-            (second_scene, true, MediaSourceType::Https),
-            (root, true, MediaSourceType::SceneContent),
-        ] {
-            assert!(events.contains(&RuntimeAnalytics::MediaStreamOpened {
-                scene,
-                video,
-                source_type
-            }));
-        }
-    }
-
-    #[test]
-    fn playback_config_preserves_the_frame_rate_from_video_metadata() {
-        let mut app = App::new();
-        app.add_observer(player_config_added::<VideoPlayer>);
-        let mut sinks = noop_sinks::<VideoPlayer>(String::new(), Some(Handle::default()));
-        sinks.rate = Some(24.0);
-        let player = app.world_mut().spawn(sinks).id();
-        app.world_mut()
-            .entity_mut(player)
-            .insert(crate::VideoPlayerConfig {
-                playing: false,
-                volume: 0.5,
-                playback_rate: 2.0,
-                r#loop: true,
-            });
-        assert_eq!(
-            app.world()
-                .get::<AVSinks<VideoPlayer>>(player)
-                .unwrap()
-                .rate,
-            Some(24.0)
-        );
-    }
-
-    #[test]
-    fn holds_video_updates_until_snapshot_readback_finishes() {
-        let mut app = App::new();
-        app.init_resource::<Assets<Image>>()
-            .init_resource::<FrameCount>()
-            .add_systems(Update, play_videos);
-        let image = app
-            .world_mut()
-            .resource_mut::<Assets<Image>>()
-            .add(Image::new_fill(
-                Extent3d {
-                    width: 16,
-                    height: 16,
-                    depth_or_array_layers: 1,
-                },
-                TextureDimension::D2,
-                &[0, 0, 0, 255],
-                TextureFormat::Rgba8UnormSrgb,
-                RenderAssetUsages::all(),
-            ));
-        let (sender, receiver) = tokio::sync::mpsc::channel(10);
-        let (commands, _commands_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (_state_sender, state_receiver) = tokio::sync::watch::channel(VideoState::VsLoading);
-        app.world_mut().spawn((
-            AVSinks::<VideoPlayer> {
-                #[cfg(feature = "ffmpeg")]
-                audio: None,
-                video: Some(crate::video_stream::VideoSink {
-                    source: "fixture.mp4".to_owned(),
-                    video_receiver: receiver,
-                    image: image.clone(),
-                    current_time: -1.0,
-                    length: None,
-                    resized: false,
-                }),
-                command_sender: Some(commands),
-                rate: None,
-                state: state_receiver,
-                sent_event: 0.,
-                sent_state: VideoState::VsLoading,
-                sent_volume: None,
-                sent_panning: None,
-                #[cfg(feature = "html")]
-                retry: tokio::sync::watch::channel(Default::default()).1,
-                _phantom: Default::default(),
-            },
-            ContainerEntity {
-                container: Entity::PLACEHOLDER,
-                root: Entity::PLACEHOLDER,
-                container_id: SceneEntityId::ROOT,
-            },
-            VideoTextureOutput(image.clone()),
-        ));
-        let queue_size = |width| {
-            assert!(sender
-                .try_send(VideoData::Info(VideoInfo {
-                    width,
-                    height: 16,
-                    rate: 30.0,
-                    length: 4.0,
-                }))
-                .is_ok());
-        };
-        let width = |app: &App| {
-            app.world()
-                .resource::<Assets<Image>>()
-                .get(&image)
-                .unwrap()
-                .texture_descriptor
-                .size
-                .width
-        };
-
-        // Normal playback has no capture resource and consumes queued updates.
-        queue_size(32);
-        app.update();
-        assert_eq!(width(&app), 32);
-
-        app.insert_resource(SnapshotInProgress(true));
-        queue_size(64);
-        for _ in 0..4 {
-            app.update();
-            assert_eq!(width(&app), 32);
-        }
-
-        app.world_mut().resource_mut::<SnapshotInProgress>().0 = false;
-        app.update();
-        assert_eq!(width(&app), 64);
-    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod spatial_tests {
     use super::*;
     use common::{
@@ -903,7 +601,6 @@ mod spatial_tests {
     use scene_runner::initialize_scene::{
         LiveScenes, PortableKind, PortableScenes, PortableSource, ScenePointers,
     };
-    use tokio::sync::mpsc::UnboundedReceiver;
 
     /// The three spatial fields, as a scene writes them.
     #[derive(Clone, Copy, Default)]
@@ -945,20 +642,38 @@ mod spatial_tests {
         }
     }
 
-    /// One player of the scene the user is in, with the listener at the origin facing -z, and the
-    /// commands the player is sent.
+    /// What one frame sends a player: only what changed ([`AVSinks::level_changes`]).
+    #[derive(Debug, PartialEq)]
+    struct Sent {
+        panning: Option<Option<f32>>,
+        volume: Option<f32>,
+    }
+
+    /// One player of the scene the user is in, with the listener at the origin facing -z.
     struct Setup {
         app: App,
         player: Entity,
-        commands: UnboundedReceiver<AVCommand>,
+        level: fn(&App, Entity) -> (Option<f32>, Option<f32>),
+    }
+
+    /// The panning and volume last sent.
+    fn level<T: SpatialPlayer>(app: &App, player: Entity) -> (Option<f32>, Option<f32>) {
+        let sinks = app.world().get::<AVSinks<T>>(player).unwrap();
+        (sinks.sent_panning, sinks.sent_volume)
     }
 
     impl Setup {
         fn new<T: SpatialPlayer>(spatial: Spatial, at: Vec3) -> Self {
             let mut app = App::new();
-            app.init_resource::<AudioSettings>()
+            app.add_plugins(media_player::MediaPlayerPlugin)
+                .init_resource::<AudioSettings>()
                 .init_resource::<ScenePointers>()
                 .add_systems(Update, update_av_volume::<T>);
+            let sinks = noop_sinks::<T>(
+                app.world().resource::<MediaPlayerSpawner>(),
+                &offline_ipfs(),
+                MediaPlayerOutput::AudioOnly { spatial: false },
+            );
             let world = app.world_mut();
             let scene = world.spawn_empty().id();
             let mut live = LiveScenes::default();
@@ -984,9 +699,6 @@ mod spatial_tests {
             world.insert_resource(PrimaryCameraRes(camera));
 
             let component = T::at_half_volume(spatial);
-            let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
-            let mut sinks = noop_sinks::<T>(String::new(), None);
-            sinks.command_sender = Some(sender);
             let player = world
                 .spawn((
                     component.config(),
@@ -1003,7 +715,7 @@ mod spatial_tests {
             Self {
                 app,
                 player,
-                commands,
+                level: level::<T>,
             }
         }
 
@@ -1022,19 +734,66 @@ mod spatial_tests {
                 .unwrap() = GlobalTransform::from_translation(at);
         }
 
-        /// The commands one frame sends.
-        fn frame(&mut self) -> Vec<AVCommand> {
+        fn frame(&mut self) -> Sent {
+            let before = (self.level)(&self.app, self.player);
             self.app.update();
-            std::iter::from_fn(|| self.commands.try_recv().ok()).collect()
+            let (panning, volume) = (self.level)(&self.app, self.player);
+            Sent {
+                panning: (panning != before.0).then_some(panning),
+                volume: volume.filter(|_| volume != before.1),
+            }
         }
 
         /// The volume one frame sends.
         fn volume(&mut self) -> Option<f32> {
-            self.frame().into_iter().find_map(|command| match command {
-                AVCommand::Volume(volume) => Some(volume),
-                _ => None,
-            })
+            self.frame().volume
         }
+    }
+
+    fn offline_ipfs() -> IpfsResource {
+        IpfsResource {
+            inner: std::sync::Arc::new(ipfs::IpfsIo::new(
+                false,
+                Box::new(bevy::asset::io::memory::MemoryAssetReader::default()),
+                None,
+                Default::default(),
+                1,
+                tokio::sync::mpsc::unbounded_channel().0,
+            )),
+        }
+    }
+
+    /// The panning goes first: on the web it decides how the source loads. A level that is the
+    /// same is not sent again.
+    #[test]
+    fn a_level_is_sent_when_it_changes() {
+        let mut sinks = noop_sinks::<VideoPlayer>(
+            App::new()
+                .add_plugins(media_player::MediaPlayerPlugin)
+                .world()
+                .resource::<MediaPlayerSpawner>(),
+            &offline_ipfs(),
+            MediaPlayerOutput::AudioOnly { spatial: false },
+        );
+        let mut sent = |volume, panning| {
+            sinks
+                .level_changes(volume, panning)
+                .collect::<Vec<AVCommand>>()
+        };
+        let first = sent(0.5, Some(1.0));
+        assert!(
+            matches!(
+                first[..],
+                [AVCommand::Panning(Some(1.0)), AVCommand::Volume(0.5)]
+            ),
+            "{first:?}"
+        );
+        assert!(sent(0.5, Some(1.0)).is_empty());
+        assert!(matches!(
+            sent(0.25, Some(1.0))[..],
+            [AVCommand::Volume(0.25)]
+        ));
+        assert!(matches!(sent(0.25, None)[..], [AVCommand::Panning(None)]));
     }
 
     fn assert_volume(sent: Option<f32>, expected: f32, case: &str) {
@@ -1127,12 +886,7 @@ mod spatial_tests {
             ..Default::default()
         };
         let mut setup = Setup::new::<T>(spatial, Vec3::X * 15.0);
-        let sent = |setup: &mut Setup| {
-            setup.frame().into_iter().find_map(|command| match command {
-                AVCommand::Panning(panning) => Some(panning),
-                _ => None,
-            })
-        };
+        let sent = |setup: &mut Setup| setup.frame().panning;
         let expect = |setup: &mut Setup, expected: f32, case: &str| {
             let sent = sent(setup).flatten();
             assert!(
@@ -1176,13 +930,12 @@ mod spatial_tests {
             Vec3::X * 15.0,
         );
         setup.app.insert_resource(PortableScenes::default());
-        let sent = setup.frame();
-        assert!(
-            matches!(
-                sent[..],
-                [AVCommand::Panning(Some(0.5)), AVCommand::Volume(0.0)]
-            ),
-            "{sent:?}"
+        assert_eq!(
+            setup.frame(),
+            Sent {
+                panning: Some(Some(0.5)),
+                volume: Some(0.0),
+            }
         );
     }
 
@@ -1227,13 +980,10 @@ mod spatial_tests {
                 },
                 Vec3::X * 50.0,
             );
-            let sent = setup.frame();
-            assert!(
-                matches!(sent[..], [AVCommand::Volume(0.5)]),
-                "{spatial:?}: {sent:?}"
-            );
+            let sent = |panning, volume| Sent { panning, volume };
+            assert_eq!(setup.frame(), sent(None, Some(0.5)), "{spatial:?}");
             setup.move_to(Vec3::NEG_X * 5.0);
-            assert!(setup.frame().is_empty(), "{spatial:?}");
+            assert_eq!(setup.frame(), sent(None, None), "{spatial:?}");
         }
     }
 }

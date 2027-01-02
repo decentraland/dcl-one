@@ -6,12 +6,10 @@ use bevy::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use common::structs::AudioDecoderError;
-#[cfg(target_arch = "wasm32")]
-use dcl_component::proto_components::sdk::components::VideoState;
 #[cfg(not(target_arch = "wasm32"))]
 use livekit::webrtc::prelude::I420Buffer;
 #[cfg(target_arch = "wasm32")]
-use media::{AVCommand, VideoData};
+use media_player::MediaPlayer;
 #[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -142,10 +140,7 @@ struct VideoFrameReceiver {
 #[cfg(target_arch = "wasm32")]
 #[derive(Component)]
 struct HtmlMediaEntity {
-    _commands: tokio::sync::mpsc::UnboundedSender<AVCommand>,
-    video: tokio::sync::mpsc::Receiver<VideoData>,
-    element_state: tokio::sync::watch::Receiver<VideoState>,
-    image: Handle<Image>,
+    player: MediaPlayer,
     /// Whether the page has copied a frame of this element into the image.
     got_frame: bool,
     last_frame: Option<f64>,

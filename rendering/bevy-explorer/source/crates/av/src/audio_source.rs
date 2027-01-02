@@ -164,7 +164,7 @@ fn turns_loop_on(previous: &AudioEmitter, next: &AudioEmitter) -> bool {
 /// Where the web backend's clock for a play stands: the seconds of the clip behind it. A play
 /// that loops keeps its clock within the pass it is in, so a play whose `loop` is then turned
 /// off ends with that pass, as the page plays it.
-#[cfg(any(feature = "html", test))]
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn clip_clock(elapsed: f64, duration: f64, looping: bool) -> f64 {
     if looping && duration > 0.0 {
         elapsed.rem_euclid(duration)
@@ -177,7 +177,7 @@ pub(crate) fn clip_clock(elapsed: f64, duration: f64, looping: bool) -> f64 {
 /// through a frame the engine was long over and while its tab was hidden, so the frame's real
 /// length counts in full: the engine's own time holds a frame to a quarter of a second, and a
 /// clock counted in it would fall behind the sound by the rest.
-#[cfg(any(feature = "html", test))]
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn advance_clip_clock(
     clock: f64,
     frame: &Time<Real>,

@@ -75,7 +75,7 @@ pub fn audio_host_main() {
     }
 
     wasm_bindgen_futures::spawn_local(async move {
-        let context = media::html::page_audio_context();
+        let context = platform::page_audio_context();
         let mut buffers: HashMap<AssetId<bevy_kira_audio::AudioSource>, AudioBuffer> =
             HashMap::default();
         let mut graphs: HashMap<InstanceId, Graph> = HashMap::default();

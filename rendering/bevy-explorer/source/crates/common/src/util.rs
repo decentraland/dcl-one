@@ -437,6 +437,13 @@ pub struct AudioReceiver {
     pub layers: RenderLayers,
 }
 
+/// The page's per-channel gains for a sound at `volume` and `panning`: kira's own pan law, so a
+/// web sound plays as loud and as far to one side as the native mixer plays it.
+#[cfg(target_arch = "wasm32")]
+pub fn channel_gains(volume: f32, panning: f32) -> kira::Frame {
+    kira::Frame::from_mono(volume).panned(panning)
+}
+
 /// Metres within which a positioned sound fades to the centre of the stereo field.
 const CENTRED_WITHIN: f32 = 0.5;
 

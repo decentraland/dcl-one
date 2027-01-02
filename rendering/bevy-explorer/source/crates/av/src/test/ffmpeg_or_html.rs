@@ -16,6 +16,10 @@ use scene_runner::{
     renderer_context::RendererSceneContext, update_world::material::VideoTextureOutput,
     ContainerEntity, SceneRunnerPlugin,
 };
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::*;
 
@@ -78,27 +82,31 @@ fn test_components<T: AVPlayer>(
     test_component!(app, entity, AVSinks<T>, media);
 }
 
-fn record_commands<T: AVPlayer>(
-    app: &mut App,
-    entity: Entity,
-) -> tokio::sync::mpsc::UnboundedReceiver<media::AVCommand> {
-    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+/// Counts releases of the entity's current sinks, and so of their player: the sinks replaced or
+/// removed. Dropping a player closes its backend.
+fn watch_release<T: AVPlayer>(app: &mut App, entity: Entity) -> Arc<AtomicUsize> {
+    const WATCHED: f64 = -1.0;
     app.world_mut()
         .get_mut::<AVSinks<T>>(entity)
         .unwrap()
-        .command_sender = Some(sender);
-    receiver
+        .sent_event = WATCHED;
+    let released = Arc::new(AtomicUsize::new(0));
+    let count = released.clone();
+    app.world_mut().entity_mut(entity).observe(
+        move |trigger: Trigger<OnReplace, AVSinks<T>>, sinks: Query<&AVSinks<T>>| {
+            if sinks
+                .get(trigger.target())
+                .is_ok_and(|sinks| sinks.sent_event == WATCHED)
+            {
+                count.fetch_add(1, Ordering::Relaxed);
+            }
+        },
+    );
+    released
 }
 
-fn assert_disposed_once(mut commands: tokio::sync::mpsc::UnboundedReceiver<media::AVCommand>) {
-    assert!(matches!(
-        commands.try_recv().unwrap(),
-        media::AVCommand::Dispose
-    ));
-    assert!(matches!(
-        commands.try_recv(),
-        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
-    ));
+fn assert_released_once(released: Arc<AtomicUsize>) {
+    assert_eq!(released.load(Ordering::Relaxed), 1);
 }
 
 fn min_test_app() -> App {
@@ -197,11 +205,11 @@ fn test_insert_audio_stream() {
         false,
         true,
     );
-    let commands = record_commands::<AudioStream>(&mut app, audio_stream);
+    let released = watch_release::<AudioStream>(&mut app, audio_stream);
     app.world_mut()
         .entity_mut(audio_stream)
         .insert(AudioStream(PbAudioStream::default()));
-    assert_disposed_once(commands);
+    assert_released_once(released);
 }
 
 #[test]
@@ -322,14 +330,15 @@ fn livekit_audio_stream_is_not_a_livestream_receiver() {
         false,
         true,
     );
-    #[cfg(feature = "ffmpeg")]
+    #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
     {
         use dcl_component::proto_components::sdk::components::VideoState;
         let mut state = app
-            .world()
-            .get::<AVSinks<AudioStream>>(audio_stream)
+            .world_mut()
+            .get_mut::<AVSinks<AudioStream>>(audio_stream)
             .unwrap()
-            .state
+            .player
+            .state_mut()
             .clone();
         tokio::runtime::Builder::new_current_thread()
             .enable_time()
@@ -893,14 +902,14 @@ fn test_source_change() {
         .0
         .clone();
 
-    let commands = record_commands::<VideoPlayer>(&mut app, video_player);
+    let released = watch_release::<VideoPlayer>(&mut app, video_player);
     app.world_mut()
         .entity_mut(video_player)
         .insert(VideoPlayer(PbVideoPlayer {
             src: stalled_media_url(),
             ..Default::default()
         }));
-    assert_disposed_once(commands);
+    assert_released_once(released);
 
     test_components::<VideoPlayer>(
         &mut app,
@@ -1229,7 +1238,48 @@ fn selected_cast_source_switches_back_to_automatic_and_clears() {
     assert!(is_black(&app, &video_texture_output(&app, screen)));
 }
 
-#[cfg(all(feature = "ffmpeg", not(target_arch = "wasm32")))]
+#[test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+fn a_capture_leaves_the_players_untouched_until_it_ends() {
+    use bevy::ecs::system::RunSystemOnce;
+    use scene_runner::automatic_testing::SnapshotInProgress;
+
+    let mut app = min_test_app();
+    let ipfs = app.world().resource::<ipfs::IpfsResource>().clone();
+    let sinks = crate::video_stream::noop_sinks::<VideoPlayer>(
+        app.world().resource::<media_player::MediaPlayerSpawner>(),
+        &ipfs,
+        media_player::MediaPlayerOutput::AudioAndVideo {
+            image: Handle::default(),
+        },
+    );
+    let screen = app
+        .world_mut()
+        .spawn((sinks, VideoTextureOutput(Handle::default())))
+        .id();
+    // draining a player's frames marks its sinks changed
+    let drained = |app: &mut App| {
+        let ticks = |app: &App| {
+            app.world()
+                .entity(screen)
+                .get_change_ticks::<AVSinks<VideoPlayer>>()
+                .unwrap()
+                .changed
+        };
+        let before = ticks(app);
+        app.world_mut()
+            .run_system_once(crate::video_player::play_videos)
+            .unwrap();
+        ticks(app) != before
+    };
+
+    app.insert_resource(SnapshotInProgress(true));
+    assert!(!drained(&mut app));
+    app.insert_resource(SnapshotInProgress(false));
+    assert!(drained(&mut app));
+}
+
+#[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
 pub(super) fn test_stalled_source_shutdown() {
     use std::{
         io::Read,
@@ -1242,12 +1292,14 @@ pub(super) fn test_stalled_source_shutdown() {
     let mut app = min_test_app();
     let ipfs = app.world().resource::<ipfs::IpfsResource>().clone();
     let sinks = crate::video_stream::av_sinks::<VideoPlayer>(
-        ipfs,
+        app.world().resource::<media_player::MediaPlayerSpawner>(),
+        &ipfs,
         format!("http://{}/stalled.mp4", listener.local_addr().unwrap()),
         "hash".to_owned(),
-        Some(Handle::default()),
+        media_player::MediaPlayerOutput::AudioAndVideo {
+            image: Handle::default(),
+        },
         true,
-        false,
         false,
     );
     app.world_mut().spawn(sinks);
@@ -1275,7 +1327,166 @@ pub(super) fn test_stalled_source_shutdown() {
     connection.read_exact(&mut request).unwrap();
     assert_eq!(&request, b"GET ");
     drop(app);
-    assert!(crate::video_stream::join_av_threads(Duration::from_secs(
-        10
-    )));
+    assert!(media_player::MediaPlayer::join_all_threads(
+        Duration::from_secs(10)
+    ));
+}
+
+/// A url serving one second of silence, as mono 16-bit 8 kHz wav.
+#[cfg(not(target_arch = "wasm32"))]
+fn silent_wav_url() -> String {
+    use std::io::{Read, Write};
+
+    const SAMPLE_BYTES: u32 = 16_000;
+    let mut wav = Vec::new();
+    wav.extend(b"RIFF");
+    wav.extend((36 + SAMPLE_BYTES).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    // pcm, one channel
+    wav.extend([1, 0, 1, 0]);
+    wav.extend(8_000u32.to_le_bytes());
+    wav.extend(16_000u32.to_le_bytes());
+    // bytes per frame, bits per sample
+    wav.extend([2, 0, 16, 0]);
+    wav.extend(b"data");
+    wav.extend(SAMPLE_BYTES.to_le_bytes());
+    wav.resize(wav.len() + SAMPLE_BYTES as usize, 0);
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/silence.wav", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut connection, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut byte = [0];
+        while !request.ends_with(b"\r\n\r\n") {
+            connection.read_exact(&mut byte).unwrap();
+            request.push(byte[0]);
+        }
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            wav.len()
+        );
+        connection.write_all(head.as_bytes()).unwrap();
+        // the player may leave before it read everything
+        let _ = connection.write_all(&wav);
+    });
+    url
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_opened_source_is_reported_once_with_its_scene() {
+    use bevy::ecs::system::RunSystemOnce;
+    use common::runtime_analytics::{MediaSourceType, RuntimeAnalytics};
+    use std::time::{Duration, Instant};
+
+    let mut app = min_test_app();
+    let root = app
+        .world_mut()
+        .spawn(RendererSceneContext::new(
+            SceneId::DUMMY,
+            "hash".to_owned(),
+            "storage_root".to_owned(),
+            false,
+            0,
+            "title".to_owned(),
+            IVec2::ZERO,
+            HashSet::default(),
+            vec![],
+            Default::default(),
+            vec![],
+            Entity::PLACEHOLDER,
+            0.,
+            false,
+            "sdk_version",
+            false,
+            false,
+        ))
+        .id();
+    // the empty stream takes the config and position commands; the source then opens one player
+    let stream = app
+        .world_mut()
+        .spawn((
+            ContainerEntity {
+                container: root,
+                root,
+                container_id: SceneEntityId::ROOT,
+            },
+            AudioStream::from(PbAudioStream::default()),
+        ))
+        .id();
+    app.world_mut().flush();
+    app.world_mut()
+        .entity_mut(stream)
+        .insert(crate::AudioStreamSource(silent_wav_url()));
+    app.world_mut().flush();
+    assert!(app
+        .world()
+        .entity(stream)
+        .contains::<AVSinks<AudioStream>>());
+
+    let publish = |app: &mut App| {
+        app.world_mut()
+            .run_system_once(crate::video_player::publish_av_player_state::<AudioStream>)
+            .unwrap();
+        app.world_mut()
+            .resource_mut::<Events<RuntimeAnalytics>>()
+            .drain()
+            .collect::<Vec<_>>()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let opened = loop {
+        let events = publish(&mut app);
+        if !events.is_empty() {
+            break events;
+        }
+        assert!(Instant::now() < deadline, "the source never opened");
+        std::thread::park_timeout(Duration::from_millis(10));
+    };
+    assert_eq!(
+        opened,
+        [RuntimeAnalytics::MediaStreamOpened {
+            scene: root,
+            video: false,
+            source_type: MediaSourceType::Http,
+        }]
+    );
+    assert!(publish(&mut app).is_empty());
+}
+
+/// An https video opens and its decoder starts: the source reaches `VsReady`.
+#[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
+pub(super) fn test_https_source_opens() {
+    use dcl_component::proto_components::sdk::components::VideoState;
+
+    let app = min_test_app();
+    let ipfs = app.world().resource::<ipfs::IpfsResource>().clone();
+    let players = app.world().resource::<media_player::MediaPlayerSpawner>();
+    let mut player = players.spawn(
+        &ipfs,
+        media_player::MediaPlayerSource::Scene {
+            path: "https://vz-7c61c1b5-d59.b-cdn.net/ccea595a-b910-4de6-b160-092819db021d/play_480p.mp4"
+                .to_owned(),
+            content_hash: "hash".to_owned(),
+        },
+        media_player::MediaPlayerOutput::AudioAndVideo {
+            image: Handle::default(),
+        },
+    );
+    let mut state = player.state_mut().clone();
+    let reached = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                state.wait_for(|state| matches!(state, VideoState::VsReady | VideoState::VsError)),
+            )
+            .await
+            .expect("the source must open or fail within 30 s")
+            .map(|state| *state)
+        });
+    assert_eq!(reached.ok(), Some(VideoState::VsReady));
 }

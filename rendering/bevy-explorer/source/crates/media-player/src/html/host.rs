@@ -5,7 +5,7 @@
 //! and changes to its [`view`] are reported to the engine.
 
 use std::{
-    cell::{Cell, OnceCell, RefCell},
+    cell::{Cell, RefCell},
     rc::Rc,
 };
 
@@ -13,21 +13,22 @@ use bevy::{
     log::{debug, error, info, warn},
     platform::collections::HashMap,
 };
-use common::util::ReportErr;
+use common::util::{ReportErr, channel_gains};
 use futures_channel::mpsc::{UnboundedSender, unbounded};
 use futures_lite::StreamExt;
 use js_sys::{Function, Reflect};
+use platform::{on_page_gesture, page_audio_context};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    AddEventListenerOptions, AudioContext, AudioContextState, ChannelCountMode,
-    ChannelInterpretation, GainNode, HtmlMediaElement, HtmlVideoElement,
-    MediaElementAudioSourceNode, VideoFrame, Worker,
+    AudioContext, ChannelCountMode, ChannelInterpretation, GainNode, HtmlMediaElement,
+    HtmlVideoElement, MediaElementAudioSourceNode, VideoFrame, Worker,
 };
 
 use super::{HOST, HostCommand, HostHandle, MediaEvent, MediaId};
 use crate::{
-    AVCommand, first_reopen_delay,
+    AVCommand,
+    retry::first_reopen_delay,
     source_state::{
         ElementObservation, ElementSnapshot, MediaFailureKind, MediaReopenPolicy, MediaSourceCmd,
         MediaSourceMsg, MediaSourceState, MediaSourceView, SoundRoute, init, update, view,
@@ -41,8 +42,6 @@ thread_local! {
     static MEDIA: RefCell<HashMap<MediaId, HostMedia>> = RefCell::new(HashMap::default());
     /// The event sender and render worker, set by [`media_host_main`].
     static PAGE: RefCell<Option<(UnboundedSender<MediaEvent>, Worker)>> = const { RefCell::new(None) };
-    /// Scene sounds and panned scene media play through this context ([`page_audio_context`]).
-    static AUDIO_CONTEXT: OnceCell<AudioContext> = const { OnceCell::new() };
 }
 
 /// Page entry: starts serving media commands, transferring video frames to `render_worker`.
@@ -122,70 +121,6 @@ pub fn media_host_main(render_worker: Worker) {
                     drop(removed);
                 }
             }
-        }
-    });
-}
-
-/// Registers `on_gesture` on `document` in the capture phase for user gestures (`pointerdown`,
-/// `keydown`, `touchend`), so handlers that call `stopPropagation()` do not hide them. The
-/// listener lives for the page's lifetime.
-fn on_page_gesture(on_gesture: impl FnMut() + 'static) {
-    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
-        return;
-    };
-    let options = AddEventListenerOptions::new();
-    options.set_capture(true);
-    options.set_passive(true);
-    let callback = Closure::<dyn FnMut()>::new(on_gesture);
-    for event in ["pointerdown", "keydown", "touchend"] {
-        document
-            .add_event_listener_with_callback_and_add_event_listener_options(
-                event,
-                callback.as_ref().unchecked_ref(),
-                &options,
-            )
-            .report();
-    }
-    callback.forget();
-}
-
-/// The page's audio context, created on first use and resumed on every gesture until it runs.
-///
-/// Autoplay policy: a context created before the page has had a user gesture starts `suspended`
-/// and stays silent. A sound started before the first gesture (a loop especially) never gets
-/// another `start()`, so the context is resumed explicitly.
-pub fn page_audio_context() -> AudioContext {
-    AUDIO_CONTEXT.with(|context| {
-        context
-            .get_or_init(|| {
-                let context = AudioContext::new().unwrap();
-                resume_on_gesture(context.clone());
-                context
-            })
-            .clone()
-    })
-}
-
-/// The page's per-channel gains for a sound at `volume` and `panning`: kira's own pan law, so a
-/// web sound plays as loud and as far to one side as the native mixer plays it.
-pub fn channel_gains(volume: f32, panning: f32) -> kira::Frame {
-    kira::Frame::from_mono(volume).panned(panning)
-}
-
-fn resume_on_gesture(context: AudioContext) {
-    on_page_gesture(move || {
-        if matches!(
-            context.state(),
-            AudioContextState::Running | AudioContextState::Closed
-        ) {
-            return;
-        }
-        if let Ok(promise) = context.resume() {
-            // `resume()` can reject or stay pending without activation; await and drop it so no
-            // unhandled rejection surfaces.
-            wasm_bindgen_futures::spawn_local(async move {
-                let _ = JsFuture::from(promise).await;
-            });
         }
     });
 }

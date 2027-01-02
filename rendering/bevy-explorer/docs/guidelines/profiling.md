@@ -114,7 +114,7 @@ cap frame time did not change. With the feature on, macOS rendering is broken wh
 table records, as it is in a `tracy` build. Turn it on with
 `--features performance-profiler` natively (`tracy` turns it on too), `python3
 apps/bevy-explorer/build-web.py --performance-profiler` or
-`WASM_FEATURES=livekit,social,performance-profiler just wasm` on the web. On the web, the
+`WASM_FEATURES=livekit,social,media-player,performance-profiler just wasm` on the web. On the web, the
 console layer sends log events to the browser console. It skips span callbacks and disables
 event timings so the browser does not retain a mark and a measure for each span and event.
 The in-app profiler records scopes independently of this layer.

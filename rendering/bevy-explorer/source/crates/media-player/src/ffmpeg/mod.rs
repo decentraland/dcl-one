@@ -1,4 +1,5 @@
 mod audio_context;
+pub(crate) mod sound;
 mod stream_processor;
 #[cfg(test)]
 mod test_output;
@@ -7,18 +8,23 @@ mod video_context;
 
 use std::path::Path;
 
-use bevy::log::debug;
-use common::structs::AudioDecoderError;
+use bevy::{
+    app::{App, PostUpdate},
+    ecs::schedule::IntoScheduleConfigs,
+    log::{debug, info, warn},
+};
+use common::{structs::AudioDecoderError, sync::MutexExt};
 use dcl_component::proto_components::sdk::components::VideoState;
 use ffmpeg_next::format::input_with_interrupt;
-use ipfs::IpfsIo;
+use ipfs::{IpfsIo, IpfsResource};
 use kira::sound::streaming::StreamingSoundData;
-use tokio::sync::mpsc::WeakUnboundedSender;
+use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 
 use crate::{
-    AVCommand, VideoData,
+    AVCommand, MediaPlayerSpawner, VideoData,
     ffmpeg::{
         audio_context::{AudioContext, AudioError},
+        sound::{PendingSound, PendingSounds, sounds_are_pending, start_media_sounds_system},
         stream_processor::{AudioOutput, process_streams},
         util::InputWrapper,
         video_context::{VideoContext, VideoError},
@@ -26,15 +32,114 @@ use crate::{
 };
 
 /// The kira sound playing a stream's audio.
-pub type AudioHandle = <StreamingSoundData<AudioDecoderError> as kira::sound::SoundData>::Handle;
+type AudioHandle = <StreamingSoundData<AudioDecoderError> as kira::sound::SoundData>::Handle;
 
-pub fn init_ffmpeg() {
-    ffmpeg_next::init().unwrap();
-    ffmpeg_next::log::set_level(ffmpeg_next::log::Level::Error);
+/// Initializes FFmpeg, and starts the app's streams' kira sounds on the main thread, which owns
+/// kira's audio manager.
+pub(crate) fn build_ffmpeg_plugin(app: &mut App) {
+    init_ffmpeg_once();
+    let (sounds, pending) = PendingSounds::new();
+    app.insert_resource(MediaPlayerSpawner { sounds })
+        .insert_resource(pending)
+        .add_systems(
+            PostUpdate,
+            start_media_sounds_system.run_if(sounds_are_pending),
+        );
+}
+
+/// Initializes FFmpeg, on the first call only.
+fn init_ffmpeg_once() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        ffmpeg_next::init().unwrap();
+        ffmpeg_next::log::set_level(ffmpeg_next::log::Level::Error);
+    });
+}
+
+/// Every av thread not yet seen finished, for [`join_av_threads`].
+static AV_THREADS: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Decodes `path` (a content file of the entity `hash`, or an http(s) url) on a new thread,
+/// driven by `commands` and reporting frames on `frames` and its state on `state_sender`. Its
+/// audio is queued on `sounds` and plays in kira, at the volume and
+/// panning `AVCommand::Volume` and `AVCommand::Panning` set.
+pub(crate) fn spawn_av_thread(
+    ipfs: IpfsResource,
+    commands: tokio::sync::mpsc::UnboundedReceiver<AVCommand>,
+    disposed: WeakUnboundedSender<AVCommand>,
+    frames: Option<tokio::sync::mpsc::Sender<VideoData>>,
+    state_sender: tokio::sync::watch::Sender<VideoState>,
+    path: String,
+    hash: String,
+    sounds: &UnboundedSender<PendingSound>,
+) {
+    let (audio_sender, audio_receiver) = tokio::sync::mpsc::channel(10);
+    let (handle_sender, handle_receiver) = tokio::sync::oneshot::channel();
+    if sounds
+        .send(PendingSound {
+            sound_data: audio_receiver,
+            handle_sender,
+            player: disposed.clone(),
+        })
+        .is_err()
+    {
+        debug!("the app is gone: {path} plays without sound");
+    }
+    let thread = std::thread::spawn(move || {
+        info!(
+            "spawned av thread {:?}, path {path}",
+            std::thread::current().id()
+        );
+        let _span = bevy::log::tracing::info_span!("av-thread").entered();
+        if let Err(e) = ffmpeg_worker(
+            &ipfs,
+            commands,
+            disposed,
+            frames,
+            audio_sender,
+            state_sender.clone(),
+            handle_receiver,
+            path,
+            hash,
+        ) {
+            state_sender.send_replace(VideoState::VsError);
+            warn!("av error: {e}");
+        } else {
+            debug!("av closed");
+        }
+    });
+    let mut threads = AV_THREADS.lock_ignore_poison();
+    threads.retain(|thread| !thread.is_finished());
+    threads.push(thread);
+}
+
+/// Waits up to `timeout` for every av thread spawned so far, returning whether all finished.
+/// A thread whose player is gone leaves promptly: ffmpeg's open and reads are interrupted
+/// once the command sender is dropped.
+pub(crate) fn join_av_threads(timeout: std::time::Duration) -> bool {
+    let mut threads = std::mem::take(&mut *AV_THREADS.lock_ignore_poison());
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        // `is_finished` only says the thread's body returned; join it so its teardown is over too
+        let (done, pending): (Vec<_>, Vec<_>) =
+            threads.into_iter().partition(|thread| thread.is_finished());
+        for thread in done {
+            let _ = thread.join();
+        }
+        threads = pending;
+        if threads.is_empty() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 /// Polled by ffmpeg while it opens and reads. True once every command sender is gone, so a
-/// disposed player's thread leaves a blocking network open instead of outliving its sinks.
+/// disposed player's thread leaves a blocking network open instead of outliving the player.
 fn interrupted(disposed: &WeakUnboundedSender<AVCommand>) -> impl FnMut() -> bool {
     let disposed = disposed.clone();
     move || disposed.strong_count() == 0
@@ -54,7 +159,7 @@ fn open(
     }
 }
 
-pub fn ffmpeg_worker(
+fn ffmpeg_worker(
     ipfas: &IpfsIo,
     commands: tokio::sync::mpsc::UnboundedReceiver<AVCommand>,
     disposed: WeakUnboundedSender<AVCommand>,

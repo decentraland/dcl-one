@@ -1,10 +1,9 @@
 use bevy::{platform::collections::HashMap, prelude::*, render::view::RenderLayers};
 use common::{
     structs::{AudioEmitter, AudioSettings, AudioType, OneShotAudio, PrimaryUser, SystemAudio},
-    util::VolumePanning,
+    util::{channel_gains, VolumePanning},
 };
 use ipfs::IpfsAssetServer;
-use media::html::channel_gains;
 use scene_runner::{ContainingScene, SceneEntity};
 
 use crate::{

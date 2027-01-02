@@ -260,8 +260,8 @@ fn main() {
                 let exit = decentraland_app.build(decentraland_app_config).run();
                 // the app is gone, so its av threads are leaving: let them, rather than have
                 // process teardown kill one inside ffmpeg
-                #[cfg(feature = "ffmpeg")]
-                av::video_stream::join_av_threads(std::time::Duration::from_secs(2));
+                #[cfg(feature = "media-player")]
+                media_player::MediaPlayer::join_all_threads(std::time::Duration::from_secs(2));
                 match exit {
                     AppExit::Success => 0,
                     AppExit::Error(code) => code.get().into(),
