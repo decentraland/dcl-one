@@ -74,7 +74,7 @@ const target = { ...sitesTarget, build: (out: string) => cp(page, out, { recursi
 const run = (out: string, views?: readonly string[], { viewports = "desktop,mobile", search = "" } = {}) =>
   capture(
     parseCaptureArgs(["--scale", "1", "--viewports", viewports, ...(views ? ["--views", views.join(",")] : [])], path.join(scratch, out)),
-    { target, log: () => undefined, search },
+    { target, log: () => undefined, search, fastPng: true },
   );
 
 describe("the Shop's buy flows", () => {
