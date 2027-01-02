@@ -219,7 +219,7 @@ test("UC-21a relays only its three turn-offs, in the page's order, and each one 
   assert.throws(() => revocation({ ...order, id: "UC-20a" }, plan[0]));
 });
 
-const faults = ["none", "no page", "chain says open", "chain says sold", "Shop says open", "nothing granted", "relay sends another call", "wrong person", "another request", "step after the end"] as const;
+const faults = ["none", "no page", "chain says open", "chain says sold", "Shop says open", "nothing granted", "relay sends another call", "wrong person", "another request", "step after the end", "Store nonce moved"] as const;
 type Input = { who: "a" | "b"; input: Parameters<ReturnType<Awaited<ReturnType<typeof writeGate>>["page"]>>[1] };
 const people = () => ({ keys: { a: generatePrivateKey(), b: generatePrivateKey() }, relay: fresh(), creator: fresh().address, collector: fresh().address });
 
@@ -272,7 +272,7 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = 
     const key = ("0x" + data.slice(10)) as Hex, who = data.slice(34, 74).toLowerCase();
     const open = (used: Map<string, Hex>) => { assert.ok([...used.values()].includes(key), "a key outside the signer and digest"); return stopped.has(key); };
     const values: Record<string, () => bigint> = {
-      "signerSignatureIndex(address)": () => 0n, "contractSignatureIndex()": () => 3n, "getNonce(address)": () => nonce(to, who),
+      "signerSignatureIndex(address)": () => 0n, "contractSignatureIndex()": () => 3n, "getNonce(address)": () => fault === "Store nonce moved" && to.toLowerCase() === store.toLowerCase() && sent ? 1n : nonce(to, who),
       "ownerOf(uint256)": () => BigInt(cart || ((sells || (given && fault !== "nothing granted")) && sent) ? spender : owner),
       "balanceOf(address)": () => turnsOff ? to === collection ? 1n : who === owner.slice(2).toLowerCase() ? 0n : one : to === collection ? BigInt(2 * sent) : sells && sent ? 0n : cart ? 2n * one * BigInt(!sent || fault === "nothing granted") : one,
       "isApprovedForAll(address,address)": () => BigInt(granted.items), "allowance(address,address)": () => turnsOff ? allowed.get(data.slice(98).toLowerCase())! : cart ? maxUint256 - 2n * one * BigInt(sent) : granted.mana - (sells && sent ? one : 0n),
@@ -446,7 +446,7 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = 
 }
 
 // A cancelled state needs a cancellation, and a permission can only be missing where setup didn't give it.
-const applies = (id: TradeId, fault: typeof faults[number]) => fault === "nothing granted" ? !tradeCases[id].permitted
+const applies = (id: TradeId, fault: typeof faults[number]) => fault === "Store nonce moved" ? id === "UC-21a" : fault === "nothing granted" ? !tradeCases[id].permitted
   : !(fault.startsWith("chain says") || fault === "Shop says open") || planFor(id).some(s => s.action === "remove" || s.action === "withdraw");
 for (const id of ids) for (const fault of faults.filter(f => applies(id, f))) test(id + " through the gateway / " + fault, t => lane(t, id, fault).then(() => {}));
 

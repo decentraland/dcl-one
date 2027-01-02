@@ -137,9 +137,10 @@ export function tradeSlots(id: TradeId, { seller, buyer }: Pick<Holders, "seller
     allow(store, mapping(buyer, 2));
   }
   if (tradeCases[id].end === "revoked") {
-    // Before setup the holder had allowed nobody, and had signed nothing for MANA.
+    // Before setup the holder had allowed nobody, and had signed nothing for MANA or for the Store.
     for (const spender of [store, market, ...otherSpenders]) allow(AMOY_MANA, mapping(spender as Hex, mapping(seller, 1)));
     allow(AMOY_MANA, mapping(seller, 10));
+    allow(store, mapping(seller, 2));
   }
   // tradeState checks both actors' signature indexes and meta-nonces on both sides of the sale.
   for (const actor of [seller, buyer]) {
