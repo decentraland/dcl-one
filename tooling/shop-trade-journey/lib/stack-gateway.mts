@@ -178,9 +178,9 @@ export async function gateway(life: Lifetime, root: string, reads: number, api: 
         const { store } = readsOnly;
         if (!local(req)) throw fail(req.socket.remoteAddress === "127.0.0.1" ? "host" : "peer");
         if (req.headers.origin && req.headers.origin !== origin) throw fail("origin");
-        const thumbnail = "/lambdas/collections/contents/urn:decentraland:amoy:collections-v2:" +
-          store.collection.toLowerCase() + ":0/thumbnail";
-        if (path !== (source === "gateway balance" ? "/rpc/polygon" : thumbnail)) throw fail("path");
+        const thumbnails = ["0", "1"].slice(0, store.items).map(id => "/lambdas/collections/contents/urn:decentraland:amoy:collections-v2:" +
+          store.collection.toLowerCase() + ":" + id + "/thumbnail");
+        if (!(source === "gateway balance" ? ["/rpc/polygon"] : thumbnails).includes(path)) throw fail("path");
         if (url !== path) throw fail("query");
         if (source === "gateway balance") {
           if (req.method !== "POST") throw fail("method");

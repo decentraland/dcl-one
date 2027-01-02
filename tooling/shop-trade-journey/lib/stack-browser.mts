@@ -9,10 +9,11 @@ import { initiate, complete } from "./email-login.mts";
 import { relayPath } from "./stack-send.mts";
 import { tradeJourney, type TradeEvidence, type TradeRun } from "./stack-trade-journey.mts";
 import { purchaseJourney } from "./stack-purchase.mts";
-import { LISTED, LOOKING } from "./cases-browse.mts";
+import { cards, LISTED, LOOKING } from "./cases-browse.mts";
 import { BUY_NEW } from "./cases-new.mts";
 import { tradeRead } from "./stack-trade.mts";
 import type { Context } from "./scenarios.mts";
+import { catalogue } from "./shop.mts";
 import type { StepTools } from "./evidence.mts";
 import { DEFAULT_RPC, PAGE_PROVIDER } from "./wallet.mts";
 import { profile, walled, ReadFailure, type ReadCheck, type Lifetime } from "./stack-life.mts";
@@ -96,6 +97,17 @@ export function listedOnly(sites: string): typeof fetch {
       throw Error("Unexpected read during a search");
     return send(input, { ...init, redirect: "error" });
   };
+}
+
+/** What the search left out. The catalogue has both items, so neither an empty list nor a whole one passes. */
+export function leftOut(collection: string, listed: { contractAddress: string; itemId: string; name: string }[], suggested: string[], shown: string[]) {
+  const key = (id: string) => collection.toLowerCase() + "/" + id;
+  const [found, other] = [...listed].sort((a, b) => a.itemId.localeCompare(b.itemId));
+  if (listed.length !== 2 || [found, other].some((r, i) => r.contractAddress.toLowerCase() + "/" + r.itemId !== key(String(i))))
+    throw Error("The catalogue doesn't have exactly the two local items");
+  if (!suggested.some(text => text.includes(found.name)) || suggested.some(text => text.includes(other.name)))
+    throw Error("The search suggested the wrong items");
+  if (shown.length !== 1 || shown[0].toLowerCase() !== key("0")) throw Error("The search listed the wrong items");
 }
 
 // Request events include redirects that routing alone does not see. An exact login candidate
@@ -302,6 +314,7 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
     item: { contract: store.collection, itemId: "0" } } as Context;
   const steps = (looking ? LOOKING.find(test => test.id === "UC-35a") : BUY_NEW.find(test => test.id === "UC-01h"))!.steps(c);
   const tools = { async shot() {}, async screen() {} } as unknown as StepTools;
+  let suggested: string[] = [];
   const previous = getCACertificates(), original = globalThis.fetch;
   if (looking) {
     setDefaultCACertificates([readFileSync(root + "/cert", "utf8")]);
@@ -313,6 +326,12 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
       progress(index + 1);
       console.log(step.name);
       await step.run(tools);
+      if (looking && !index) suggested = await page.getByTestId("search-panel").getByRole("option").allInnerTexts();
+    }
+    if (looking) {
+      const shown = await cards(c.a);
+      leftOut(store.collection, await catalogue(sites, LISTED), suggested, shown.map(card => card.item));
+      console.log("The search shows its item and leaves the other one out");
     }
   } finally {
     globalThis.fetch = original;

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { LISTED } from "./cases-browse.mts";
-import { listedOnly, noActions } from "./stack-browser.mts";
+import { leftOut, listedOnly, noActions } from "./stack-browser.mts";
 import { tradePath } from "./stack-intent.mts";
 import { relayPath } from "./stack-send.mts";
 
@@ -36,4 +36,19 @@ test("outside the browser a search reads only the items on sale", async t => {
     [url, { method: "POST" }], [url, { body: "{}" }]] as [string | URL, RequestInit?][])
     await assert.rejects(read(bad, init), /Unexpected read/);
   assert.equal(sent.length, 1);
+});
+
+test("a search passes only when it shows its item and leaves the other one out", () => {
+  const collection = "0x" + "1".repeat(40);
+  const rows = [{ contractAddress: collection, itemId: "0", name: "Store 1" }, { contractAddress: collection, itemId: "1", name: "Cap" }];
+  const [one, two] = rows.map(r => collection + "/" + r.itemId);
+  leftOut(collection, rows, ["Store 1"], [one]);
+  leftOut(collection, rows.toReversed(), ["Store 1"], [one]);
+  for (const [listed, suggested, shown] of [
+    [rows, ["Store 1"], []], [rows, ["Store 1"], [one, two]], [rows, ["Store 1"], [two]], [rows, ["Store 1"], [one, one]],
+    [rows, [], [one]], [rows, ["Store 1", "Cap"], [one]], [rows, ["Cap"], [one]],
+    // With one item, or another collection's, the search would have nothing to leave out.
+    [rows.slice(0, 1), ["Store 1"], [one]], [[rows[0], { ...rows[1], contractAddress: "0x" + "2".repeat(40) }], ["Store 1"], [one]],
+    [[...rows, rows[1]], ["Store 1"], [one]],
+  ] as [typeof rows, string[], string[]][]) assert.throws(() => leftOut(collection, listed, suggested, shown));
 });

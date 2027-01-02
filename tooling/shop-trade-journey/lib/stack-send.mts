@@ -11,10 +11,10 @@ import {
   parseSignature, serializeTransaction, verifyTypedData, zeroHash, parseEventLogs, erc721Abi, zeroAddress, toHex,
 } from "viem";
 import { contracts, envelope, exactCall, one, relayData, same, type Terms } from "./amoy-intent.mts";
-import { acceptance, cancellation, effect, movements, permission, tradeState, type BoundOrder, type Call, type Kept } from "./stack-accept.mts";
+import { acceptance, bought, cancellation, direct, effect, handed, movements, permission, tradeState, type BoundOrder, type Call, type Kept } from "./stack-accept.mts";
 import { royalties } from "./stack-store.mts";
 import { admission, readStored, tradePath, validIdentity, walletDraft, type TradePost, type TradeStatus } from "./stack-intent.mts";
-import { isTrade, planFor, signsTrade, storeStep, tradeCases, type TradeId } from "./stack-plan.mts";
+import { isTrade, itemsOf, planFor, signsTrade, storeStep, tradeCases, type End, type TradeId } from "./stack-plan.mts";
 import type { Lifetime } from "./stack-life.mts";
 import type { Rpc } from "./stack-store.mts";
 
@@ -32,7 +32,7 @@ function check(value: unknown): asserts value {
 }
 
 export type TradeInput = { params: unknown[] } | { headers: Record<string, string>; body: unknown };
-type AfterPublication = (state: Kept["status"]) => Promise<void>;
+type AfterPublication = (state: End) => Promise<void>;
 
 function message(input: TradeInput, signer: Hex) {
   check("params" in input && Array.isArray(input.params) && input.params.length === 2);
@@ -40,6 +40,9 @@ function message(input: TradeInput, signer: Hex) {
   check(typeof actor === "string" && signer.toLowerCase() === actor.toLowerCase() && typeof payload === "string");
   return JSON.parse(payload);
 }
+
+// The order in which the cart's page sends its two items.
+const cartOrder = ["0", "1"];
 
 type Lane = {
   browserTrade?: boolean;
@@ -179,7 +182,9 @@ async function reconcile(lane: Lane, step: number, tx: Decoded, before: Awaited<
     if (deal.becomes === "sold") {
       check("digest" in deal.call);
       movements(r.logs, market.order, market.rates, deal.call);
-    } else effect(r.logs, market.order, deal.action, deal.call);
+    } else if (deal.action === "transfer") handed(r.logs, market.order);
+    else if (deal.action === "buy") bought(r.logs, market.order, market.rates);
+    else effect(r.logs, market.order, deal.action, deal.call);
     await lane.verify();
     return cost;
   }
@@ -334,12 +339,13 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     const book = (await exchange(port, ca)).amoy as Record<string, string>;
     const targets = contracts(t);
     check(book.MarketplaceV5.toLowerCase() === targets.market.toLowerCase() && book.MANAToken.toLowerCase() === targets.mana.toLowerCase() &&
-      book.RoyaltiesManager.toLowerCase() === royalties.toLowerCase());
-    // Every trade of a case has one signer. The other person only accepts.
-    const maker = plan.find(part => signsTrade(part.action))!.actor;
+      book.RoyaltiesManager.toLowerCase() === royalties.toLowerCase() &&
+      (count.end !== "bought" || book.CollectionStore?.toLowerCase() === targets.store.toLowerCase()));
+    // Every trade of a case has one signer. The other person only accepts. Without a trade, the signer is who sends the one call.
+    const maker = (plan.find(part => signsTrade(part.action)) ?? plan[0]).actor;
     const signer = trade.actors[maker], other = trade.actors[maker === "a" ? "b" : "a"];
     check(signer !== other);
-    const terms = { ...t, id: trade.id, account: signer.address, other: other.address, token: "1" };
+    const terms = { ...t, id: trade.id, account: signer.address, other: other.address, token: "1", items: cartOrder.slice(0, itemsOf(trade.id)) };
     const { marketIndex, rates, balance } = await tradeState(lane.read, terms, lane.relay, trade.creator, false);
     check(balance >= plan.find(part => part.cap)!.cap * feeCap);
     terms.marketIndex = marketIndex;
@@ -351,12 +357,12 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     // After each publication the Shop says of every stored trade what the contract says.
     const publish = async (height: bigint) => {
       const pass = passes[published++];
-      check(pass && pass !== ticket && market?.kept.length);
+      check(pass && pass !== ticket && market && !market.kept.length === !count.trades);
       await lane.verify();
       live("publishing");
       await publishHead(api, pass, height);
       for (const [i, kept] of market.kept.entries()) await status(i, kept.status);
-      if (page) await page.notices(market.kept.at(-1)!.status);
+      if (page) await page.notices(market.kept.at(-1)?.status ?? count.end);
       live("publishing");
     };
     let input = page?.first, head = 0n;
@@ -445,7 +451,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
       const becomes = part.action === "accept" || part.action === "resale" ? "sold" as const
         : part.action === "remove" || part.action === "withdraw" ? "cancelled" as const : undefined;
       check(!becomes === !stored);
-      if (!stored) call = permission(terms);
+      if (!stored) call = count.trades ? permission(terms) : await direct(terms);
       check(call);
       check(call.account === actor.address);
       if (input) same(message(input, actor.address), call.asked);
@@ -467,7 +473,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
       const receipt = await exchange(port, ca, posted);
       await accept(receipt);
       head = lastHead = minedHead;
-      if (stored) await publish(head);
+      if (stored || !count.trades) await publish(head);
       check((await marketState(lane, market)).height === head);
       live("publishing");
       phase = last ? "done" : "between";
@@ -554,7 +560,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     complete() {
       live("done");
       check(costs.length === sends && relay.length === sends && (!count || (stored === count.trades && published === count.publications &&
-        market?.kept.at(-1)?.status === count.end)));
+        (count.trades ? market?.kept.at(-1)?.status === count.end : market?.sent && !market.kept.length))));
       return costs;
     },
     admitTrade(body: unknown, headers: Record<string, unknown>) {

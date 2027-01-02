@@ -5,7 +5,7 @@ import { AMOY_TRADE_CONTRACTS } from "./contracts.mts";
 import { AMOY } from "./places.mts";
 import { hex, pins } from "./stack-cache.mts";
 import { committee, fixtureReads, item, store, tradeSlots, word, setupBlocks } from "./stack-store.mts";
-import { tradeCases } from "./stack-plan.mts";
+import { tradeCases, type TradeId } from "./stack-plan.mts";
 
 const actor = (n: number) => toHex(n, { size: 20 });
 const [seller, buyer, creator, outsider] = [1, 2, 3, 4].map(actor);
@@ -135,8 +135,8 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " only serves this lan
 });
 
 test("only the case with two trades starts one block lower, to stay inside the saved block hashes", () => {
-  assert.deepEqual(Object.entries(tradeCases).map(([id, { trades }]) => [id, setupBlocks(trades)]), [["UC-11b", 68], ["UC-13a", 68],
-    ["UC-14a", 67], ["UC-15a", 68], ["UC-16a", 68], ["UC-17a", 68], ["UC-18a", 68]]);
+  assert.deepEqual(Object.entries(tradeCases).map(([id, { trades }]) => [id, setupBlocks(trades)]), [["UC-07b", 68], ["UC-11b", 68], ["UC-13a", 68],
+    ["UC-14a", 67], ["UC-15a", 68], ["UC-16a", 68], ["UC-17a", 68], ["UC-18a", 68], ["UC-20a", 68]]);
   assert.equal(setupBlocks(), 68);
 });
 
@@ -160,5 +160,23 @@ test("only the case that gives the MANA permission reads the buyer's nonce on th
       assert.equal(read(market, hash(keccak256(encodePacked(["bytes32", "address", "uint256"], [prior, mana, price])), 9)), word(0));
     }
     assert.throws(() => slots.bind(signer, word(12), word(13)), /Unexpected local order/);
+  }
+});
+
+test("only the cart reads what its buyer allowed the Store and signed for it, and no case without a trade binds an order", () => {
+  for (const id of Object.keys(tradeCases) as TradeId[]) {
+    const cart = id === "UC-07b", here = item(creator, cart ? 2 : 1).collection;
+    const slots = tradeSlots(id, { seller, buyer }, creator);
+    const lookup = fixtureReads("amoy", [creator, buyer, seller, here], missing, undefined, true, true, undefined, slots);
+    const read = (to: Hex, slot: Hex) => lookup("eth_getStorageAt", [to, slot, pin]);
+    const own: [Hex, Hex][] = [[mana, hash(store, hash(buyer, 1))], [store, hash(buyer, 2)]];
+    for (const [to, key] of own) {
+      if (cart) assert.equal(read(to, key), word(0));
+      else assert.throws(() => read(to, key), /missing/);
+      assert.throws(() => read(market, key), /missing/);
+    }
+    for (const who of [seller, creator, outsider]) for (const [to, key] of [[mana, hash(store, hash(who, 1))], [store, hash(who, 2)]] as [Hex, Hex][])
+      assert.throws(() => read(to, key), /missing/);
+    if (!tradeCases[id].trades) for (const who of [seller, buyer]) assert.throws(() => slots.bind(who, word(7), word(8)), /Unexpected local order/);
   }
 });

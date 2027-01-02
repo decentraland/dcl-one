@@ -324,6 +324,8 @@ async fn book_size(pool: &sqlx::PgPool, count: i64) -> anyhow::Result<()> {
 /// The trades and the publications a case declares. Every other count is refused.
 fn trade_counts(trades: &str, publications: &str) -> anyhow::Result<(usize, usize)> {
     match (trades, publications) {
+        // One relayed call and no trade.
+        ("0", "1") => Ok((0, 1)),
         ("1", "1") => Ok((1, 1)),
         ("1", "2") => Ok((1, 2)),
         ("2", "3") => Ok((2, 3)),
@@ -463,6 +465,7 @@ async fn main() -> anyhow::Result<()> {
         Err(_) => None,
     };
     let trades = counts.is_some();
+    let stores = counts.map_or(0, |(stored, _)| stored);
     ensure!(!trades || purchase);
     let links = if trades {
         let n = self::port(&std::env::var("GATEWAY_PORT")?)?;
@@ -665,8 +668,9 @@ async fn main() -> anyhow::Result<()> {
                     let run = async {
                         if trades {
                             // Each publication follows a stored trade, and the last one follows them all.
+                            // Only a case that declares no trade publishes an empty book.
                             let book = book.try_lock()?;
-                            ensure!(book.stored > 0);
+                            ensure!((book.stored > 0) == (stores > 0));
                             ensure!(!passes.is_empty() || book.tickets.is_empty());
                             book_size(&state.pool, book.stored).await?;
                         }
@@ -735,13 +739,18 @@ async fn main() -> anyhow::Result<()> {
 
 #[test]
 fn a_case_stores_and_publishes_only_its_declared_counts() {
-    for (trades, publications, counts) in
-        [("1", "1", (1, 1)), ("1", "2", (1, 2)), ("2", "3", (2, 3))]
-    {
+    for (trades, publications, counts) in [
+        ("0", "1", (0, 1)),
+        ("1", "1", (1, 1)),
+        ("1", "2", (1, 2)),
+        ("2", "3", (2, 3)),
+    ] {
         assert_eq!(trade_counts(trades, publications).ok(), Some(counts));
     }
     for (trades, publications) in [
-        ("0", "1"),
+        ("0", "0"),
+        ("0", "2"),
+        ("0", "3"),
         ("1", "0"),
         ("1", "3"),
         ("2", "1"),

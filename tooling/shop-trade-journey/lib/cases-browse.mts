@@ -30,7 +30,7 @@ export async function browseRarity(sites: string): Promise<string> {
 }
 
 /** The cards of the list that is open, once it has any. */
-async function cards(x: Person): Promise<{ text: string; item: string }[]> {
+export async function cards(x: Person): Promise<{ text: string; item: string }[]> {
   const all = x.page.getByTestId("grid").getByRole("article");
   await all.first().waitFor({ timeout: PAGE_MS });
   // The first cards can still be another list's while the new one loads.

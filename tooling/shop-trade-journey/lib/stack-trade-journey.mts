@@ -5,6 +5,7 @@ import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { BrowserContext, Page, Route } from "playwright-core";
 import { signIn } from "./actor.mts";
+import { CART_AND_CREDITS } from "./cases-cart.mts";
 import { TRADES } from "./cases-trade.mts";
 import { saveRecord, type StepTools } from "./evidence.mts";
 import { inbox, listenToBell } from "./notifications.mts";
@@ -12,7 +13,7 @@ import { renderReport, type RunRecord, type StepRecord } from "./report.mts";
 import { nothingElse, opensBell, panelOf, watchBell, type Context, type Person, type Step } from "./scenarios.mts";
 import { throughSite } from "./stack-email.mts";
 import type { Store } from "./stack-gateway.mts";
-import { isOffer, planFor, tradeCases, type TradeId } from "./stack-plan.mts";
+import { asksPermission, isOffer, planFor, tradeCases, type TradeId } from "./stack-plan.mts";
 import { requireTrade as check, tradePath } from "./stack-intent.mts";
 import { localPicture, loginPictures } from "./stack-purchase.mts";
 import { relayOrigin, relayPath } from "./stack-send.mts";
@@ -90,7 +91,7 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
       setDefaultCACertificates([ca]);
       globalThis.fetch = guardedReads(sites, port, stop);
       try {
-        const scenario = TRADES.find(s => s.id === id)!;
+        const scenario = [...TRADES, ...CART_AND_CREDITS].find(s => s.id === id)!;
         const steps = scenario.steps(c);
         const create = steps.find(s => s.part === "given" && s.asks);
         const act = steps.find(s => s.part === "when");
@@ -162,12 +163,16 @@ const storedNote = "The Shop stored one signed trade. It went from unknown to op
 function actNote(id: TradeId) {
   const { end, permitted } = tradeCases[id];
   if (end === "sold") return "The local relay paid for one mined acceptance. After forced index publication the trade was sold. B paid 1 MANA and now owns the token.";
+  if (end === "given") return "The local relay paid for one mined transfer. After forced index publication B owns the token. No MANA moved.";
+  if (end === "bought") return "The local relay paid for one mined purchase. After forced index publication A owns one new copy of each item. A paid 2 MANA.";
   if (end === "cancelled") return "The local relay paid for one mined cancellation. After forced index publication the trade was cancelled. No MANA or token moved.";
   if (!permitted) return "The local relay paid for one mined permission. Then the Shop stored one signed trade, open after forced index publication. No MANA or token moved.";
   return "The local relay paid for one mined cancellation of the first trade. The second one, for 1.5 MANA, was open after forced index publication.";
 }
 function scopeOf(id: TradeId) {
-  const { seller, buyer, permitted } = tradeCases[id];
+  const { seller, buyer, permitted, end } = tradeCases[id];
+  if (end === "bought") return "Simulated on local forks with disposable accounts and the Marketplace switch on. Setup made two items, " +
+    "funded " + buyer.toUpperCase() + " with 2 MANA and let the Collection Store spend it.";
   return "Simulated on local forks with disposable accounts and the Marketplace switch on. Setup issued one token to " + seller.toUpperCase() +
     ", funded " + buyer.toUpperCase() + " with 1 MANA and enabled " + (permitted ? "both permissions." : "no permission.");
 }
@@ -183,7 +188,7 @@ export function tradeReport(id: TradeId, commit: string, c: Context, title: stri
     uc: id, title, scenario: id, site: "local", commit, note: scope + " " + limits,
     planned: steps.map(({ name, part }) => ({ name, part })), steps: [],
     startedAt: new Date().toISOString(), endedAt: null,
-    windows: [c.a, c.b].map(x => ({ name: x.name, role: x === c[tradeCases[id].seller] ? "seller" : "buyer", address: "" })),
+    windows: [c.a, c.b].map(x => ({ name: x.name, role: x === c[tradeCases[id].seller] ? tradeCases[id].end === "given" ? "sender" : "seller" : tradeCases[id].end === "given" ? "receiver" : "buyer", address: "" })),
   };
   function save() {
     run.note = scope + " " + limits + " Polygon MANA balance reads answered locally with an error ×" + evidence.answered + ".";
@@ -194,7 +199,7 @@ export function tradeReport(id: TradeId, commit: string, c: Context, title: stri
   return {
     folder,
     finish() {
-      check(run.steps.reduce((sum, x) => sum + x.permissions, 0) === Number(!tradeCases[id].permitted));
+      check(run.steps.reduce((sum, x) => sum + x.permissions, 0) === Number(asksPermission(id)));
       run.endedAt = new Date().toISOString();
       save();
     },
@@ -247,7 +252,7 @@ export function tradeReport(id: TradeId, commit: string, c: Context, title: stri
             },
             permission() {
               // Only a case that starts without its permission asks for one, and once.
-              if (tradeCases[id].permitted || run.steps.some(x => x.permissions)) refuse();
+              if (!asksPermission(id) || run.steps.some(x => x.permissions)) refuse();
               row.permissions++;
             },
             permissions: () => row.permissions, dispatched: refuse, sent: refuse,

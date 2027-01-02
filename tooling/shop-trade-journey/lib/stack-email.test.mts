@@ -185,12 +185,12 @@ test("the Sites signer must be disabled and cannot redirect the probe", async t 
   for (status of [200, 307, 401, 500]) await assert.rejects(serverLock(bound.port));
 });
 
-async function withGateway(run: (port: number, reads: LocalReads, ca: Buffer, replaceNode: () => void) => Promise<void>) {
+async function withGateway(run: (port: number, reads: LocalReads, ca: Buffer, replaceNode: () => void) => Promise<void>, items: 1 | 2 = 1) {
   const life = new Lifetime();
   const root = mkdtempSync(resolve(tmpdir(), "lane-"));
   let issuedPort = 0;
   const buyer = fresh(), collection = fresh().address;
-  const reads: LocalReads = { store: { root, buyer, collection } as Store, pictures: 0, refused: 0, signedIn: true };
+  const reads: LocalReads = { store: { root, buyer, collection, items } as Store, pictures: 0, refused: 0, signedIn: true };
   let replaced = false;
   const lookup = (net: keyof typeof pins) => async (method: string) => {
     const { block, chain, hash } = pins[net];
@@ -284,6 +284,17 @@ test("the gateway counts an error for the buyer's balance and serves the one loc
     assert.match(await call(port, ca, path), /^GIF89a/);
     assert.equal(reads.pictures, 1);
   });
+});
+
+test("the second item has a picture only where the collection has one", async () => {
+  const second = (port: number, reads: LocalReads, ca: Buffer, id = "1") => call(port, ca,
+    "/lambdas/collections/contents/urn:decentraland:amoy:collections-v2:" + reads.store.collection.toLowerCase() + ":" + id + "/thumbnail");
+  await withGateway(async (port, reads, ca) => {
+    assert.match(await second(port, reads, ca), /^GIF89a/);
+    assert.match(await second(port, reads, ca, "0"), /^GIF89a/);
+  }, 2);
+  await assert.rejects(withGateway(async (port, reads, ca) => void await second(port, reads, ca)));
+  await assert.rejects(withGateway(async (port, reads, ca) => void await second(port, reads, ca, "2"), 2));
 });
 
 // Use the Sites helpers without its bundler. Only the unrelated JSX icons are stand-ins.

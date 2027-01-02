@@ -162,6 +162,25 @@ test("the trade fixture mints only T and gives only the two marketplace permissi
   assert.throws(() => recipe(actor(1), actor(2), actor(5), { seller: actor(1), buyer: b, permitted: true }));
 });
 
+test("the cart fixture has two items, no copy, and only its buyer's permission for the Store", async () => {
+  const { decodeFunctionData, parseAbi, maxUint256 } = await import("viem");
+  const { AMOY_MANA } = await import("./contracts.mts");
+  const { store } = await import("./stack-store.mts");
+  const a = actor(6), b = actor(7);
+  const cart = recipe(actor(1), actor(2), actor(5), { seller: b, buyer: a, permitted: false, trades: 0, cart: true }, 2);
+  const [permission, ...more] = cart.transactions.slice(plan.transactions.length);
+  assert.deepEqual([permission.from, permission.to, more], [a, AMOY_MANA, []]);
+  const { args } = decodeFunctionData({ abi: parseAbi(["function approve(address,uint256)"]), data: permission.data });
+  assert.deepEqual([args[0].toLowerCase(), args[1]], [store.toLowerCase(), maxUint256]);
+  assert.deepEqual(cart.clear, [a]);
+  // The second item gives the collection another address. Every other case keeps the one it had.
+  assert.notEqual(cart.collection, plan.collection);
+  assert.equal(cart.collection, item(actor(1), 2).collection);
+  assert.equal(plan.collection, item(actor(1)).collection);
+  const names = (data: string) => ["Store 1", "Cap"].map(name => data.includes(Buffer.from("1:w:" + name + ":").toString("hex")));
+  assert.deepEqual([names(plan.transactions[0].data), names(cart.transactions[0].data)], [[true, false], [true, true]]);
+});
+
 test("temporary gas is removed from the two permission senders only after both receipts", async () => {
   const a = actor(6), b = actor(7);
   const plan = recipe(actor(1), actor(2), actor(5), { seller: a, buyer: b, permitted: true });

@@ -5,20 +5,20 @@ import type { Notice } from "./notifications.mts";
 import { AMOY } from "./places.mts";
 import { readOnly } from "./stack-forks.mts";
 import { requireTrade as check, tradePath } from "./stack-intent.mts";
-import { isOffer, planFor, signsTrade, tradeCases, type TradeId } from "./stack-plan.mts";
+import { isOffer, planFor, signsTrade, tradeCases, type End, type TradeId } from "./stack-plan.mts";
 import { relayOrigin, relayPath } from "./stack-send.mts";
 
-const pages: Partial<Record<string, string>> = { listing: "/sell", "permit-items": "/sell", reprice: "/sell", accept: "/bids", remove: "/cancel" };
+const pages: Partial<Record<string, string>> = { listing: "/sell", "permit-items": "/sell", reprice: "/sell", accept: "/bids", remove: "/cancel", transfer: "/transfer" };
+const ownPages: Partial<Record<string, string>> = { withdraw: "/shop/my-items?section=bids", buy: "/shop/cart" };
 type Stop = () => never;
 
 export function tradeSource(id: TradeId, sites: string, collection: string, who: "a" | "b",
     url: string, main: boolean, enabled: boolean, step: number) {
   const part = planFor(id)[step];
   check(enabled && main && part?.actor === who);
-  // A new price takes the old listing down on the page that sells it again. An offer is cancelled from My items.
+  // A new price takes the old listing down on the page that sells it again. An offer is cancelled from My items, and a cart is paid on its own page.
   const suffix = id === "UC-14a" ? "/sell" : pages[part.action] ?? "";
-  check(url === sites + (part.action === "withdraw" ? "/shop/my-items?section=bids"
-    : "/shop/token/" + collection.toLowerCase() + "/1" + suffix));
+  check(url === sites + (ownPages[part.action] ?? "/shop/token/" + collection.toLowerCase() + "/1" + suffix));
   return signsTrade(part.action) ? tradePath : relayPath;
 }
 
@@ -52,7 +52,7 @@ export function tradeRequest(sites: string, path: string, method: string, url: s
   return { headers, body };
 }
 
-export function tradeNotices(id: TradeId, state: "open" | "sold" | "cancelled", sites: string, collection: string, a: Notice[], b: Notice[]) {
+export function tradeNotices(id: TradeId, state: End, sites: string, collection: string, a: Notice[], b: Notice[]) {
   const offer = isOffer(id), sold = state === "sold";
   const [holder, payer] = tradeCases[id].seller === "a" ? [a, b] : [b, a];
   const token = sites + "/shop/contracts/" + collection.toLowerCase() + "/tokens/1";

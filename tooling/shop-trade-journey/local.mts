@@ -38,7 +38,7 @@ try {
     verifyBuilds(revision);
     console.log("Verified Sites and Shop at", revision);
     stage = "fork setup";
-    const store = await startStore({ revision, cache, exclusions }, life, proof, buying, !!client, trade, !!journey);
+    const store = await startStore({ revision, cache, exclusions }, life, proof, buying, !!client, trade, !!journey, looking);
     const reserved = trade ? createServer().listen(0, "127.0.0.1") : undefined;
     let gatewayPort = 0;
     if (reserved) {

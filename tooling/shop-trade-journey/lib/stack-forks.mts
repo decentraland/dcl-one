@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { anchors, cacheFolder, hex, pins, replay, type Network } from "./stack-cache.mts";
 import { forkSource, localEndpoint } from "./stack-source.mts";
 import { writeGate } from "./stack-send.mts";
-import { isTrade, tradeCases, type TradeId } from "./stack-plan.mts";
+import { isTrade, itemsOf, tradeCases, type TradeId } from "./stack-plan.mts";
 import { signedHeaders } from "./signed.mts";
 import { walletDeadline, clockStep, tradePath } from "./stack-intent.mts";
 import { nativeBaseline, addBeacon, tradeSlots, fixtureReads, fundProof, item, provision, type Rpc } from "./stack-store.mts";
@@ -150,7 +150,7 @@ export function requireEmailStore(store: Awaited<ReturnType<typeof startStore>>)
 
 type Options = { cache: string; exclusions: string; revision: string };
 export async function startStore(opts: Options, life: Lifetime, proof = false, buying = false, simulated = false,
-    trade?: TradeId, browserTrade = false) {
+    trade?: TradeId, browserTrade = false, looking = false) {
   if (Object.keys(opts).sort().join() !== "cache,exclusions,revision") throw Error("Invalid stack options");
   if (!opts.revision || opts.revision !== cleanRevision()) throw Error("Wrong stack revision");
   if (browserTrade && !trade) throw Error("Missing browser trade");
@@ -161,10 +161,13 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   const { lane, secret, inboxes } = freshLane(opts.exclusions, simulated);
   if (!proof) secret.fill(0);
   life.own(() => secret.fill(0));
+  if (looking && proof) throw Error("A search can't have a relay");
+  const items = itemsOf(looking ? "UC-35a" : trade);
   const creator = (buying ? lane.actors.a : lane.actors.treasury).address;
-  const fresh = [...lane.addresses, item(creator).collection];
+  const fresh = [...lane.addresses, item(creator, items).collection];
   const given = trade && tradeCases[trade];
-  const holders = given && { seller: lane.actors[given.seller].address, buyer: lane.actors[given.buyer].address, permitted: given.permitted, trades: given.trades };
+  const holders = given && { seller: lane.actors[given.seller].address, buyer: lane.actors[given.buyer].address, permitted: given.permitted, trades: given.trades,
+    cart: given.end === "bought" };
   const slots = trade && holders && tradeSlots(trade, holders, creator);
   const root = life.createRoot();
   const clock = new Set<bigint>();
@@ -194,13 +197,13 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   await sepolia.rpc("anvil_mine", ["0xc", "0x1"]);
   const collection = await provision(amoy.read, change, creator, lane.actors.curator.address,
     owners => disposableWallets(lane.env, owners),
-    holders);
+    holders, items);
   const { b, relay, email } = lane.actors;
   const buyer = email ?? b;
-  if (proof) await fundProof(change, holders?.buyer ?? buyer.address, relay.address);
+  if (proof) await fundProof(change, holders?.buyer ?? buyer.address, relay.address, items);
   setup = false;
   await verify();
-  if (trade) baseline = await nativeBaseline(root, amoy.read, [lane.actors.a, b].map(({ address }) => ({ address, nonce: Number(given?.permitted) })));
+  if (trade) baseline = await nativeBaseline(root, amoy.read, [lane.actors.a, b].map(({ address }) => ({ address, nonce: Number(given?.permitted || (holders?.cart && address === holders.buyer)) })));
   // The Shop takes one ticket for each trade, then one for each publication before the last.
   const passes = given ? Array.from({ length: given.trades + given.publications - 1 }, () => randomBytes(32)) : [];
   const tickets = passes.map(pass => pass.toString("hex"));
@@ -235,7 +238,7 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
     pipe.end(bytes, () => bytes.fill(0));
   }
   Object.freeze(lane.actors);
-  const store = Object.freeze({ root, lane: Object.freeze(lane), buyer, collection, verify,
+  const store = Object.freeze({ root, items, lane: Object.freeze(lane), buyer, collection, verify,
     inboxes: buying || browserTrade ? inboxes : undefined, amoy: amoy.read, sepolia: sepolia.read, gate, supply });
   if (email) {
     emailStores.add(store);
