@@ -1,10 +1,10 @@
 /* The type filters as the Figma "PillIconText": outlined pills with the label always visible,
-   the active one filled White 20 with a Snow label. */
+   the active one filled White 10 with a Snow label. */
 .ProjectFilters {
   display: flex;
   flex-direction: row;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 5px;
   min-width: 0;
   user-select: none;
 }
@@ -19,10 +19,10 @@
   border: 1.5px solid var(--ui-designer-control-border);
   border-radius: 100px;
   background: transparent;
-  color: var(--text-dim);
+  color: var(--neutral-grey-3);
   font-family: inherit;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 400;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -34,8 +34,12 @@
 
 .ProjectFilters .filter.active {
   border-color: transparent;
-  background: var(--ui-designer-control-border-strong);
+  background: var(--ui-designer-control-selected-bg);
   color: var(--ui-designer-text);
+}
+
+.ProjectFilters .filter:not(.active, :hover) svg {
+  color: var(--palette-whiteTransparent-backdrop);
 }
 
 .ProjectFilters .filter svg {

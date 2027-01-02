@@ -26,13 +26,13 @@
 .title {
   display: flex;
   align-items: center;
-  min-height: 56px;
-  margin: 0 0 2px;
+  min-height: 40px;
+  margin: 0;
   color: var(--palette-neutral-softWhite);
   font-family: Inter, Helvetica, Arial, sans-serif;
-  font-size: 3rem;
-  font-weight: 600;
-  line-height: 3.5rem;
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1.25;
   letter-spacing: 0;
 }
 

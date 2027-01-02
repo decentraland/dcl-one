@@ -5,11 +5,13 @@
   width: 100%;
   height: 100%;
   overflow: hidden;
+  gap: 1px;
+  background: var(--black);
   container: assets / inline-size;
 }
 
-/* The three browser tabs, per the Figma "3D Editor Bottom Panel" header: a 54px bar, tabs
-   20px apart with a 24px glyph and an uppercase semibold label, the current one in Snow with a
+/* The browser tabs, per the Figma "bottom-panel-header": a 40px bar, tabs
+   16px apart with a 20px glyph and a 12px uppercase semibold label, the current one in Snow with a
    2px Snow underline on the bar's edge and the rest in Silver. */
 .Assets .Assets-buttons {
   display: flex;
@@ -18,8 +20,7 @@
   align-items: center;
   justify-content: center;
   column-gap: 12px;
-  min-height: 54px;
-  border-bottom: 1px solid var(--base-17);
+  min-height: 40px;
 }
 
 /* The tool groups share the space beside the tabs equally, which keeps the tabs centred; in a
@@ -35,7 +36,7 @@
   flex-wrap: wrap;
   justify-content: center;
   align-self: stretch;
-  column-gap: 20px;
+  column-gap: 16px;
 }
 
 /* Below the width every tool and tab need in one row (Creator Hub's full set), the tools share
@@ -81,8 +82,8 @@
 }
 
 .Assets .Assets-tabs > .tab svg {
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
   flex: none;
 }
 
@@ -91,7 +92,7 @@
 }
 
 .Assets .Assets-tabs > .tab span {
-  font-size: 14px;
+  font-size: 12px;
   font-weight: 600;
   line-height: normal;
   text-transform: uppercase;
@@ -100,22 +101,25 @@
 
 .Assets .Assets-buttons .Assets-buttons-left {
   align-items: center;
-  padding: 8px 9px;
+  padding: 0 10px;
   justify-content: flex-start;
-  gap: 12px;
+  gap: 10px;
 }
 
 .Assets .Assets-buttons .Assets-buttons-left button {
-  margin: 3px;
   display: flex;
   align-items: center;
-  padding: 8px 9px;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
   font-weight: 600;
-  border-radius: 6px;
+  border-radius: 8px;
 }
 
 .Assets .Assets-buttons .Assets-buttons-left .import-button svg {
-  stroke-width: 3;
+  width: 16px;
+  height: 16px;
 }
 
 .Assets .Assets-buttons .Assets-buttons-left .icon-item {
@@ -142,19 +146,18 @@
 }
 
 .Assets .Assets-buttons .Assets-buttons-left .icon-item:hover {
-  background-color: var(--background-gray);
+  background-color: var(--palette-whiteTransparent-subtle);
 }
 
 .Assets .Assets-buttons .Assets-buttons-right {
   display: flex;
   justify-content: flex-end;
   align-items: center;
-  gap: 4px;
-  padding: 8px 12px;
+  gap: 10px;
+  padding: 0 10px;
 }
 
-/* The 32px panel toggles (preview pane, folder tree), per the Figma PreviewToggle and
-   Collapse/Expand Panel states: Silver glyph at rest, a White 10 tint on hover, Blue Dark 2 with a
+/* The 32px preview pane toggle, per the Figma PreviewToggle states: Silver glyph at rest, a White 10 tint on hover, Blue Dark 2 with a
    Snow glyph while on and Blue Dark 3 when that is hovered. */
 .Assets-toggle {
   display: inline-flex;
@@ -190,23 +193,20 @@
   height: 24px;
 }
 
-/* Thumbnail-size slider, per the Figma Scale Slider: a 4px White 20 track with a 10px handle. */
-.Assets .Assets-size {
-  display: flex;
-  align-items: center;
-  margin: 0 4px;
-}
-
-.Assets .Assets-size input[type="range"] {
+/* Thumbnail-size slider, per the Figma Scale Slider: a 4px White 20 track with a 10px handle, at
+   the far end of the search row. */
+.Assets-size {
+  flex: none;
   width: 60px;
   height: 4px;
+  margin: 0 0 0 auto;
   appearance: none;
   border-radius: 100px;
   background: var(--ui-designer-control-border-strong);
   cursor: pointer;
 }
 
-.Assets .Assets-size input[type="range"]::-webkit-slider-thumb {
+.Assets-size::-webkit-slider-thumb {
   width: 10px;
   height: 10px;
   appearance: none;
@@ -214,17 +214,14 @@
   background: var(--neutral-grey-3);
 }
 
-.Assets .Assets-size input[type="range"]:hover::-webkit-slider-thumb,
-.Assets .Assets-size input[type="range"]:active::-webkit-slider-thumb {
+.Assets-size:hover::-webkit-slider-thumb,
+.Assets-size:active::-webkit-slider-thumb {
   background: var(--white);
 }
 
-.Assets .visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
+.Assets-size:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 5px;
 }
 
 .Assets .Assets-buttons .Assets-buttons-right .collapse-toggle {
@@ -237,17 +234,18 @@
   border: none;
   border-radius: 8px;
   background-color: transparent;
-  color: var(--white);
+  color: var(--neutral-grey-3);
   cursor: pointer;
 }
 
 .Assets .Assets-buttons .Assets-buttons-right .collapse-toggle:hover {
   background-color: var(--ui-designer-control-selected-bg);
+  color: var(--white);
 }
 
 .Assets .Assets-buttons .Assets-buttons-right .collapse-toggle svg {
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
 }
 
 .Assets .Assets-body {
@@ -262,6 +260,7 @@
 }
 
 .Assets .Assets-content {
+  container: assets-content / size;
   background: var(--tree-bg-color) !important;
   flex: 1;
   overflow: hidden;
@@ -303,8 +302,10 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px 2px;
+  gap: 10px;
+  min-height: 40px;
+  box-sizing: border-box;
+  padding: 4px 10px;
 }
 
 .Assets-iconButton {
@@ -424,33 +425,33 @@
   display: flex;
   flex: 1 1 120px;
   align-items: center;
-  max-width: 280px;
+  max-width: 364px;
 }
 
 .Assets-search > svg:first-child {
   position: absolute;
   left: 10px;
-  width: 14px;
-  height: 14px;
-  color: var(--base-08);
+  width: 18px;
+  height: 18px;
+  color: var(--palette-neutral-softWhite);
   pointer-events: none;
 }
 
 .Assets-search input {
   width: 100%;
-  height: 28px;
-  padding: 0 28px 0 32px;
-  border: none;
+  height: 32px;
+  padding: 0 28px 0 34px;
+  border: 1.5px solid var(--palette-whiteTransparent-blurry);
   border-radius: 8px;
   outline: none;
-  background-color: var(--gray-0);
-  color: var(--white-gray);
-  font-size: 12px;
-  font-weight: 500;
+  background-color: var(--palette-whiteTransparent-faint);
+  color: var(--white);
+  font-size: 14px;
+  font-weight: 400;
 }
 
 .Assets-search input::placeholder {
-  color: var(--base-08);
+  color: var(--neutral-grey-3);
 }
 
 .Assets-search input:focus {

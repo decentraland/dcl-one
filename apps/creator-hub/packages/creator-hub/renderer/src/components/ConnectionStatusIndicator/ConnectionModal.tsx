@@ -1,13 +1,12 @@
 import { useCallback, useState, useEffect, useRef } from 'react';
-import Button from '/@/atoms/Button';
-import IconButton from '/@/atoms/IconButton';
 import Spinner from '/@/atoms/Spinner';
 import Text from '/@/atoms/Text';
-import { SignalWifiOffIcon, RefreshIcon, CloseIcon } from '/@/atoms/icons-material';
+import { SignalWifiOffIcon, RefreshIcon } from '/@/atoms/icons-material';
 
 import { t } from '/@/modules/store/translation/utils';
 import { useConnectionStatus } from '/@/hooks/useConnectionStatus';
 import { ConnectionStatus } from '/@/lib/connection';
+import { DialogButton } from '/@/components/DialogButton';
 import { Modal } from '../Modals';
 import './modal-styles.css';
 
@@ -69,25 +68,15 @@ export function ConnectionModal({ open, onClose }: ConnectionModalProps) {
     <Modal
       size="tiny"
       open={open}
+      title={t('connection.offline.title')}
+      onClose={(_event, reason) => {
+        if (!reason) onClose();
+      }}
     >
       <div className="ConnectionModal">
-        <div className="CloseButtonContainer">
-          <IconButton
-            aria-label={t('modal.close')}
-            onClick={onClose}
-          >
-            <CloseIcon fontSize="medium" />
-          </IconButton>
-        </div>
         <div className="icon-container">
           <SignalWifiOffIcon className="icon offline" />
         </div>
-        <Text
-          variant="h5"
-          className="title"
-        >
-          {t('connection.offline.title')}
-        </Text>
         <Text
           variant="body1"
           className="message"
@@ -95,31 +84,28 @@ export function ConnectionModal({ open, onClose }: ConnectionModalProps) {
           {t('connection.offline.message')}
         </Text>
         <div className="actions">
-          <Button
-            variant="primary"
-            size="lg"
+          <DialogButton
+            type="button"
+            tone="primary"
             onClick={handleRetry}
             disabled={isDisabled}
-            className="retry-button"
-            startIcon={
-              isChecking ? (
-                <Spinner
-                  ring="wide"
-                  role="progressbar"
-                  size={20}
-                  color="primary"
-                />
-              ) : (
-                <RefreshIcon />
-              )
-            }
           >
+            {isChecking ? (
+              <Spinner
+                aria-hidden
+                ring="wide"
+                size={20}
+                color="inherit"
+              />
+            ) : (
+              <RefreshIcon />
+            )}
             {isChecking
               ? t('connection.offline.checking')
               : cooldown > 0
                 ? `${t('connection.offline.retry')} (${cooldown}s)`
                 : t('connection.offline.retry')}
-          </Button>
+          </DialogButton>
         </div>
       </div>
     </Modal>

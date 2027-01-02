@@ -1,16 +1,9 @@
 .TextArea.Field.SceneInfoInput textarea {
-	resize: none;
+  min-height: 90px;
+  resize: none;
 }
 
-.SceneInfoInput .SceneInfoLabel {
-	gap: 0;
-}
-
-.SceneInfoInput .SceneInfoLabel .MarkdownLink {
-	text-decoration: underline;
-}
-
-.SceneInfoInput .SceneInfoLabel .LoadingContainer {
-	margin-left: 12px;
-	position: relative;
+.SceneCardTitle .LoadingContainer {
+  position: relative;
+  margin-left: 12px;
 }

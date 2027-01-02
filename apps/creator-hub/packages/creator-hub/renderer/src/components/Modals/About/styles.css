@@ -1,26 +1,28 @@
 .AboutModal {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  min-width: 280px;
-  padding: 8px 8px 0 8px;
-  gap: 4px;
+  align-self: center;
+  width: 304px;
+  max-width: 100%;
 }
 
 .AboutModal .AboutModalLogo {
-  width: 56px;
-  height: 56px;
-  margin-bottom: 12px;
+  width: 60px;
+  height: 60px;
+  margin-bottom: 20px;
 }
 
 .AboutModal .AboutModalName {
-  font-weight: 600;
+  font-size: var(--type-h2-semi-size);
+  font-weight: var(--type-h2-semi-weight);
+  line-height: 1.2;
+  white-space: nowrap;
 }
 
 .AboutModal .AboutModalVersion {
-  color: var(--secondary-text);
+  color: var(--palette-neutral-softWhite);
 }
 
-.AboutModal .AboutModalAction {
-  margin-top: 24px;
+.AboutModal > button {
+  margin-top: 50px;
 }

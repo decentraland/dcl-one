@@ -3,11 +3,6 @@
   flex-direction: column;
 }
 
-.UpdateAvailableModal .CloseButtonContainer {
-  display: flex;
-  justify-content: flex-end;
-}
-
 .UpdateAvailableModal .ImageButtonContainer {
   width: 100%;
   display: flex;
@@ -21,17 +16,14 @@
   width: 330px;
 }
 
-.UpdateAvailableModal .actionButton {
-  width: 100%;
-}
-
 .UpdateAvailableModal .ButtonContainer {
-  width: 100%;
-}
-
-.ButtonContainer {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 16px;
   align-items: center;
+  width: 100%;
+}
+
+.UpdateAvailableModal .ButtonContainer > button {
+  width: 100%;
 }

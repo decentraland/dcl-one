@@ -11,6 +11,7 @@ export const WalletField: React.FC<Props> = ({
   onBlur: externalOnBlur,
   onFocus: externalOnFocus,
   onKeyDown: externalOnKeyDown,
+  placeholder = '0x...',
   ...props
 }) => {
   const [wallet, setWallet] = useState<string>(value?.toString() ?? '');
@@ -77,7 +78,7 @@ export const WalletField: React.FC<Props> = ({
     <TextField
       className={cx('WalletField', className)}
       type="text"
-      placeholder="0x..."
+      placeholder={placeholder}
       value={formattedWallet}
       onChange={handleChange}
       onBlur={handleBlur}

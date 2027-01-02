@@ -70,9 +70,35 @@ Feature files: [Manage (LANDs in Creator Hub)](#manage-lands-in-creator-hub), fr
 
 Both UIs are specified in one Figma file, **📗️ Design System | Creator Tools**. Node `20420:50646` is its COVER page. Tokens live on the pages under **Tokens** (Colors, Icons, Typography, Tags / Labels); components and screens live on the section pages, so start from the frame URL for the surface you're changing. A page whose name contains `🟡 Outdated` is superseded: don't pull from it.
 
+**The Annex wins.** The live library is **Design System | Creators Tools Annex** (file key `5ecKgNHjChZEe05LUwKGku`). Where a value in it differs from one recorded below, the Annex value applies; [Annex values](#annex-values) lists the ones the code follows. Its Sidebar is not built: the app keeps its horizontal navigation.
+
 Feature files extend it. **🧰 Integrate LANDs to CH | Creator Tools | 09/26** (file key `albOLmqF5fUwmRJ7CjBulU`, page `💻 High-fi 🟡` `5660:3959`) specifies Manage's LAND surfaces; see [Manage (LANDs in Creator Hub)](#manage-lands-in-creator-hub). The Creator Hub Analytics detail page is drawn in another (file key `DhBtPn56J6ZlPLrTUDufqp`); its frames are listed under [Analytics detail](#analytics-detail). The Creator Fund flow is drawn in the same file; see [Creator Fund (Creator Hub)](#creator-fund-creator-hub).
 
 Read `.ai/skills/figma/SKILL.md` before pulling a frame. It covers the Figma MCP, the Claude-in-Chrome fallback, and syncing palette changes back into this file.
+
+### Annex values
+
+| Element | Annex page | Value | Code |
+| --- | --- | --- | --- |
+| Buttons | Buttons `20705:10837` | dialog 48px, 15 / 700; empty view 46px, 16; page title 40px, 14 / 700, 12px radius; section title and rows 32px, 12 / 600, 8px radius; labels uppercase | Creator Hub `DialogButton` `size` (`dialog`, `lg`, `md`, `sm`), `themes/button-looks.css` |
+| Button tones | Buttons | primary Ruby; secondary White 10, hover White 20; outline an inset 1px White 40; disabled the whole button at 40% | same |
+| Editor button | Buttons | 26px, 6px radius, 10 / 600 uppercase; the outlined one has a White 40 line and no fill | inspector `AddButton` |
+| Page and section title | Section Title Bar `20448:15585` | page: 32 / 700 on a 40px row; section: 24 / 600 on a 32px row; 32px between blocks | Creator Hub `Title` (`level`, `actions`), `ManagePage` |
+| Empty view | Layouts `22195:1573` | 80px icon, title 24 / 600, text 16 / 150%, 24px gaps, one 46px button; the page-size one, for Sign in: title 30, 20px gaps, one outlined 48px button | Creator Hub `ManagePage/EmptyState` (`size`: `section`, `page`), `SignInCard` |
+| Card rows | Cards `20910:7505` | four cards to a row 20px apart, sharing its width; fewer when a card would be under 260px | Creator Hub `ContentCardGrid` |
+| Learn and More cards | Cards `20910:7505` | White 5 fill, White 10 line, 16px radius, title 20 / 600, text 14 Silver on two lines | Creator Hub `ContentCard` |
+| Modal | Modals `21457:14856` | 600px wide, Shadow fill with two glows, White 10 line, 24px radius, padding 48 / 64, title 22 / 600 | Creator Hub `Modals/Modal`, inspector `Modal--glow` |
+| Editor title bar | Title Bar `22373:27214` | 50px on Black, title 18 / 600, 32px buttons with 16px icons and 13 / 700 labels | Creator Hub `EditorPage` |
+| Toolbar | Toolbar `21023:11034` | 36px on Shadow, no line under it, 26px buttons | inspector `Toolbar` (3D and 2D) |
+| Side and bottom panels | Panels `21670:18705` | Charcoal, 1px apart on Black; the 36px tab strips and title bars on Shadow | inspector `--tree-bg-color`, `App`, `EntityHeader` |
+| Panel scrollbar | Panels `21673:47915` | 8px wide, Black 40 handle with a White 60 line | inspector `theme/base.css` |
+| Scene panel | Panels `16374:113939` | tab bar 1px under the title bar; the tips wallet and the scene notes each in a card with a `--gray-0` line, 8px radius, 10px padding | inspector `SceneInspector` |
+| Bottom panel header | Panels | 40px; tabs 12 / 600 uppercase with 20px icons, 16px apart; import button 32px; 1px of Black under it; collapse and expand icons `19435:10614`, `19435:10615`, `15879:351`, `18368:3971` in the DCL ONE Design System file | inspector `Assets`, `Icons/AssetsPanel` |
+| Search fields | Panels | White 5 fill, White 40 line: 32px with 14px text in the bottom panel, 24px with 12px text over the entity trees | inspector `Assets-search`, `Hierarchy` |
+| Asset filters | Panels `21671:46632` | one 40px row: folder toggle 22px, search, 32px pills 5px apart (the active one White 10, the others a White 10 line), thumbnail size slider at the end | inspector `Assets-toolbar`, `Filters`, `TileSizeSlider` |
+| Custom items, empty | Panels `22325:52003` | 80px circle, 24px gap, text 16 / 150% with the tutorial link inline | inspector `CustomAssets` |
+| Asset pack card | Panels | 56px high, Onix, hover Pale Black, 40px picture, name 12 / 600, count 10 | inspector `AssetsCatalog/Themes` |
+| Node button (2D) | Panels `21138:18798`, `21221:41853` | 80 × 70, 8px radius, White 10 line, 5px apart under a "Nodes" title; without a GUI the icon and label are White 20 | inspector `UIDesigner` palette |
 
 ## Pages inventory
 
@@ -162,7 +188,7 @@ A canonical token name is its ui3 name, as the shared token sheets define it ([`
 | `--warning-main` | inspector | `--warning` | `#fe9c2a` | `#fe9c2a` | match |
 | `--danger` | Creator Hub | `--warning` | `#fe9c2a` | `#fe9c2a` | match |
 | `--palette-info-main` | inspector | `--info` | `#2196f3` | `#2196f3` | match |
-| `--tree-bg-color` | inspector | `--panel` | `#161518` (`--base-20`) | `#161518` | match |
+| `--tree-bg-color` | inspector | `--panel-2` | `#242129` (`--base-19`) | `#242129` | match |
 | `--black` | Creator Hub | `--panel` | `#161518` | `#161518` | match |
 | `--ui-designer-panel-bg` | inspector | `--panel-2` | `#242129` (`--base-19`) | `#242129` | match |
 | `--card`, `--darker-gray` | Creator Hub | `--panel-2` | `#242129` | `#242129` | match |
@@ -403,9 +429,9 @@ Inspector tokens that name a role rather than a Figma variable: surfaces, foregr
 | Token | Value | Figma equivalent | Use |
 | --- | --- | --- | --- |
 | `--main-bg-color` | `--vscode-editor-background` → `--background` | — | App/editor background |
-| `--panel` (legacy `--tree-bg-color`) | `--base-20` `#161518` | Neutrals/Shadow | Panels, trees, **dropdown/popover surfaces** |
+| `--panel` | `--base-20` `#161518` | Neutrals/Shadow | The toolbar, tab strips and **dropdown/popover surfaces** |
 | `--modal-content-bg-color` | `#181225` | Modal shell `#181225` (a raw fill, no variable) | Modals |
-| `--panel-2` (legacy `--ui-designer-panel-bg`) | `--base-19` `#242129` | Charcoal `#25212a` (**✱ deviation**, within 1/255) | UI Designer panel frame |
+| `--panel-2` (legacy `--ui-designer-panel-bg`, `--tree-bg-color`) | `--base-19` `#242129` | Charcoal `#25212a` (**✱ deviation**, within 1/255) | The side and bottom panels and their trees, in 3D and 2D |
 | `--ui-designer-control-bg` | `#35333b` | Neutrals/Onix | Inputs/selects/textarea chrome, and UI Designer menus |
 | `--disabled-bg-color` | `#323036` | — | Disabled control fill |
 | `--row-hover-bg` | `rgba(255,255,255,.05)` | Figma's unnamed `#FFFFFF` 5% (no variable); value-identical to `--palette-whiteTransparent-faint` | Hover fill on a list **row**. No stylesheet uses it at present. Deliberately a second near-identical white overlay beside `--ui-designer-control-hover-bg` (6%): that one is UI-Designer-scoped to a segmented cell, and this is a general role, so neither is a mistake — pick by subsystem, not by value |
@@ -454,7 +480,7 @@ Inspector tokens that name a role rather than a Figma variable: surfaces, foregr
 | `--base-17` | `#303031` | — | VS Code ramp |
 | `--base-18` | `#292929` | — | VS Code ramp |
 | `--base-19` | `#242129` | Charcoal `#25212a` (**✱ deviation**, 1/255) | The UI Designer panel through `--panel-2` (legacy `--ui-designer-panel-bg`) |
-| `--base-20` | `#161518` | Neutrals/Shadow | The inspector page and its panels through `--panel` (legacy `--tree-bg-color`); the trees (drift: Figma draws the 3D Hierarchy on Charcoal, which is `--base-19`) |
+| `--base-20` | `#161518` | Neutrals/Shadow | The inspector page and its panels through `--main-bg-color`, and the toolbar and tab strips through `--panel` |
 | `--base-21` | `#000` | Neutrals/Black | Darkest step |
 | `--accent-blue-01` … `--accent-blue-10` | `#75beff` … `#062f4a` | none (VS Code) | The embedded-webview theme; `--accent-blue-05` / `-07` / `-08` are also the blue `Button variant="primary" className="info"`'s fill / hover / pressed, a colour with no Figma counterpart |
 
@@ -983,7 +1009,7 @@ Every literal the Surfaces pages use (Accordion, Background, Cards, Menu, Modals
 | `#C640CD` smart-item icon disc, avatar fill | Brand/Lavender | `--lavender`, `--smart-item-icon-bg-color` | `--lavender` |
 | `rgba(255,255,255,.05)` card rest fill, AccordionEntry hover fill | not a Figma step (unnamed `#FFFFFF` 5%) | `--palette-whiteTransparent-faint` (accordion); `--ui-designer-control-empty-bg` (UI Designer fields) | `--palette-whiteTransparent-faint`, `--transparent-gray-dark` |
 | `rgba(255,255,255,.1)` card border, accordion rules, menu border and rule, secondary button fill, modal close fill | Transparencies/White 10 | `--palette-whiteTransparent-subtle` (aliased by `--ui-designer-control-border`), `--ui-designer-control-selected-bg` | `--palette-whiteTransparent-subtle` (`PublishedProjectCard` paints `--transparent-gray-dark`, White 5) |
-| `rgba(255,255,255,.15)` card hover fill | not a Figma step (unnamed `#FFFFFF` 15%) | `--palette-whiteTransparent-hover` | `--palette-whiteTransparent-hover` (`Tutorials` hovers with `.1`) |
+| `rgba(255,255,255,.15)` card hover fill | not a Figma step (unnamed `#FFFFFF` 15%) | `--palette-whiteTransparent-hover` | `--palette-whiteTransparent-hover` |
 | `rgba(255,255,255,.2)` location divider, Publish split divider | Transparencies/White 20 | `--palette-whiteTransparent-soft` (aliased by `--ui-designer-control-border-strong`) | `--palette-whiteTransparent-soft` |
 | `rgba(255,255,255,.4)` chevrons, kebab glyph, accordion group label, field border | Transparencies/White 40 | `--palette-whiteTransparent-blurry` (aliased by `--ui-designer-checkbox-border`) | `--palette-whiteTransparent-blurry` (`--transparent-gray-light` is .23) |
 | `rgba(255,255,255,.6)` scrollbar handle border, verification expiry text, modal group label, attach label | Transparencies/White 60 | `--palette-whiteTransparent-backdrop` | `--palette-whiteTransparent-backdrop` |
@@ -992,7 +1018,7 @@ Every literal the Surfaces pages use (Accordion, Background, Cards, Menu, Modals
 | `#302C37` page boards | — (Figma presentation only) | not a surface | not a surface |
 | 8px radius (menu row, title-bar buttons) | — | `--shape-borderRadiusMedium` (`--ui-designer-radius-field` is 6px) | `--shape-borderRadiusMedium` (`SceneList` carries the literal) |
 | 12px radius (menu, published thumbnail, CTA buttons, grouped accordion, form fields) | — | `--shape-borderRadiusLarge` (aliased by `--ui-designer-radius-menu`) | `--shape-borderRadiusLarge` (`UserMenu` still carries the literal) |
-| 16px radius (cards, card thumbnails) | — | `--shape-borderRadiusXLarge` | `--shape-borderRadiusXLarge` (`Tutorials` carries the literal) |
+| 16px radius (cards, card thumbnails) | — | `--shape-borderRadiusXLarge` | `--shape-borderRadiusXLarge` |
 | 24px radius (modals) | — | `--shape-borderRadiusXXLarge` | `--shape-borderRadiusXXLarge` (ui2 `Modal` paper is 12px) |
 | 100px pill (kebab, modal close, radio, avatar ring, scrollbar handle) and 9999px (BackCTA, title Tag) | — | `--shape-borderRadiusPill` (100px; 9999px draws the same pill) | `--r-pill` (`EditorPage` and `Title` still carry `100%`) |
 | 34px pill (scene status chip) | — | missing | missing |
@@ -1180,9 +1206,9 @@ Identical to Scene-Card except the meta line is a subtitle (`H7 Regular` Silver,
 
 ### Learn-Video-Card (Cards)
 
-Set `20910:7560`, 2 variants (Default `20910:7561`, Hover `20910:7567`). Size 416 × 383. Read October 27, 2026. Code: main · inspector none · Creator Hub `VideosPage` → `Tutorials` (`.Tutorial`).
+Set `20910:7560`, 2 variants (Default `20910:7561`, Hover `20910:7567`). Size 416 × 383. Read October 27, 2026. Code: main · inspector none · Creator Hub `ContentCard`.
 
-Same chrome as Scene-Card; the thumbnail is the video poster (a placeholder image), 273 tall; title `H4 Semi` Snow "Video Tutorial", one line with an ellipsis; subtitle `H7 Regular` Silver, one paragraph set on two lines by a hard line break; no hover button. Code detail: Creator Hub `.Tutorial` has a 16px radius, transparent rest, hover `rgba(255,255,255,.1)`, padding 12, a 2px `--transparent-gray-light` poster border, a 16px / 500 title and a `#a09ba8` literal — drift on rest fill, hover alpha, padding and type.
+Same chrome as Scene-Card; the thumbnail is the video poster (a placeholder image), 273 tall; title `H4 Semi` Snow "Video Tutorial", one line with an ellipsis; subtitle `H7 Regular` Silver, one paragraph set on two lines by a hard line break; no hover button.
 
 | Variant | State | Fill | Border | Contrast | A11y | Inspector token | Creator Hub token |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1621,7 +1647,7 @@ On `main`, inspector `components/Button` takes `type` (`danger` | `dark` | `blue
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Primary | default | Primary `#FF2D55` | — | Snow | `--primary-main` · `--primary`, ui2 `palette.primary.main` | **Snow on Primary 3.55:1 — fails 4.5:1** (16px / 600 is not large text); Primary vs `#161518` 4.99:1, vs `#16141a` 5.01:1, vs card `#242129` 4.35:1 | `<button>`; 46px target |
 | Primary | hover | Primary Light 1 `#FF6280` | — | Snow | `--palette-primary-light` · `--primary-hover` | **Snow on Primary Light 1 2.80:1 — fails**; fill vs `#161518` 6.33:1 | — |
-| PrimaryBlocked | blocked | Primary, node opacity 20% (fill **and** label: sampled fill a = 0.21, label Snow at 20%) | — | Snow at 20% | `--primary-main` + `opacity: 0.2` · Creator Hub: the global `.hub-button.btn:disabled { opacity: 0.2 }` in `themes/button-looks.css` (user decision), on every house `Button` | disabled, exempt; label 1.50:1 on the 20% fill, 1.85:1 on `#161518`. Code matches: `.btn:disabled { opacity: 0.2 }` dims the whole node, on every variant. | `aria-disabled="true"` |
+| PrimaryBlocked | blocked | Primary, node opacity 20% (fill **and** label: sampled fill a = 0.21, label Snow at 20%) | — | Snow at 20% | `--primary-main` + `opacity: 0.2` · Creator Hub: the global `.hub-button.btn:disabled { opacity: 0.4 }` in `themes/button-looks.css` ([Annex](#annex-values): 40%), on every house `Button` | disabled, exempt; label 1.50:1 on the 20% fill, 1.85:1 on `#161518`. Code matches: `.btn:disabled { opacity: 0.2 }` dims the whole node, on every variant. | `aria-disabled="true"` |
 | Secondary | default | White 10 | — | Snow | `--palette-whiteTransparent-subtle` · White 10 on every `DefaultModal` CANCEL and `TxState` secondary, the password modal and the World Settings CSV buttons (user decision); ✱ the house `Button color="secondary"` elsewhere (the detail page header CANCEL, `UnpublishWorldModal`, `WorldsYourStorageModal` and the app's other dialogs that are not `DefaultModal`) still renders `--dark-gray` `#43404A` (drift) | 13.53:1 on `#161518` (13.50 on `#16141a`) | — |
 | Secondary | hover | White 20 | — | Snow | `--palette-whiteTransparent-soft` · `--palette-whiteTransparent-soft` | 9.44:1 | — |
 | Terciary | default | none | 1.5px White 40 | Snow | `--palette-whiteTransparent-blurry` · `--palette-whiteTransparent-blurry` | border 3.84:1 on `#161518` (3.83 on `#16141a`), passes 3:1 | — |
@@ -4083,7 +4109,6 @@ Code that doesn't follow Figma or these conventions yet. Every row is open: no P
 | Button-Contained-Text (Buttons) | 17 raw ui2 `contained` primary buttons in 14 Creator Hub files hover to ui2's `palette.primary.dark` | Creator Hub | the `packages/ui` work (ui2 theme) | open |
 | Slider (Slider) | Creator Hub's `RangeField` is exported but never imported | `packages/creator-hub/renderer/src/components/RangeField/` | Creator Hub specialist | open |
 | AccordionEntry (Accordion) | Creator Hub's hand-rolled `SettingsAccordion` (13px title, `--mui-palette-divider` top rule) is not an AccordionEntry instance: its board is App Settings → Experimental / Custom `21176:30197`, a local `ConnectDropdown` frame (`H6 Semi` 16, leading chevron, no row, no rule). It stays hand-rolled ([Conventions](#conventions)) | `Modals/AppSettings/Tabs/AiTab` | Creator Hub specialist, after a Match pass | open |
-| Scene-Card (Cards) | Creator Hub's empty-workspace Scenes card (`.no-scenes-card`) is a fixed 768px card while its column is capped at `calc(100% - 256px - 64px)`, so it overlaps the Tutorials column below a 1224px window | `SceneList/styles.css`, `Tutorials/styles.css` | Creator Hub specialist, after a Match pass | open |
 
 ### Figma-side defects (for design)
 

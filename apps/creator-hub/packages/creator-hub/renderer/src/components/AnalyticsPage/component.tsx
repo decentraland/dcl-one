@@ -10,13 +10,13 @@ import { actions as placeAnalyticsActions, selectors } from '/@/modules/store/pl
 import { fetchENSList } from '/@/modules/store/ens';
 import { useAuth } from '/@/hooks/useAuth';
 
-import emptyAnalytics from '/assets/images/analytics-empty.svg';
-
 import { Container } from '../Container';
 import { FiltersBar, SearchField, SelectField, type FilterOption } from '../FiltersBar';
 import { Loader } from '../Loader';
 import { Navbar, NavbarItem } from '../Navbar';
+import { EmptyState } from '../ManagePage/EmptyState';
 import { SignInCard } from '../SignInCard';
+import { Title } from '../Title';
 
 import { PlacesTable } from './PlacesTable';
 import { formatExportDate } from './utils';
@@ -98,10 +98,11 @@ export function AnalyticsPage() {
     <main className="AnalyticsPage">
       <Navbar active={NavbarItem.ANALYTICS} />
       <Container>
-        <Text variant="h3">{t('analytics.header.title')}</Text>
+        <Title value={t('analytics.header.title')} />
         {/* Before the loading branch: with nothing in flight, `idle` is not a wait. */}
         {!isSignedIn && !isSigningIn ? (
           <SignInCard
+            icon="analytics"
             onClickSignIn={signIn}
             title={t('analytics.sign_in.title')}
           />
@@ -109,29 +110,16 @@ export function AnalyticsPage() {
           <Loader size={70} />
         ) : status === 'failed' ? (
           /* Without this a failed request reads as "you have no Places yet". */
-          <div className="EmptyContainer">
-            <Text variant="h5">{t('analytics.error.title')}</Text>
-            <Text
-              variant="body1"
-              className="Description"
-            >
-              {error}
-            </Text>
-          </div>
+          <EmptyState
+            title={t('analytics.error.title')}
+            description={error}
+          />
         ) : places.length === 0 ? (
-          <div className="EmptyContainer">
-            <img
-              src={emptyAnalytics}
-              alt=""
-            />
-            <Text variant="h5">{t('analytics.empty_list.title')}</Text>
-            <Text
-              variant="body1"
-              className="Description"
-            >
-              {t('analytics.empty_list.description')}
-            </Text>
-          </div>
+          <EmptyState
+            icon="analytics"
+            title={t('analytics.empty_list.title')}
+            description={t('analytics.empty_list.description')}
+          />
         ) : (
           <>
             <FiltersBar className="FiltersBar">
@@ -162,15 +150,10 @@ export function AnalyticsPage() {
               </>
             </FiltersBar>
             {visiblePlaces.length === 0 ? (
-              <div className="EmptyContainer">
-                <Text variant="h5">{t('analytics.empty_list.search.title')}</Text>
-                <Text
-                  variant="body1"
-                  className="Description"
-                >
-                  {t('analytics.empty_list.search.description')}
-                </Text>
-              </div>
+              <EmptyState
+                title={t('analytics.empty_list.search.title')}
+                description={t('analytics.empty_list.search.description')}
+              />
             ) : (
               <PlacesTable
                 places={visiblePlaces}

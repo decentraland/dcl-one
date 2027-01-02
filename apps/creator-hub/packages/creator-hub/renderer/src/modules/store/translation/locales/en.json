@@ -295,7 +295,8 @@
     },
     "no_scenes": {
       "title": "Create your first scene",
-      "description": "Unleash your creativity. Start building scenes for your LANDs and Worlds and share with the community. <a>Learn more about creating Scenes.</a>"
+      "description": "Unleash your creativity. Start building scenes for your LANDs and Worlds and share with the community. <a>Learn more about creating Scenes.</a>",
+      "action": "Start building"
     },
     "sort": {
       "name": "Name",
@@ -933,7 +934,7 @@
       "title": "Report an issue",
       "description": {
         "label": "What went wrong?",
-        "placeholder": "Describe what you were doing and what went wrong.",
+        "placeholder": "Describe what you were doing and what went wrong during the process",
         "counter": "{count}/{max}"
       },
       "contact": {
@@ -1076,9 +1077,6 @@
   "option_box": {
     "learn_more": "Learn more"
   },
-  "tutorials": {
-    "title": "Tutorials"
-  },
   "sign_in": {
     "back": "Back",
     "content": {
@@ -1101,29 +1099,22 @@
       "title": "More"
     },
     "cards": {
-      "create": {
-        "title": "Create",
-        "submit_event": {
-          "title": "Submit Event",
-          "description": "Host your own event on Decentraland."
-        },
-        "collections": {
-          "title": "Collections",
-          "description": "Create, review and publish your collections of Wearables and Emotes."
-        }
+      "create_event": {
+        "title": "Create Event",
+        "description": "Host your own event on Decentraland."
       },
-      "manage": {
-        "title": "Manage",
-        "names": {
-          "title": "NAMEs",
-          "description": "Claim your unique name and assign it to your avatar or your parcels."
-        },
-        "land": {
-          "title": "LAND",
-          "description": "Publish Scenes, create Estates and manage permissions of your LAND."
-        }
+      "collections": {
+        "title": "Create Collections",
+        "description": "Create, review and publish your collections of Wearables and Emotes."
       },
-      "open_in_browser": "Open in Browser"
+      "names": {
+        "title": "Claim NAMEs",
+        "description": "Claim your unique name and assign it to your avatar or your parcels."
+      },
+      "land": {
+        "title": "Manage LAND",
+        "description": "Publish Scenes, create Estates and manage permissions of your LAND."
+      }
     }
   },
   "templates": {
@@ -1154,8 +1145,7 @@
     "header": {
       "title": "Learn",
       "videos": "Videos",
-      "docs": "Creator Docs",
-      "more": "More"
+      "docs": "Creator Docs"
     },
     "see_all": "See All",
     "videos": {
@@ -1182,8 +1172,7 @@
       "unpublished": "Not Published"
     },
     "sign_in": {
-      "title": "Hi there!",
-      "description": "Sign In to start managing your Worlds and LANDs.",
+      "title": "Sign in to start managing your Worlds & LANDs.",
       "action": "Sign In"
     },
     "empty_list": {
@@ -1559,7 +1548,7 @@
       "title": "Analytics"
     },
     "sign_in": {
-      "title": "Sign in to see your Places analytics"
+      "title": "Sign in to see your places analytics"
     },
     "empty_list": {
       "title": "No Places to analyse yet",

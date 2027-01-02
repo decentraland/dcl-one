@@ -8,11 +8,29 @@
 .Hierarchy .Hierarchy-search {
   display: flex;
   flex-shrink: 0;
-  padding: 6px 6px 0px 6px;
+  padding: 4px;
 }
 
-.Hierarchy .Hierarchy-search .LeftIcon {
-  color: var(--base-09);
+/* Both entity trees (3D and 2D) share this search field. */
+.Hierarchy .Hierarchy-search .Text.Field .InputContainer,
+.ui-designer-rail-search .Text.Field .InputContainer {
+  height: 24px;
+  background-color: var(--palette-whiteTransparent-faint);
+}
+
+.Hierarchy .Hierarchy-search .Text.Field .InputContainer:not(.hovered, .focused),
+.ui-designer-rail-search .Text.Field .InputContainer:not(.hovered, .focused) {
+  border-color: var(--palette-whiteTransparent-blurry);
+}
+
+.Hierarchy .Hierarchy-search .LeftIcon,
+.ui-designer-rail-search .LeftIcon {
+  color: var(--palette-neutral-softWhite);
+}
+
+.Hierarchy .Hierarchy-search .Text.Field .InputContainer:has(.LeftContent) .input,
+.ui-designer-rail-search .Text.Field .InputContainer:has(.LeftContent) .input {
+  padding-left: 6px;
 }
 
 .Hierarchy .Hierarchy-search .ClearSearch {

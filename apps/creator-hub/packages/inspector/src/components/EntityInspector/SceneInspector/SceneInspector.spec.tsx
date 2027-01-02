@@ -95,6 +95,18 @@ describe('SceneInspector', () => {
   });
 
   describe('when the entity gets its Scene component after the first render', () => {
+    it('should name the field of the tips wallet and say what it is for', () => {
+      renderInspector();
+
+      expect(screen.getByRole('textbox', { name: "Tips Recipient's Wallet" })).toHaveProperty(
+        'placeholder',
+        'Enter a wallet address',
+      );
+      expect(
+        screen.getByText(/beneficiary for transactions sent by your scene visitors/),
+      ).toBeTruthy();
+    });
+
     it('should go from rendering nothing to showing the fields', () => {
       mocks.hasScene = false;
       const { container, rerender } = renderInspector();

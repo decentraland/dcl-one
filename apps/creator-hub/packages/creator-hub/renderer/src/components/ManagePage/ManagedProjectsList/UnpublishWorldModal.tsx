@@ -1,11 +1,10 @@
 import { useState } from 'react';
-import Text from '/@/atoms/Text';
 
 import { useDispatch } from '#store';
 import { unpublishEntireWorld } from '/@/modules/store/management';
 import { t } from '/@/modules/store/translation/utils';
 
-import Button from '/@/atoms/Button';
+import { DialogButton } from '/@/components/DialogButton';
 import { Loader } from '../../Loader';
 import { Modal } from '../../Modals';
 
@@ -36,33 +35,37 @@ export function UnpublishWorldModal({
   return (
     <Modal
       open={!!worldName}
-      className="UnpublishConfirmationModal"
+      size="tiny"
+      title={t('manage.unpublish_world_confirmation.title', {
+        worldName,
+        b: (chunks: string) => <b>{chunks}</b>,
+      })}
       actions={
         <>
-          <Button
-            variant="text"
-            className="hub-button hub-button--secondary"
+          <DialogButton
+            type="button"
+            tone="secondary"
             onClick={onClose}
           >
             {t('modal.cancel')}
-          </Button>
-          <Button
-            variant="text"
-            className="hub-button hub-button--primary"
+          </DialogButton>
+          <DialogButton
+            type="button"
+            tone="primary"
             onClick={unpublish}
             disabled={loading}
           >
-            {loading ? <Loader size={24} /> : t('modal.confirm')}
-          </Button>
+            {loading ? (
+              <Loader
+                size={24}
+                color="inherit"
+              />
+            ) : (
+              t('modal.confirm')
+            )}
+          </DialogButton>
         </>
       }
-    >
-      <Text variant="h5">
-        {t('manage.unpublish_world_confirmation.title', {
-          worldName,
-          b: (chunks: string) => <b>{chunks}</b>,
-        })}
-      </Text>
-    </Modal>
+    />
   );
 }

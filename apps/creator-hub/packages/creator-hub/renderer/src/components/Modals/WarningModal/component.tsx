@@ -1,13 +1,10 @@
 import { useState, useCallback, useEffect } from 'react';
-import Button from '/@/atoms/Button';
 import Checkbox from '/@/atoms/Checkbox';
-import Text from '/@/atoms/Text';
 
 import { t } from '/@/modules/store/translation/utils';
 import { useSettings } from '/@/hooks/useSettings';
-import { Modal } from '../index';
-
-import './styles.css';
+import { DialogButton } from '/@/components/DialogButton';
+import { Modal } from '../Modal';
 
 interface Props {
   open: boolean;
@@ -46,41 +43,34 @@ export function WarningModal({ open, onClose }: Props) {
     <Modal
       size="tiny"
       open={open}
-    >
-      <div className="WarningModal">
-        <Text variant="h5">{t('modal.warning.title')}</Text>
-        <Text
-          variant="body1"
-          className="message"
-        >
-          {t('modal.warning.message')}
-        </Text>
-        <div className="CheckboxContainer">
-          <Checkbox
-            checked={dontShowAgain}
-            onChange={setDontShowAgain}
-          >
-            {t('modal.warning.dont_show_again')}
-          </Checkbox>
-        </div>
-        <div className="ButtonContainer">
-          <Button
-            variant="outline"
-            className="actionButton"
+      title={t('modal.warning.title')}
+      subtitle={t('modal.warning.message')}
+      actions={
+        <>
+          <DialogButton
+            type="button"
+            tone="secondary"
             onClick={() => onClose()}
           >
             {t('modal.warning.cancel')}
-          </Button>
-          <Button
-            variant="primary"
-            className="actionButton"
+          </DialogButton>
+          <DialogButton
+            type="button"
+            tone="primary"
             onClick={handleContinue}
             disabled={isLoading}
           >
             {t('modal.warning.continue')}
-          </Button>
-        </div>
-      </div>
+          </DialogButton>
+        </>
+      }
+    >
+      <Checkbox
+        checked={dontShowAgain}
+        onChange={setDontShowAgain}
+      >
+        {t('modal.warning.dont_show_again')}
+      </Checkbox>
     </Modal>
   );
 }

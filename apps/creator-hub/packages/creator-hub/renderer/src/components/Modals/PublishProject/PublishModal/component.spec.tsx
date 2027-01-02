@@ -1,9 +1,14 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+
+import { flatten } from '/@/modules/store/translation/flatten';
+import { en } from '/@/modules/store/translation/locales';
+import { setCurrentLocale } from '/@/modules/store/translation/utils';
 
 import { PublishModal } from '.';
 
 describe('PublishModal', () => {
+  beforeAll(() => setCurrentLocale('en', flatten(en)));
   afterEach(cleanup);
 
   describe('when the step has no previous step', () => {
@@ -17,7 +22,7 @@ describe('PublishModal', () => {
           <p>Fields</p>
         </PublishModal>,
       );
-      expect(screen.queryByRole('button', { name: 'back' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
     });
   });
 
@@ -34,7 +39,7 @@ describe('PublishModal', () => {
           <p>Fields</p>
         </PublishModal>,
       );
-      fireEvent.click(screen.getByRole('button', { name: 'back' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Back' }));
       expect(onBack).toHaveBeenCalledTimes(1);
     });
   });

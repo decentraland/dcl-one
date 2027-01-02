@@ -25,8 +25,3 @@
 .ManagedProjectsList .LoadMoreContainer .LoadMore:disabled {
   color: rgba(255, 255, 255, 0.38);
 }
-
-.UnpublishConfirmationModal {
-  max-width: 500px;
-  margin: 0 auto;
-}

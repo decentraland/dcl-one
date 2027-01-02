@@ -1,5 +1,7 @@
 import React, { useCallback } from 'react';
-import { TextArea } from '../../../ui';
+import { Block } from '../../../Block';
+import { Label, TextArea } from '../../../ui';
+import { InfoTooltip } from '../../../ui/InfoTooltip';
 import { useAppDispatch, useAppSelector } from '../../../../redux/hooks';
 import {
   getSceneInfoContent,
@@ -29,29 +31,44 @@ const SceneInfoInput: React.FC = () => {
   }, []);
 
   return (
-    <TextArea
-      className="SceneInfoInput"
-      label={
-        <span className="SceneInfoLabel">
-          Scene Info Panel (supports <span className="MarkdownLink">markdown</span>)
-          {sceneInfo.isLoading && (
-            <span className="LoadingContainer">
-              <Loading
-                dimmer={false}
-                size="mini"
-              />
-            </span>
-          )}
-        </span>
-      }
-      value={sceneInfo.content}
-      onFocus={handleSceneInfoRefresh}
-      onChange={handleSceneInfoChange}
-      onBlur={handleSceneInfoSave}
-      placeholder="Add markdown content to display in the Scene Info panel. Supports headings, lists, links, images, videos and more."
-      rows={6}
-      error={sceneInfo.error || undefined}
-    />
+    <Block className="SceneCard">
+      <Label
+        className="SceneCardTitle"
+        keepCase
+        text={
+          <>
+            Scene Notes
+            <InfoTooltip
+              text="The notes show in the Scene Info panel. They support markdown: headings, lists, links, images, videos and more."
+              type="help"
+              label="About the scene notes"
+            />
+            {sceneInfo.isLoading && (
+              <span className="LoadingContainer">
+                <Loading
+                  dimmer={false}
+                  size="mini"
+                />
+              </span>
+            )}
+          </>
+        }
+      />
+      <p className="SceneCardHelp">
+        Use this field to leave notes about your scene if it is going to be used as a Template by
+        other creators.
+      </p>
+      <TextArea
+        className="SceneInfoInput"
+        aria-label="Scene Notes"
+        value={sceneInfo.content}
+        onFocus={handleSceneInfoRefresh}
+        onChange={handleSceneInfoChange}
+        onBlur={handleSceneInfoSave}
+        placeholder="Write your notes here"
+        error={sceneInfo.error || undefined}
+      />
+    </Block>
   );
 };
 

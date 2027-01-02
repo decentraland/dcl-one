@@ -295,7 +295,8 @@
     },
     "no_scenes": {
       "title": "创建您的第一个场景",
-      "description": "释放您的创造力。开始为您的土地和世界建立场景，并与社区分享。<a>了解有关创建场景的更多信息。</a>"
+      "description": "释放您的创造力。开始为您的土地和世界建立场景，并与社区分享。<a>了解有关创建场景的更多信息。</a>",
+      "action": "开始建造"
     },
     "sort": {
       "name": "名称",
@@ -457,7 +458,7 @@
     "delete_project": {
       "title": "您确定要从「我的场景」中删除 {title} 吗？",
       "files_checkbox": "也从我的电脑中删除场景文件",
-      "files_warning": "您的场景文件将从您的电脑中永久删除，您将无法再次访问此场景。"
+      "files_warning": "从电脑中删除场景文件是永久性的，您将无法再次访问此场景。"
     },
     "rename_folder": {
       "title": "重命名文件夹",
@@ -933,7 +934,7 @@
       "title": "报告问题",
       "description": {
         "label": "出了什么问题？",
-        "placeholder": "描述你当时在做什么以及出了什么问题。",
+        "placeholder": "描述你当时在做什么，以及过程中出了什么问题",
         "counter": "{count}/{max}"
       },
       "contact": {
@@ -1076,9 +1077,6 @@
   "option_box": {
     "learn_more": "了解更多"
   },
-  "tutorials": {
-    "title": "教程"
-  },
   "sign_in": {
     "back": "後退",
     "content": {
@@ -1101,29 +1099,22 @@
       "title": "更多"
     },
     "cards": {
-      "create": {
-        "title": "创建",
-        "submit_event": {
-          "title": "提交事件",
-          "description": "在 Decentraland 上舉辦您自己的活動。"
-        },
-        "collections": {
-          "title": "收藏",
-          "description": "创建、审核并发布你的可穿戴设备和表情收藏。"
-        }
+      "create_event": {
+        "title": "创建活动",
+        "description": "在 Decentraland 上舉辦您自己的活動。"
       },
-      "manage": {
-        "title": "管理",
-        "names": {
-          "title": "名字",
-          "description": "领取你的独特名字，并将其分配给你的头像或地块。"
-        },
-        "land": {
-          "title": "土地",
-          "description": "发布场景，创建庄园并管理你的土地权限。"
-        }
+      "collections": {
+        "title": "创建收藏",
+        "description": "创建、审核并发布你的可穿戴设备和表情收藏。"
       },
-      "open_in_browser": "在浏览器中打开"
+      "names": {
+        "title": "领取名字",
+        "description": "领取你的独特名字，并将其分配给你的头像或地块。"
+      },
+      "land": {
+        "title": "管理土地",
+        "description": "发布场景，创建庄园并管理你的土地权限。"
+      }
     }
   },
   "templates": {
@@ -1154,8 +1145,7 @@
     "header": {
       "title": "学习",
       "videos": "视频",
-      "docs": "创作者文档",
-      "more": "更多"
+      "docs": "创作者文档"
     },
     "see_all": "查看全部",
     "videos": {
@@ -1182,8 +1172,7 @@
       "unpublished": "未发布"
     },
     "sign_in": {
-      "title": "你好！",
-      "description": "登录以开始管理您的世界和 LAND。",
+      "title": "登录以开始管理您的 World 和 LAND。",
       "action": "登录"
     },
     "empty_list": {

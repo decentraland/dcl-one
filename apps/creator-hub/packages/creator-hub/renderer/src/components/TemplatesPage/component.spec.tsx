@@ -15,9 +15,6 @@ vi.mock('../Navbar', async importOriginal => ({
   ...(await importOriginal<object>()),
   Navbar: ({ active }: { active: string }) => <div data-testid="navbar">{active}</div>,
 }));
-vi.mock('../Tutorials', () => ({
-  TutorialsWrapper: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
 
 describe('TemplatesPage', () => {
   beforeAll(() => {

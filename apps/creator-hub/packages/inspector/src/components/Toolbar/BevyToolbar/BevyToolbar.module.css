@@ -9,7 +9,6 @@
   height: 36px;
   padding: 0 4px 0 10px;
   background-color: var(--base-20);
-  border-bottom: 1px solid var(--palette-neutral-onyx);
 }
 
 /* Equal halves around the run controls put them at the bar's centre; a half that

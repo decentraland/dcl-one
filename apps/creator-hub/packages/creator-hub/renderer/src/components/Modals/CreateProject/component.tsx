@@ -1,16 +1,16 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useId, useState } from 'react';
 import IconButton from '/@/atoms/IconButton';
 import { FolderIcon } from '/@/atoms/icons-material';
 import Spinner from '/@/atoms/Spinner';
 import Text from '/@/atoms/Text';
-import TextField from '/@/atoms/TextField';
 
 import { t } from '/@/modules/store/translation/utils';
 
 import { useWorkspace } from '/@/hooks/useWorkspace';
 
+import { DialogButton } from '/@/components/DialogButton';
+import { FormTextInput } from '/@/components/TextInput';
 import { PublishModal as Modal } from '../PublishProject/PublishModal';
-import Button from '/@/atoms/Button';
 
 import type { Props, Value } from './types';
 
@@ -18,6 +18,8 @@ import './styles.css';
 
 export function CreateProject({ open, initialValue, onClose, onSubmit }: Props) {
   const { validateProjectPath, selectNewProjectPath } = useWorkspace();
+  const nameId = useId();
+  const pathId = useId();
   const [value, setValue] = useState<Value>(initialValue);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -65,20 +67,20 @@ export function CreateProject({ open, initialValue, onClose, onSubmit }: Props) 
       open={open}
       title={t('modal.create_project.title')}
       onClose={onClose}
-      size="medium"
+      size="tiny"
       actions={
         <>
-          <Button
-            variant="text"
-            className="hub-button hub-button--secondary"
+          <DialogButton
+            type="button"
+            tone="secondary"
             data-testid="create-project-modal-cancel-button"
             onClick={onClose}
           >
             {t('modal.cancel')}
-          </Button>
-          <Button
-            variant="text"
-            className="hub-button hub-button--primary"
+          </DialogButton>
+          <DialogButton
+            type="button"
+            tone="primary"
             data-testid="create-project-modal-create-button"
             onClick={handleSubmit}
             disabled={loading || !!error}
@@ -86,13 +88,13 @@ export function CreateProject({ open, initialValue, onClose, onSubmit }: Props) 
             {loading ? (
               <Spinner
                 size={20}
-                color="primary"
+                color="inherit"
                 role="progressbar"
               />
             ) : (
               t('modal.create_project.actions.create')
             )}
-          </Button>
+          </DialogButton>
         </>
       }
     >
@@ -101,21 +103,31 @@ export function CreateProject({ open, initialValue, onClose, onSubmit }: Props) 
         data-testid="create-project-modal"
       >
         <div className="CreateProjectFormControl">
-          <Text variant="body1">{t('modal.create_project.fields.name')}</Text>
-          <TextField
+          <label
+            className="CreateProjectLabel"
+            htmlFor={nameId}
+          >
+            {t('modal.create_project.fields.name')}
+          </label>
+          <FormTextInput
             className="CreateProjectField"
-            tone="neutral"
             fullWidth
+            id={nameId}
             data-testid="create-project-modal-name-input"
             value={value.name}
             onChange={handleChange('name')}
             onBlur={validate}
           />
-          <Text variant="body1">{t('modal.create_project.fields.path')}</Text>
-          <TextField
+          <label
+            className="CreateProjectLabel"
+            htmlFor={pathId}
+          >
+            {t('modal.create_project.fields.path')}
+          </label>
+          <FormTextInput
             className="CreateProjectField"
-            tone="neutral"
             fullWidth
+            id={pathId}
             data-testid="create-project-modal-path-input"
             value={value.path}
             onChange={handleChange('path')}

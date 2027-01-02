@@ -1,7 +1,7 @@
 .TriggerEventContainer > .content {
   padding: 12px;
-  border-radius: 4px;
-  border: 1px solid #303031;
+  border-radius: 8px;
+  border: 1px solid var(--gray-0);
   background: var(--tree-bg-color);
 }
 

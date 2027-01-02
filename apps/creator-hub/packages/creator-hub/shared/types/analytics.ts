@@ -400,10 +400,6 @@ export type Events = {
     title: string;
     url: string;
   };
-  'Open Tutorial': {
-    video_id: string;
-    title: string;
-  };
   // The matched route pattern, never the path: a path can hold a world name or a place id.
   'Page Viewed': {
     page: string;

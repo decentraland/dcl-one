@@ -3,8 +3,6 @@
   flex-direction: row;
   height: 100%;
   min-height: 0;
-  border-top: 0.1px solid;
-  border-color: var(--border-gray);
 }
 
 .ProjectView .with-context-menu {
@@ -16,8 +14,7 @@
   flex-direction: column;
   flex: none;
   min-height: 0;
-  border-right: 0.1px solid var(--border-gray);
-  border-left: 0.1px solid var(--border-gray);
+  border-right: 1px solid var(--base-21);
 }
 
 .ProjectView > .Tree-View.collapsed {
@@ -30,10 +27,9 @@
   align-items: center;
   gap: 2px;
   padding: 6px 6px 4px 12px;
-  color: var(--neutral-grey-4);
-  font-size: 10px;
+  color: var(--neutral-grey-3);
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
@@ -84,7 +80,7 @@
 }
 
 .ProjectView .Assets-toolbar .ProjectFilters {
-  flex: none;
+  flex: 0 1 auto;
 }
 
 .ProjectView-scroll {

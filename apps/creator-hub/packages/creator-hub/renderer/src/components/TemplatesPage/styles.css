@@ -1,5 +1,5 @@
-.TemplatesPage .template-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
+.TemplatesPage .content {
+  flex: 1;
+  min-width: 0;
+  padding-bottom: 32px;
 }

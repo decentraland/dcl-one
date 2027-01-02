@@ -53,7 +53,7 @@ describe('MobileQRCode', () => {
   it('should close from the close button, from Escape and from a press on the backdrop', () => {
     const { onClose } = renderModal();
 
-    fireEvent.click(screen.getByRole('button', { name: 'close' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(onClose).toHaveBeenCalledTimes(1);
     pressEscape();
     expect(onClose).toHaveBeenCalledTimes(2);

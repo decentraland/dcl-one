@@ -82,24 +82,26 @@ code {
   height: 100%;
 }
 
+/* The panels sit 1px apart. The resize library also takes a press up to 5px beside a handle, so
+   the thin line stays easy to grab. */
 .App .horizontal-handle {
-  width: 5px;
+  width: 1px;
   background-color: var(--base-21);
   transition: background-color 0.2s ease;
 }
 
-.App .horizontal-handle:hover,
+.App .horizontal-handle[data-resize-handle-state="hover"],
 .App .horizontal-handle[data-resize-handle-active] {
   background-color: var(--primary-main);
 }
 
 .App .vertical-handle {
-  height: 5px;
+  height: 1px;
   background-color: var(--base-21);
   transition: background-color 0.2s ease;
 }
 
-.App .vertical-handle:hover,
+.App .vertical-handle[data-resize-handle-state="hover"],
 .App .vertical-handle[data-resize-handle-active] {
   background-color: var(--primary-main);
 }

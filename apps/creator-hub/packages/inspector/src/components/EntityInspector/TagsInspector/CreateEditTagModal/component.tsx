@@ -60,11 +60,11 @@ const CreateEditTagModal = withSdk<Props>(({ open, onClose, sdk, editingTag, onT
     <Modal
       isOpen={open}
       onRequestClose={onClose}
-      className="CreateEditTagModal"
+      className="CreateEditTagModal Modal--glow"
       overlayClassName="CreateEditTagModalOverlay"
     >
-      <div className="content">
-        <h2 className="title">{editingTag ? 'Edit tag' : 'Create tag'}</h2>
+      <div className="ModalBody ModalBody--message">
+        <h2 className="ModalTitle">{editingTag ? 'Edit tag' : 'Create tag'}</h2>
         <div>
           <TextField
             size="large"
@@ -75,24 +75,23 @@ const CreateEditTagModal = withSdk<Props>(({ open, onClose, sdk, editingTag, onT
           />
           <div className="warning">{isDuplicatedTag && 'This tag already exists'}</div>
         </div>
-      </div>
-
-      <div className="actions">
-        <Button
-          variant="primary"
-          size="lg"
-          onClick={editingTag ? handleSaveTag : handleCreateTag}
-          disabled={isDuplicatedTag}
-        >
-          {editingTag ? 'Save tag' : 'Create tag'}
-        </Button>
-        <Button
-          variant="secondary"
-          size="lg"
-          onClick={onClose}
-        >
-          Cancel
-        </Button>
+        <div className="ModalActions">
+          <Button
+            variant="secondary"
+            size="lg"
+            onClick={onClose}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            size="lg"
+            onClick={editingTag ? handleSaveTag : handleCreateTag}
+            disabled={isDuplicatedTag}
+          >
+            {editingTag ? 'Save tag' : 'Create tag'}
+          </Button>
+        </div>
       </div>
     </Modal>
   );

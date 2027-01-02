@@ -65,88 +65,91 @@ const WorldsYourStorageModal: React.FC<Props> = React.memo(
         size="small"
         className="WorldsYourStorageModal"
       >
-        <Text className="TotalStorage">
-          <span>{t('modal.worlds_storage.total_available_storage')}</span>
-          <span className="Mbs">
-            {formatSize(Number(stats.maxAllowedSpace) - Number(stats.usedSpace))}
-          </span>
-        </Text>
-        <div className="Asset">
-          <div className="Texts">
-            <span className="Name">{t('modal.worlds_storage.mana')}</span>
-            <span className="Subtitle">{t('modal.worlds_storage.mana_earn_storage')}</span>
-            {accountHoldings && mbsFromAccountHoldings && mbsFromAccountHoldings.manaMbs > 0 ? (
-              <span className="Amount">
-                <CheckCircleIcon className="CheckIcon" />
-                {t('modal.worlds_storage.mana_holdings', {
-                  mbs: mbsFromAccountHoldings.manaMbs,
-                  owned: Math.trunc(accountHoldings.ownedMana),
-                })}
-              </span>
-            ) : null}
+        {/* One block, so the rules keep their width and the margins collapse in the column of the body. */}
+        <div>
+          <Text className="TotalStorage">
+            <span>{t('modal.worlds_storage.total_available_storage')}</span>
+            <span className="Mbs">
+              {formatSize(Number(stats.maxAllowedSpace) - Number(stats.usedSpace))}
+            </span>
+          </Text>
+          <div className="Asset">
+            <div className="Texts">
+              <span className="Name">{t('modal.worlds_storage.mana')}</span>
+              <span className="Subtitle">{t('modal.worlds_storage.mana_earn_storage')}</span>
+              {accountHoldings && mbsFromAccountHoldings && mbsFromAccountHoldings.manaMbs > 0 ? (
+                <span className="Amount">
+                  <CheckCircleIcon className="CheckIcon" />
+                  {t('modal.worlds_storage.mana_holdings', {
+                    mbs: mbsFromAccountHoldings.manaMbs,
+                    owned: Math.trunc(accountHoldings.ownedMana),
+                  })}
+                </span>
+              ) : null}
+            </div>
+            <LinkButton
+              href={ACCOUNT_URL}
+              label={t('modal.worlds_storage.mana_buy')}
+              trackingAction="Click Buy MANA"
+            />
           </div>
-          <LinkButton
-            href={ACCOUNT_URL}
-            label={t('modal.worlds_storage.mana_buy')}
-            trackingAction="Click Buy MANA"
-          />
-        </div>
-        <hr className="Separator" />
-        <div className="Asset">
-          <div className="Texts">
-            <span className="Name">{t('modal.worlds_storage.lands')}</span>
-            <span className="Subtitle">{t('modal.worlds_storage.lands_earn_storage')}</span>
-            {accountHoldings && mbsFromAccountHoldings && mbsFromAccountHoldings.landMbs > 0 ? (
-              <span className="Amount">
-                <CheckCircleIcon className="CheckIcon" />
-                {t('modal.worlds_storage.lands_holdings', {
-                  mbs: mbsFromAccountHoldings.landMbs,
-                  owned: accountHoldings.ownedLands,
-                })}
-              </span>
-            ) : null}
+          <hr className="Separator" />
+          <div className="Asset">
+            <div className="Texts">
+              <span className="Name">{t('modal.worlds_storage.lands')}</span>
+              <span className="Subtitle">{t('modal.worlds_storage.lands_earn_storage')}</span>
+              {accountHoldings && mbsFromAccountHoldings && mbsFromAccountHoldings.landMbs > 0 ? (
+                <span className="Amount">
+                  <CheckCircleIcon className="CheckIcon" />
+                  {t('modal.worlds_storage.lands_holdings', {
+                    mbs: mbsFromAccountHoldings.landMbs,
+                    owned: accountHoldings.ownedLands,
+                  })}
+                </span>
+              ) : null}
+            </div>
+            <LinkButton
+              href={MARKETPLACE_WEB_URL + '/lands'}
+              label={t('modal.worlds_storage.lands_buy')}
+              trackingAction="Click Buy LAND"
+            />
           </div>
-          <LinkButton
-            href={MARKETPLACE_WEB_URL + '/lands'}
-            label={t('modal.worlds_storage.lands_buy')}
-            trackingAction="Click Buy LAND"
-          />
-        </div>
-        <hr className="Separator" />
-        <div className="Asset">
-          <div className="Texts">
-            <span className="Name">{t('modal.worlds_storage.names')}</span>
-            <span className="Subtitle">{t('modal.worlds_storage.names_earn_storage')}</span>
-            {accountHoldings && mbsFromAccountHoldings && mbsFromAccountHoldings.nameMbs > 0 ? (
-              <span className="Amount">
-                <CheckCircleIcon className="CheckIcon" />
-                {t('modal.worlds_storage.names_holdings', {
-                  mbs: mbsFromAccountHoldings.nameMbs,
-                  owned: accountHoldings.ownedNames,
-                })}
-              </span>
-            ) : null}
+          <hr className="Separator" />
+          <div className="Asset">
+            <div className="Texts">
+              <span className="Name">{t('modal.worlds_storage.names')}</span>
+              <span className="Subtitle">{t('modal.worlds_storage.names_earn_storage')}</span>
+              {accountHoldings && mbsFromAccountHoldings && mbsFromAccountHoldings.nameMbs > 0 ? (
+                <span className="Amount">
+                  <CheckCircleIcon className="CheckIcon" />
+                  {t('modal.worlds_storage.names_holdings', {
+                    mbs: mbsFromAccountHoldings.nameMbs,
+                    owned: accountHoldings.ownedNames,
+                  })}
+                </span>
+              ) : null}
+            </div>
+            <LinkButton
+              href={CLAIM_NAME_URL}
+              label={t('modal.worlds_storage.names_buy')}
+              trackingAction="Click Buy NAME"
+            />
           </div>
-          <LinkButton
-            href={CLAIM_NAME_URL}
-            label={t('modal.worlds_storage.names_buy')}
-            trackingAction="Click Buy NAME"
-          />
+          <Text className="Proposal">
+            <InfoIcon className="InfoIcon" />
+            <span>{t('modal.worlds_storage.proposal')}</span>{' '}
+            <Button
+              className="LearnMore"
+              variant="text"
+              onClick={() => {
+                analytics.track('Worlds Your Storage Modal Action', { action: 'Click Learn More' });
+                misc.openExternal(WORLDS_STORAGE_PROPOSAL_URL);
+              }}
+            >
+              {t('modal.worlds_storage.learn_more')}
+            </Button>
+          </Text>
         </div>
-        <Text className="Proposal">
-          <InfoIcon className="InfoIcon" />
-          <span>{t('modal.worlds_storage.proposal')}</span>{' '}
-          <Button
-            className="LearnMore"
-            variant="text"
-            onClick={() => {
-              analytics.track('Worlds Your Storage Modal Action', { action: 'Click Learn More' });
-              misc.openExternal(WORLDS_STORAGE_PROPOSAL_URL);
-            }}
-          >
-            {t('modal.worlds_storage.learn_more')}
-          </Button>
-        </Text>
       </Modal>
     );
   },

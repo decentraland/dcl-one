@@ -5,8 +5,8 @@ import { actions } from '/@/modules/store/editor';
 import { analytics } from '#preload';
 import { useDispatch } from '#store';
 import { t } from '/@/modules/store/translation/utils';
+import { DialogButton } from '/@/components/DialogButton';
 import { Modal } from '..';
-import Button from '/@/atoms/Button';
 import LogoDCLSVG from '/assets/images/logo-dcl.svg';
 import type { Props } from './types';
 
@@ -88,21 +88,21 @@ export function InstallClient({ open, onClose }: Props) {
           {t('modal.install_client.title')}
         </Text>
         <div className="Actions">
-          <Button
-            className="hub-button hub-button--primary"
+          <DialogButton
+            type="button"
+            tone="primary"
             onClick={handleDownload}
-            startIcon={icon}
           >
+            {icon}
             {text}
-          </Button>
-          <Button
-            variant="outline"
-            className="hub-button hub-button--secondary hub-button--outlined"
-            fullWidth
+          </DialogButton>
+          <DialogButton
+            type="button"
+            tone="secondary"
             onClick={handleDismiss}
           >
             {t('modal.install_client.cancel')}
-          </Button>
+          </DialogButton>
         </div>
       </div>
     </Modal>

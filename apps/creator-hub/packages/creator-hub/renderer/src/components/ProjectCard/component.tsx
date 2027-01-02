@@ -21,8 +21,6 @@ export function ProjectCard({
   content,
   dropdownOptions,
   action,
-  width = 256,
-  height = 240,
   publishedAt = 0,
   onClick,
   status,
@@ -49,7 +47,6 @@ export function ProjectCard({
       className="ProjectCard"
       data-testid={dataTestId}
       onClick={onClick}
-      style={{ width: `${width}px`, height: `${height}px` }}
     >
       <Overlay status={status} />
       <div className="thumbnail">

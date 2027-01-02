@@ -2,15 +2,102 @@
   animation: none;
 }
 
-.paper {
-  --overlay-text-dim: var(--dcl-silver);
+/* Figma ch-modal. Each width is the body's 64px sides around the content it holds. */
+.paper.paper {
+  --dialog-surface: var(--modal-glow);
+  --dialog-shadow: none;
+  --modal-radius: var(--shape-borderRadiusXXLarge);
+  --overlay-text: var(--palette-neutral-softWhite);
+
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 32px);
+  overflow: hidden;
+  border: 1px solid var(--white-10);
 }
 
-.paper.large {
-  --dialog-width: 980px;
+.tiny { --dialog-width: 600px; }
+.small { --dialog-width: 800px; }
+.medium { --dialog-width: 980px; }
+.large { --dialog-width: 1060px; }
+
+/* ch-modal/parts/title-bar */
+.titleBar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 50px;
+  padding: 0 16px 0 24px;
+  border-bottom: 1px solid var(--white-10);
+  background: var(--palette-blackTransparent-soft);
 }
 
-.paper > div > button[aria-label="close"],
-.paper > div > button[aria-label="back"] {
-  color: var(--icon-btn-ink);
+.barTitle {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--type-h4-semi-size);
+  font-weight: var(--type-h4-semi-weight);
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.barButton.barButton {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  background: var(--palette-whiteTransparent-faint);
+  color: var(--palette-neutral-softWhite);
+  font-size: 22px;
+}
+
+.barButton.barButton:hover:not(:disabled) {
+  background: var(--palette-whiteTransparent-soft);
+}
+
+.close {
+  margin-left: auto;
+}
+
+.body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 32px;
+  min-height: 0;
+  padding: 48px 64px;
+  overflow: hidden auto;
+}
+
+.title {
+  margin: 0;
+  font-size: var(--type-h3-semi-size);
+  font-weight: var(--type-h3-semi-weight);
+  line-height: 1.25;
+}
+
+.subtitle {
+  margin: 0;
+  color: var(--gray);
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.actions {
+  display: flex;
+  flex: none;
+  gap: 24px;
+}
+
+.actions > * {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* input-semi-transparent, the text box of a modal */
+.body :global(.TextInput) > div {
+  background: var(--white-10);
 }

@@ -239,6 +239,10 @@
   --toast: #3d3b43;
   --toast-text: #ffffff;
   --modal: #181225;
+  /* Figma "Gradients/Modal Glow Dark": two Mythic glows, at the top right and along the bottom. */
+  --modal-glow:
+    radial-gradient(62% 45% at 92% -12%, rgba(255, 75, 237, 0.3), rgba(255, 75, 237, 0)),
+    radial-gradient(85% 30% at 50% 112%, rgba(255, 75, 237, 0.42), rgba(255, 75, 237, 0)), var(--bg);
   --page-shade: linear-gradient(
     180deg,
     rgb(0 0 0 / 52%) 0%,

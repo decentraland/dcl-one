@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { GeneralCustomItem } from '@dcl/one-ui';
 import { useDrag } from 'react-dnd';
 import { cx } from '../../lib/utils/cx';
 import { scrollOnWheel } from '../../lib/utils/wheel';
@@ -13,6 +14,7 @@ import { deleteCustomAsset, setAssetToRename } from '../../redux/data-layer';
 import { AssetsTab } from '../../redux/ui/types';
 import { selectAssetsTab } from '../../redux/ui';
 import { AssetSearchField } from '../AssetSearchField';
+import { TileSizeSlider } from '../Assets/TileSize';
 import { useAssetSelection, useIsAssetSelected } from '../AssetBrowserPreview';
 import { openCustomAssetContextMenu } from './ContextMenu/ContextMenu';
 import { CustomAssetContextMenu } from './ContextMenu/CustomAssetContextMenu';
@@ -79,22 +81,20 @@ const CustomAssetItem: React.FC<CustomAssetItemProps> = ({
 const EmptyCustomAssets = () => {
   return (
     <div className="custom-assets-empty">
-      <div className="custom-assets-empty-card">
-        <div className="custom-assets-empty-content">
-          <i className="icon-custom-assets" />
-          <p>
-            Create custom items by selecting one or more entities, then choosing “
-            <strong>Create Custom Item</strong>” from the right-click menu.
-          </p>
-        </div>
+      <span className="custom-assets-empty-icon">
+        <GeneralCustomItem aria-hidden />
+      </span>
+      <p>
+        Create custom items by selecting one or more entities, then choosing “
+        <strong>Create Custom Item</strong>” from the right-click menu.{' '}
         <a
           href="https://www.youtube.com/watch?v=7cGLu8P7dso"
           target="_blank"
           rel="noopener noreferrer"
         >
-          WATCH TUTORIAL
+          Watch tutorial <span aria-hidden>→</span>
         </a>
-      </div>
+      </p>
     </div>
   );
 };
@@ -159,7 +159,7 @@ export function CustomAssets({ onAddToFilesystem }: CustomAssetsProps) {
       <div className="Assets-toolbar">
         <AssetSearchField
           value={search}
-          placeholder="Search custom items"
+          label="Search custom items"
           onChange={setSearch}
         />
         {search && (
@@ -167,6 +167,7 @@ export function CustomAssets({ onAddToFilesystem }: CustomAssetsProps) {
             {visibleAssets.length} of {customAssets.length} items
           </span>
         )}
+        <TileSizeSlider />
       </div>
       {visibleAssets.length === 0 ? (
         <div className="custom-assets-no-results">No custom items match your search.</div>

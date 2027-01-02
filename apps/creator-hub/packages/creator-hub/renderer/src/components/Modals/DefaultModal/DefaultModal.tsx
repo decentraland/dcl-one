@@ -1,12 +1,8 @@
 import { useId, type ReactNode } from 'react';
-import Dialog from '/@/atoms/Dialog';
-import IconButton from '/@/atoms/IconButton';
-import { CloseIcon } from '/@/atoms/icons-material';
-
-import { t } from '/@/modules/store/translation/utils';
 
 import { DialogButton } from '../../DialogButton';
 import { Loader } from '../../Loader';
+import { Modal } from '../Modal';
 
 import styles from './DefaultModal.module.css';
 
@@ -41,78 +37,65 @@ export function DefaultModal({
   initialFocus = 'secondary',
   corner = 'close',
 }: Props) {
-  const titleId = useId();
   const bodyId = useId();
   const busy = primary?.state === 'busy';
 
   return (
-    <Dialog
-      bare
+    <Modal
       open={open}
-      onClose={onClose}
-      width={700}
-      className={styles.paper}
-      backdropClassName={styles.backdrop}
-      aria-labelledby={titleId}
+      size="tiny"
+      title={title}
+      hideClose={corner === 'none'}
+      onClose={() => onClose()}
       aria-describedby={body ? bodyId : undefined}
+      actions={
+        (secondary || primary) && (
+          <>
+            {secondary && (
+              <DialogButton
+                type="button"
+                tone="secondary"
+                autoFocus={initialFocus === 'secondary'}
+                disabled={busy}
+                onClick={secondary.onClick}
+              >
+                {secondary.label}
+              </DialogButton>
+            )}
+            {primary && (
+              <DialogButton
+                type="button"
+                tone="primary"
+                disabled={primary.state !== 'idle'}
+                onClick={primary.onClick}
+              >
+                {busy ? (
+                  <Loader
+                    size={24}
+                    color="inherit"
+                  />
+                ) : (
+                  primary.label
+                )}
+              </DialogButton>
+            )}
+          </>
+        )
+      }
     >
-      <div className={styles.frame}>
-        {corner === 'close' && (
-          <IconButton
-            className={styles.close}
-            aria-label={t('modal.close')}
-            onClick={onClose}
-          >
-            <CloseIcon />
-          </IconButton>
-        )}
-        <div className={styles.content}>
-          <h2
-            id={titleId}
-            className={styles.title}
-          >
-            {title}
-          </h2>
-          {(body || children) && (
-            <div className={styles.group}>
-              {body && (
-                <div
-                  id={bodyId}
-                  className={styles.body}
-                >
-                  {body}
-                </div>
-              )}
-              {children}
+      {(body || children) && (
+        <div className={styles.group}>
+          {body && (
+            <div
+              id={bodyId}
+              className={styles.body}
+            >
+              {body}
             </div>
           )}
-          {(secondary || primary) && (
-            <div className={styles.actions}>
-              {secondary && (
-                <DialogButton
-                  type="button"
-                  tone="secondary"
-                  autoFocus={initialFocus === 'secondary'}
-                  disabled={busy}
-                  onClick={secondary.onClick}
-                >
-                  {secondary.label}
-                </DialogButton>
-              )}
-              {primary && (
-                <DialogButton
-                  type="button"
-                  tone="primary"
-                  disabled={primary.state !== 'idle'}
-                  onClick={primary.onClick}
-                >
-                  {busy ? <Loader size={24} /> : primary.label}
-                </DialogButton>
-              )}
-            </div>
-          )}
+          {children}
         </div>
-      </div>
-    </Dialog>
+      )}
+    </Modal>
   );
 }

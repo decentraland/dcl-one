@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { MdChevronLeft as BackIcon, MdChevronRight as ChevronIcon } from 'react-icons/md';
 import { cx } from '../../../lib/utils/cx';
 import { AssetSearchField } from '../../AssetSearchField';
+import { TileSizeSlider } from '../../Assets/TileSize';
 import { Dropdown } from '../../ui/Dropdown';
 import type { Props } from './types';
 
@@ -19,7 +20,7 @@ const Header: React.FC<Props> = ({
   onSearch,
 }) => {
   const isMainHeader = !search && !selectedTheme && !selectedCategory;
-  const placeholder = selectedTheme ? `Search ${selectedTheme.name}` : 'Search Asset Packs';
+  const searchLabel = selectedTheme ? `Search ${selectedTheme.name}` : 'Search Asset Packs';
 
   const goToPacks = () => {
     onSearch('');
@@ -64,7 +65,7 @@ const Header: React.FC<Props> = ({
         <AssetSearchField
           className="assets-catalog-header-search"
           value={search}
-          placeholder={placeholder}
+          label={searchLabel}
           onChange={onSearch}
           debounceMs={300}
         />
@@ -75,6 +76,7 @@ const Header: React.FC<Props> = ({
           value={selectedCategory ?? ALL_CATEGORIES}
           onChange={event => onChangeCategory((event.target.value as string) || undefined)}
         />
+        <TileSizeSlider />
       </div>
       {!isMainHeader && (
         <nav

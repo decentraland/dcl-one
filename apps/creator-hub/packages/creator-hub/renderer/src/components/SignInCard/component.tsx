@@ -1,35 +1,23 @@
-import React from 'react';
-import Button from '/@/atoms/Button';
-import Text from '/@/atoms/Text';
 import { t } from '/@/modules/store/translation/utils';
-import './styles.css';
+
+import { EmptyState, type EmptyStateIcon } from '../ManagePage/EmptyState';
 
 type Props = {
+  icon: EmptyStateIcon;
   onClickSignIn: () => void;
   /** Why this page needs an account, in its own words. */
   title: string;
 };
 
-const SignInCard: React.FC<Props> = ({ onClickSignIn, title }) => {
+export function SignInCard({ icon, onClickSignIn, title }: Props) {
   return (
-    <div className="Card SignInCard">
-      <div className="CardContent CenteredContent">
-        <Text
-          className="CardTitle"
-          variant="h6"
-        >
-          {title}
-        </Text>
-        <Button
-          className="SignInButton"
-          variant="primary"
-          onClick={onClickSignIn}
-        >
-          {t('manage.sign_in.action')}
-        </Button>
-      </div>
+    <div className="SignInCard">
+      <EmptyState
+        icon={icon}
+        size="page"
+        title={title}
+        action={{ label: t('manage.sign_in.action'), variant: 'tertiary', onClick: onClickSignIn }}
+      />
     </div>
   );
-};
-
-export { SignInCard };
+}

@@ -3,20 +3,27 @@
   flex-direction: column;
   align-items: stretch;
   gap: var(--s-3);
-  padding: var(--s-2) 0 var(--s-3);
+  padding: 0 0 var(--s-3);
   text-align: left;
   font-size: 12px;
   font-weight: 400;
 }
 
-/* The name row: type icon, entity name and its actions. */
+/* The panel's title bar: type icon, entity name and its actions. */
 .EntityHeader .TitleWrapper {
   display: flex;
   flex-direction: row;
   align-items: center;
   gap: var(--s-2);
-  min-height: 22px;
-  padding: 0 10px;
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 4px 10px;
+  background-color: var(--base-20);
+}
+
+/* The scene has no more to say here: its tab bar follows, 1px below. */
+.EntityHeader:has(> .TitleWrapper:only-child) {
+  padding-bottom: 1px;
 }
 
 .EntityHeader .TypeIcon {
@@ -48,7 +55,10 @@
 }
 
 .EntityHeader > .title {
-  padding: 0 10px;
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 4px 10px;
+  background-color: var(--base-20);
 }
 
 .EntityHeader .Title .EditTitleWrapper {

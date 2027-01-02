@@ -4,9 +4,7 @@ export type Tutorial = {
   list: string;
 };
 
-// Single source of truth for the tutorial videos shown on both the Scenes-page
-// sidebar (Tutorials) and the Learn page videos section. Update it here and
-// both surfaces update.
+// The videos of the Learn page.
 export const tutorials: Tutorial[] = [
   {
     id: 'tK5-fyBVnK0',

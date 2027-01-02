@@ -145,10 +145,10 @@ describe('ReportIssue', () => {
       expect(link.querySelector('[aria-hidden]')?.textContent).toBe(' →');
     });
 
-    it('should leave the counter blank', () => {
+    it('should show the counter before the description has the focus', () => {
       renderDialog();
       fireEvent.blur(description());
-      expect(counter().textContent).toBe('');
+      expect(counter().textContent).toBe('0/4096');
     });
 
     it('should use one native textarea that never sizes itself', () => {
@@ -214,12 +214,12 @@ describe('ReportIssue', () => {
       expect(description().getAttribute('aria-describedby')).toBe(counter().id);
     });
 
-    it('should blank the counter again once it loses focus', () => {
+    it('should keep the counter once it loses focus', () => {
       renderDialog();
       fireEvent.focus(description());
       type(description(), 'Publishing failed');
       fireEvent.blur(description());
-      expect(counter().textContent).toBe('');
+      expect(counter().textContent).toBe('17/4096');
     });
   });
 

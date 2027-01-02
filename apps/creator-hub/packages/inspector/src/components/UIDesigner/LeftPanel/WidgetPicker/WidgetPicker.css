@@ -2,7 +2,7 @@
   max-height: 320px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  background: var(--tree-bg-color);
+  background: var(--panel);
   border: 1px solid var(--ui-designer-control-border);
   border-radius: 6px;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);

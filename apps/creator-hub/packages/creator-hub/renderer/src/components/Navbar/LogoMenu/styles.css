@@ -28,23 +28,36 @@
 
 /* The surface of the ui3 Menu. */
 .LogoMenu {
-  --overlay-surface: var(--card);
-  --overlay-radius: 8px;
+  --overlay-surface: var(--palette-neutral-onyx);
+  --overlay-radius: 12px;
+  --overlay-shadow:
+    inset 0 0 0 1px var(--palette-whiteTransparent-subtle),
+    0 4px 8px var(--palette-blackTransparent-blurry);
   --popover-min-width: 200px;
 }
 
 /* The list takes the opacity of the surface, so a reader sees when the surface is fully shown. */
 .LogoMenu [role="menu"] {
   opacity: inherit;
+  padding: 10px 0;
 }
 
 .LogoMenu [role="menuitem"] {
-  font-size: 14px;
-  letter-spacing: 0.00938em;
-  padding: 8px 16px;
-  gap: 8px;
+  width: auto;
+  min-height: 38px;
+  margin: 0 10px;
+  padding: 0 10px;
+  gap: 10px;
+  border-radius: 8px;
+  color: var(--palette-neutral-softWhite);
+  font-size: 0.75rem;
+  line-height: 1;
 }
 
 .LogoMenu .LogoMenuSubmenuItem {
   justify-content: space-between;
+}
+
+.LogoMenu [role="menuitem"]:hover {
+  background-color: var(--dark-gray);
 }

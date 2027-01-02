@@ -17,8 +17,8 @@ test.describe.configure({ mode: 'serial' });
  * The Analytics page while signed out. `status` starts at `idle` and the fetch is
  * gated on being signed in, so the page used to render a spinner that nothing
  * would ever resolve. Covered here rather than in a component test because the
- * card's styles moved out of `ManagePage`, and only a real render proves they
- * still apply.
+ * card takes its styles from `ManagePage`, and only a real render proves they
+ * apply on this page.
  */
 test.describe('analytics (signed out)', { tag: '@offline' }, () => {
   test.beforeAll(async () => {
@@ -67,24 +67,23 @@ test.describe('analytics (signed out)', { tag: '@offline' }, () => {
     await page.waitForSelector('main.AnalyticsPage', { state: 'visible' });
 
     await page.waitForSelector(SIGN_IN_CARD, { state: 'visible' });
-    expect(await page.locator(`${SIGN_IN_CARD} .SignInButton`).isVisible()).toBe(true);
+    expect(await page.locator(`${SIGN_IN_CARD} button`).isVisible()).toBe(true);
     expect(await page.locator(LOADER).count(), 'a spinner with nothing in flight').toBe(0);
   });
 
   test('tells the creator what signing in is for', async () => {
-    expect(await page.locator(`${SIGN_IN_CARD} .CardTitle`).innerText()).toMatch(/analytics/i);
+    expect(await page.locator(`${SIGN_IN_CARD} h2`).innerText()).toMatch(/analytics/i);
   });
 
   /*
-   * The card's CSS was scoped `.ManagePage .Card ...` when it lived under that page.
-   * Now that both pages render it, the rules hang off `.SignInCard` — if that rewrite
-   * missed, the card renders unstyled here and every assertion above still passes.
+   * The card is the Manage page's empty view. If its styles did not reach this page, the button
+   * renders unstyled here and every assertion above still passes.
    */
   test('keeps its styling outside ManagePage', async () => {
-    const padding = await page
-      .locator(SIGN_IN_CARD)
-      .evaluate(el => getComputedStyle(el).paddingTop);
+    const height = await page
+      .locator(`${SIGN_IN_CARD} button`)
+      .evaluate(el => getComputedStyle(el).height);
 
-    expect(padding).toBe('64px');
+    expect(height).toBe('48px');
   });
 });

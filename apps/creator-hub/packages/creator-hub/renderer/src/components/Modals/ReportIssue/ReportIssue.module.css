@@ -6,7 +6,7 @@
 .form {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 24px;
 }
 
 .form .label {
@@ -37,7 +37,12 @@
 .form .logsOption {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+}
+
+.form .logsLabel {
+  gap: 12px;
+  font-size: 0.875rem;
 }
 
 .form .helpLink {
@@ -46,9 +51,12 @@
   font-size: 0.875rem;
   font-weight: 600;
   line-height: normal;
+  text-decoration: none;
+}
+
+.form .helpLink:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
-  text-decoration-thickness: 1px;
 }
 
 .form .helpLink:focus-visible {
@@ -56,15 +64,15 @@
   outline-offset: 2px;
 }
 
-.form .description.description.description {
-  padding: 14px 6px 14px 16px;
+.form .description.description.description > div {
+  padding: 12px 6px 12px 16px;
 }
 
 .form .description textarea {
   box-sizing: border-box;
-  height: 140px;
-  min-height: 140px;
-  max-height: max(140px, calc(100vh - 794px));
+  height: 144px;
+  min-height: 144px;
+  max-height: max(144px, calc(100vh - 794px));
   padding-right: 4px;
   overflow-y: auto;
   resize: vertical;
@@ -72,7 +80,7 @@
 
 @media (max-height: 900px) {
   .form .description textarea {
-    max-height: max(140px, calc(100vh - 714px));
+    max-height: max(144px, calc(100vh - 714px));
   }
 }
 
@@ -121,10 +129,14 @@
   font-weight: var(--type-h8-regular-weight);
   line-height: normal;
   letter-spacing: var(--type-h8-regular-letter-spacing);
-  color: var(--palette-neutral-softWhite);
+  color: var(--dcl-silver);
   font-variant-numeric: tabular-nums;
 }
 
-.form .counter[data-state="over"] {
+.form .counter[data-over] {
   color: var(--error);
+}
+
+.form .description.description.description > div:focus-within {
+  box-shadow: inset 0 0 0 2px var(--palette-neutral-softWhite);
 }

@@ -1,151 +1,115 @@
+import { useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
-import { cx } from '/@/lib/cx';
-import Button from '/@/atoms/Button';
-import Text from '/@/atoms/Text';
+import { LinkIcon } from '/@/atoms/icons-material';
 import { t } from '/@/modules/store/translation/utils';
 import { tutorials } from '/@/modules/tutorials';
 import { openLearnResource } from '/@/lib/openLearnResource';
 
 import { Container } from '../Container';
+import { ContentCard, ContentCardGrid } from '../ContentCard';
+import { DialogButton } from '../DialogButton';
+import { DocumentationIcon } from '../Icons';
+import { LearnTab, LearnTabs } from '../LearnTabs';
 import { Navbar, NavbarItem } from '../Navbar';
-import { Image } from '../Image';
+import { Title } from '../Title';
+
 import styles from './component.module.css';
 
-import './styles.css';
+const DOCS = [
+  { url: 'https://docs.decentraland.org/creator/', title: "Let's build the metaverse together" },
+  {
+    url: 'https://docs.decentraland.org/creator/scenes-sdk7/getting-started/sdk-101',
+    title: 'About SDK',
+  },
+  {
+    url: 'https://docs.decentraland.org/creator/scenes-sdk7/getting-started/dev-workflow',
+    title: 'Development Workflow',
+  },
+  {
+    url: 'https://docs.decentraland.org/creator/wearables/wearables-overview/',
+    title: 'Wearable Overview',
+  },
+  {
+    url: 'https://docs.decentraland.org/creator/emotes/emotes-overview/',
+    title: 'Emotes Overview',
+  },
+  {
+    url: 'https://docs.decentraland.org/creator/wearables-and-emotes/manage-collections/creating-collection/',
+    title: 'Creating a Collection',
+  },
+];
 
-function Video(props: { id: string; list: string; title: string }) {
-  const url = `https://youtu.be/${props.id}?list=${props.list}`;
-  return (
-    <div
-      className="link"
-      onClick={() => openLearnResource('learn', 'video', props.title, url)}
-    >
-      <div className="thumbnail-wrapper">
-        <Image
-          src={`https://img.youtube.com/vi/${props.id}/0.jpg`}
-          alt={props.title}
-        />
-      </div>
-      <span className="title">{props.title}</span>
-    </div>
-  );
-}
+const MORE = [
+  { url: 'https://studios.decentraland.org/', title: 'Decentraland Studios' },
+  {
+    url: 'https://studios.decentraland.org/resources?sdk_version=SDK7&resource_type=Scene',
+    title: 'Example Scenes',
+  },
+  { url: 'https://docs.decentraland.org/contributor/', title: 'Open Protocol Docs' },
+];
 
-function Link(props: { url: string; title: string }) {
-  return (
-    <div
-      className="link"
-      onClick={() => openLearnResource('learn', 'doc', props.title, props.url)}
-    >
-      <i className="icon" />
-      <span className="title">{props.title}</span>
-    </div>
-  );
+function linkCards(links: { url: string; title: string }[], icon: ReactNode) {
+  return links.map(({ url, title }) => (
+    <ContentCard
+      key={url}
+      external
+      icon={icon}
+      title={title}
+      onClick={() => openLearnResource('learn', 'doc', title, url)}
+    />
+  ));
 }
 
 export function LearnPage() {
   const navigate = useNavigate();
+  const [tab, setTab] = useState(LearnTab.VIDEOS);
+  const showVideos = tab === LearnTab.VIDEOS;
+
   return (
     <main className="LearnPage">
       <Navbar active={NavbarItem.LEARN} />
       <Container>
-        <div className="content">
-          <Text
-            variant="h3"
-            className={styles.title}
-          >
-            {t('learn.header.title')}
-          </Text>
-          <div className="sections">
-            <div className="section videos">
-              <div
-                className="header clickable"
-                onClick={() => navigate('/learn/videos')}
-              >
-                <i className="image"></i>
-                <span className="title">{t('learn.header.videos')}</span>
-              </div>
-              <div className="content">
-                {tutorials.map(video => (
-                  <Video
-                    key={video.id}
-                    id={video.id}
-                    list={video.list}
-                    title={video.title}
-                  />
-                ))}
-              </div>
-              <Button
-                className={cx('see-all', styles.seeAll)}
-                variant="text"
-                onClick={() => navigate('/learn/videos')}
-              >
-                {t('learn.see_all')}
-              </Button>
-            </div>
-            <div className="section docs">
-              <div
-                className="header clickable"
-                onClick={() => navigate('/learn/docs')}
-              >
-                <i className="image"></i>
-                <span className="title">{t('learn.header.docs')}</span>
-              </div>
-              <div className="content">
-                <Link
-                  url="https://docs.decentraland.org/creator/"
-                  title="Let's build the metaverse together"
-                />
-                <Link
-                  url="https://docs.decentraland.org/creator/scenes-sdk7/getting-started/sdk-101"
-                  title="About SDK"
-                />
-                <Link
-                  url="https://docs.decentraland.org/creator/scenes-sdk7/getting-started/dev-workflow"
-                  title="Development Workflow"
-                />
-                <Link
-                  url="https://docs.decentraland.org/creator/wearables/wearables-overview/"
-                  title="Wearable Overview"
-                />
-                <Link
-                  url="https://docs.decentraland.org/creator/emotes/emotes-overview/"
-                  title="Emotes Overview"
-                />
-                <Link
-                  url="https://docs.decentraland.org/creator/wearables-and-emotes/manage-collections/creating-collection/"
-                  title="Creating a Collection"
-                />
-              </div>
-              <Button
-                className={cx('see-all', styles.seeAll)}
-                variant="text"
-                onClick={() => navigate('/learn/docs')}
-              >
-                {t('learn.see_all')}
-              </Button>
-            </div>
-            <div className="section more">
-              <div className="header">
-                <i className="image"></i>
-                <span className="title">{t('learn.header.more')}</span>
-              </div>
-              <div className="content">
-                <Link
-                  url="https://studios.decentraland.org/"
-                  title="Decentraland Studios"
-                />
-                <Link
-                  url="https://studios.decentraland.org/resources?sdk_version=SDK7&resource_type=Scene"
-                  title="Example Scenes"
-                />
-                <Link
-                  url="https://docs.decentraland.org/contributor/"
-                  title="Open Protocol Docs"
-                />
-              </div>
-            </div>
+        <div className={styles.content}>
+          <Title value={t('learn.header.title')} />
+          <div className={styles.bar}>
+            <LearnTabs
+              value={tab}
+              onChange={setTab}
+            />
+            <DialogButton
+              type="button"
+              tone="outline"
+              size="sm"
+              aria-label={`${t('learn.see_all')}: ${t(showVideos ? 'learn.header.videos' : 'learn.header.docs')}`}
+              onClick={() => navigate(showVideos ? '/learn/videos' : '/learn/docs')}
+            >
+              {t('learn.see_all')}
+            </DialogButton>
           </div>
+          <ContentCardGrid>
+            {showVideos ? (
+              tutorials.map(({ id, list, title }) => (
+                <ContentCard
+                  key={id}
+                  title={title}
+                  imageUrl={`https://img.youtube.com/vi/${id}/mqdefault.jpg`}
+                  onClick={() =>
+                    openLearnResource(
+                      'learn',
+                      'video',
+                      title,
+                      `https://youtu.be/${id}?list=${list}`,
+                    )
+                  }
+                />
+              ))
+            ) : (
+              <>
+                {linkCards(DOCS, <DocumentationIcon />)}
+                {linkCards(MORE, <LinkIcon />)}
+              </>
+            )}
+          </ContentCardGrid>
         </div>
       </Container>
     </main>

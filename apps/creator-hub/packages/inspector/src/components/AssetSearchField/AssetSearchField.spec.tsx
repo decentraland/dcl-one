@@ -18,7 +18,7 @@ describe('when the search is reset from outside while a keystroke is still debou
     const { rerender } = render(
       <AssetSearchField
         value="tree"
-        placeholder="Search"
+        label="Search"
         onChange={onChange}
         debounceMs={300}
       />,
@@ -27,7 +27,7 @@ describe('when the search is reset from outside while a keystroke is still debou
     rerender(
       <AssetSearchField
         value=""
-        placeholder="Search"
+        label="Search"
         onChange={onChange}
         debounceMs={300}
       />,

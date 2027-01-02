@@ -10,10 +10,6 @@
   letter-spacing: 0;
 }
 
-.addButton.addButton :global(.hub-button):disabled {
-  opacity: 0.2;
-}
-
 .addButton.addButton :global(.hub-button.btn) svg {
   font-size: 23.14px;
   margin: -2.57px;

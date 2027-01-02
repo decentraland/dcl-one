@@ -1,8 +1,3 @@
-export enum LearnTab {
-  VIDEOS = 'videos',
-  DOCS = 'docs',
-}
-
 export type LearnVideo = {
   id: string;
   list?: string;

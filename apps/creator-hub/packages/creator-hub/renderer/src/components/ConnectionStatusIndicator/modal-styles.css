@@ -3,14 +3,6 @@
   flex-direction: column;
   align-items: center;
   text-align: center;
-  padding: 0 24px 24px;
-}
-
-.ConnectionModal .CloseButtonContainer {
-  display: flex;
-  justify-content: flex-end;
-  width: 100%;
-  margin-bottom: 8px;
 }
 
 .ConnectionModal .icon-container {
@@ -36,13 +28,9 @@
   color: var(--danger);
 }
 
-.ConnectionModal .title {
-  margin-bottom: 12px;
-}
-
 .ConnectionModal .message {
-  color: var(--secondary-text);
-  line-height: 1.6;
+  color: var(--gray);
+  line-height: 1.5;
   margin-bottom: 24px;
 }
 
@@ -51,22 +39,4 @@
   flex-direction: column;
   gap: 12px;
   width: 100%;
-}
-
-.ConnectionModal .retry-button {
-  --brand-cta: var(--dcl);
-  --btn-icon-margin: 0 0 0 -4px;
-
-  width: 100%;
-}
-
-/* The icon before the label is 22px and goes 4px into the left padding (--btn-icon-margin). */
-.ConnectionModal .retry-button.btn svg {
-  font-size: 22px;
-}
-
-/* The disabled primary button keeps a light brand fill. */
-.ConnectionModal .retry-button:disabled {
-  background: #f8919d;
-  color: #fee9ec;
 }

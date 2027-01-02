@@ -149,10 +149,6 @@
   margin-left: 0;
 }
 
-.addButtons.addButtons.addButtons :global(.hub-button:disabled) {
-  opacity: 0.2;
-}
-
 .results {
   position: absolute;
   z-index: 2;

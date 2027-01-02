@@ -25,6 +25,7 @@ import { useAuth } from '/@/hooks/useAuth';
 
 import { Container } from '../Container';
 import { Loader } from '../Loader';
+import { EmptyState } from '../ManagePage/EmptyState';
 import { Navbar, NavbarItem } from '../Navbar';
 import { ToolbarSelect } from '../ToolbarSelect';
 import { SignInCard } from '../SignInCard';
@@ -156,6 +157,7 @@ export function AnalyticsDetailPage() {
         {/* Before the loading branch: with nothing in flight, `idle` is not a wait. */}
         {!isSignedIn && !isSigningIn ? (
           <SignInCard
+            icon="analytics"
             onClickSignIn={signIn}
             title={t('analytics.sign_in.title')}
           />
@@ -232,10 +234,10 @@ export function AnalyticsDetailPage() {
                * never an error.
                */}
               {projections.isEmpty ? (
-                <div className="EmptyContainer">
-                  <Text variant="h5">{t('analytics.no_data_yet')}</Text>
-                  <Text variant="body1">{t('analytics.no_data_yet_description')}</Text>
-                </div>
+                <EmptyState
+                  title={t('analytics.no_data_yet')}
+                  description={t('analytics.no_data_yet_description')}
+                />
               ) : (
                 <>
                   {tab === 'overview' && <OverviewTab overview={projections.overview} />}

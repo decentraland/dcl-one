@@ -1,9 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
-import Text from '/@/atoms/Text';
 
 import type { Project } from '/shared/types/projects';
-import { misc } from '#preload';
 
 import { t } from '/@/modules/store/translation/utils';
 import { useDeploy } from '/@/hooks/useDeploy';
@@ -11,6 +9,8 @@ import { useWorkspace } from '/@/hooks/useWorkspace';
 import { addBase64ImagePrefix } from '/@/modules/image';
 import type { Option } from '/@/components/Dropdown/types';
 
+import { ContentCardGrid } from '../../ContentCard';
+import { EmptyState, InlineLink } from '../../ManagePage/EmptyState';
 import { DeleteProject } from '../../Modals/DeleteProject';
 import { DeploymentHistory } from '../../Modals/DeploymentHistory';
 import { RenameFolder } from '../../Modals/RenameFolder';
@@ -24,7 +24,7 @@ export function Projects({ projects }: Props) {
   if (!projects.length) return <NoScenes />;
 
   return (
-    <>
+    <ContentCardGrid>
       <div
         className="new-scene"
         data-testid="scene-list-new-scene-tile"
@@ -36,7 +36,7 @@ export function Projects({ projects }: Props) {
           project={project}
         />
       ))}
-    </>
+    </ContentCardGrid>
   );
 }
 
@@ -184,23 +184,10 @@ function Project({ project }: { project: Project }) {
 }
 
 function NoScenesAnchor(content: string) {
-  const handleClick = useCallback(
-    () =>
-      misc.openExternal(
-        'https://docs.decentraland.org/creator/scenes-sdk7/getting-started/sdk-101',
-      ),
-    [],
-  );
-
   return (
-    <a
-      rel="noreferrer"
-      target="_blank"
-      href="https://docs.decentraland.org/creator/scenes-sdk7/getting-started/sdk-101"
-      onClick={handleClick}
-    >
+    <InlineLink href="https://docs.decentraland.org/creator/scenes-sdk7/getting-started/sdk-101">
       {content}
-    </a>
+    </InlineLink>
   );
 }
 
@@ -208,25 +195,16 @@ function NoScenes() {
   const navigate = useNavigate();
 
   return (
-    <div className="no-scenes-container">
-      <div className="no-scenes-card">
-        <div className="no-scenes-card-text">
-          <Text
-            variant="h3"
-            className="no-scenes-title"
-          >
-            {t('scene_list.no_scenes.title')}
-          </Text>
-          <span className="no-scenes-description">
-            {t('scene_list.no_scenes.description', { a: NoScenesAnchor })}
-          </span>
-        </div>
-        <div
-          className="no-scenes-card-button"
-          data-testid="scene-list-new-scene-button"
-          onClick={() => navigate('/templates')}
-        ></div>
-      </div>
-    </div>
+    <EmptyState
+      icon="world"
+      title={t('scene_list.no_scenes.title')}
+      description={t('scene_list.no_scenes.description', { a: NoScenesAnchor })}
+      action={{
+        label: t('scene_list.no_scenes.action'),
+        variant: 'primary',
+        onClick: () => navigate('/templates'),
+        testId: 'scene-list-new-scene-button',
+      }}
+    />
   );
 }

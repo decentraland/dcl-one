@@ -1,12 +1,12 @@
 .Gizmos {
   position: relative;
   display: flex;
+  align-items: center;
 }
 
 .Gizmos .gizmo {
   background-repeat: no-repeat;
   background-position: center;
-  height: 100%;
 }
 
 .Gizmos .gizmo.free {
@@ -39,7 +39,6 @@
 
 .Gizmos .open-panel {
   cursor: pointer;
-  height: 100%;
   margin-right: 10px;
 }
 
