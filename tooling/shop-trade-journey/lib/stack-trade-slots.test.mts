@@ -1,0 +1,92 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { encodeAbiParameters, encodePacked, keccak256, toHex, type Hex } from "viem";
+import { AMOY_TRADE_CONTRACTS } from "./contracts.mts";
+import { AMOY } from "./places.mts";
+import { hex, pins } from "./stack-cache.mts";
+import { committee, fixtureReads, item, store, tradeSlots, word } from "./stack-store.mts";
+
+const actor = (n: number) => toHex(n, { size: 20 });
+const [seller, buyer, creator, outsider] = [1, 2, 3, 4].map(actor);
+const { mana, marketplace: market } = AMOY;
+const legacy = AMOY_TRADE_CONTRACTS[4] as Hex;
+const { collection } = item(creator);
+const pin = hex(pins.amoy.block);
+const hash = (key: Hex | number, base: Hex | number) =>
+  keccak256(encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }], [BigInt(key), BigInt(base)]));
+const missing = () => { throw Error("missing"); };
+
+for (const id of ["UC-11b", "UC-18a"] as const) test(id + " only serves this lane and its one bound order at the pin", () => {
+  const bid = id === "UC-18a";
+  const [signer, caller] = bid ? [buyer, seller] : [seller, buyer];
+  const fresh = [creator, buyer, seller, collection];
+  const slots = tradeSlots(id, { seller, buyer }, creator);
+  const make = (list: Hex[], net: "amoy" | "sepolia" = "amoy") =>
+    fixtureReads(net, list, missing, undefined, true, true, undefined, slots);
+  assert.throws(() => make([creator, buyer, outsider, collection]));
+  assert.throws(() => make(fresh, "sepolia"));
+  const lookup = make(fresh);
+  const read = (to: Hex, slot: Hex, block: unknown = pin) => lookup("eth_getStorageAt", [to, slot, block]);
+  const deny = (to: Hex, slot: Hex) => assert.throws(() => read(to, slot), /missing/);
+  const allowance = hash(market, hash(buyer, 1));
+  assert.equal(read(mana, allowance), word(0));
+  assert.equal(read(mana, allowance, { blockHash: pins.amoy.hash }), word(0));
+  assert.throws(() => fixtureReads("amoy", fresh, missing)("eth_getStorageAt", [mana, allowance, pin]));
+  for (const owner of [seller, buyer, creator]) assert.equal(read(mana, hash(owner, 0)), word(0));
+  for (const owner of [seller, creator, outsider]) deny(mana, hash(market, hash(owner, 1)));
+  for (const spender of [store, legacy, outsider]) deny(mana, hash(spender, hash(buyer, 1)));
+  for (const to of [market, legacy, store, outsider, collection, committee]) deny(to, allowance);
+  for (const block of [hex(pins.amoy.block + 1), "pending", "latest", "safe", "finalized",
+    { blockHash: pins.sepolia.hash }, { blockHash: pins.sepolia.hash, requireCanonical: true },
+    { blockHash: pins.amoy.hash, requireCanonical: "true" }, { blockHash: pins.amoy.hash, extra: true },
+    { blockHash: pins.amoy.hash, requireCanonical: false, blockNumber: pin }])
+    assert.throws(() => read(mana, allowance, block));
+  for (const requireCanonical of [true, false]) {
+    const tag = { blockHash: pins.amoy.hash, requireCanonical };
+    assert.equal(read(mana, allowance, tag), word(0));
+    assert.throws(() => read(market, allowance, tag));
+    assert.throws(() => read(mana, hash(market, hash(seller, 1)), tag));
+  }
+  assert.throws(() => lookup("eth_getCode", [mana, allowance, pin]));
+  deny(mana, word(BigInt(allowance) + 1n));
+  for (const base of [4, 11]) {
+    for (const owner of [seller, buyer]) {
+      assert.equal(read(market, hash(owner, base)), word(0));
+      deny(mana, hash(owner, base));
+      deny(committee, hash(owner, base));
+    }
+    for (const owner of [creator, outsider]) deny(market, hash(owner, base));
+  }
+  const book = (asset: Hex, token: number, offset: number) => word(BigInt(hash(token, hash(asset, 4))) + BigInt(offset));
+  for (let i = 0; i < 5; i++) {
+    const key = book(collection, 1, i);
+    if (bid) deny(legacy, key);
+    else assert.equal(read(legacy, key), word(0));
+    deny(legacy, book(collection, 2, i));
+    deny(legacy, book(item(outsider).collection, 1, i));
+    deny(market, key);
+  }
+  deny(legacy, book(collection, 1, 5));
+  const digest = word(7), salt = word(8);
+  const trade = (s: Hex, who: Hex, asset: Hex, units: bigint) => {
+    const prior = keccak256(encodePacked(["bytes32", "address"], [s, who]));
+    return keccak256(encodePacked(["bytes32", "address", "uint256"], [prior, asset, units]));
+  };
+  const asset = bid ? collection : mana, units = bid ? 1n : 10n ** 18n;
+  const order = [hash(hash(signer, digest), 5), hash(hash(signer, digest), 6), hash(trade(salt, caller, asset, units), 9)];
+  for (const key of order) deny(market, key);
+  assert.throws(() => slots.bind(caller, digest, salt));
+  slots.bind(signer, digest, salt);
+  for (const next of [[signer, digest, salt], [signer, word(9), salt], [caller, digest, salt], [signer, digest, word(9)]] as const)
+    assert.throws(() => slots.bind(...next));
+  for (const key of order) {
+    assert.equal(read(market, key), word(0));
+    deny(mana, key);
+  }
+  for (const base of [5, 6]) {
+    deny(market, hash(hash(signer, word(9)), base));
+    deny(market, hash(hash(caller, digest), base));
+  }
+  for (const other of [trade(word(9), caller, asset, units), trade(salt, signer, asset, units),
+    trade(salt, caller, outsider, units), trade(salt, caller, asset, units + 1n)]) deny(market, hash(other, 9));
+});

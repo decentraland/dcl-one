@@ -67,6 +67,12 @@ async fn split_rpc(
     let app = Router::new().route(
         &path,
         post(move |Json(call): Json<serde_json::Value>| async move {
+            if matches!(
+                call["method"].as_str(),
+                Some("evm_mine" | "evm_setNextBlockTimestamp")
+            ) {
+                return Err(StatusCode::FORBIDDEN);
+            }
             let url = if call["method"] == "eth_sendRawTransaction" {
                 send
             } else {
@@ -140,7 +146,33 @@ async fn publish(
     Ok(())
 }
 
-async fn check_publication(state: &market::MarketplaceState, amoy: &str) -> anyhow::Result<()> {
+fn publication_head(
+    parts: &axum::http::request::Parts,
+    body: &[u8],
+    ticket: &str,
+) -> anyhow::Result<i64> {
+    ensure!(
+        parts.method == axum::http::Method::POST
+            && parts.uri.authority().is_none()
+            && parts.uri.path() == "/local/publish"
+            && parts.uri.query().is_none()
+    );
+    ensure!(
+        !ticket.is_empty()
+            && parts.headers.get_all("x-local-proof").iter().count() == 1
+            && parts
+                .headers
+                .get("x-local-proof")
+                .is_some_and(|v| v == ticket)
+            && !parts.headers.contains_key("origin")
+    );
+    let value: serde_json::Value = serde_json::from_slice(body)?;
+    let head = value["head"].as_i64().context("missing head")?;
+    ensure!(head > 0 && body == format!(r#"{{"head":{head}}}"#).as_bytes());
+    Ok(head)
+}
+
+async fn fork_head(state: &market::MarketplaceState, amoy: &str) -> anyhow::Result<i64> {
     let reply: serde_json::Value = state
         .http
         .post(amoy)
@@ -156,6 +188,11 @@ async fn check_publication(state: &market::MarketplaceState, amoy: &str) -> anyh
             .trim_start_matches("0x"),
         16,
     )?;
+    Ok(head)
+}
+
+async fn check_publication(state: &market::MarketplaceState, amoy: &str) -> anyhow::Result<()> {
+    let head = fork_head(state, amoy).await?;
     let now = chrono::Utc::now();
     for index in [
         "collections",
@@ -212,6 +249,130 @@ fn inbox(pool: sqlx::PgPool, http: Outbound, settings: notifications::Settings) 
         .with_state(Arc::new(state))
 }
 
+fn local_market(port: u16, purchase: bool, picture: bool, links: &str) -> market::Settings {
+    let base = format!("http://127.0.0.1:{port}");
+    let amoy = format!("{base}/amoy");
+    let eth = format!("{base}/sepolia");
+    let mut cfg = market::Settings::for_tests();
+    cfg.eth_network = "sepolia".into();
+    if picture {
+        cfg.item_image_base_url = Some(String::new());
+    }
+    // This node owns its trade book. The outer routes restrict each write.
+    cfg.data_writes_enabled = true;
+    cfg.eth_rpc_url = Some(eth.clone());
+    cfg.polygon_rpc_url = Some(amoy.clone());
+    cfg.eth_collections_subgraph_url = Some(format!("{base}/graph/sepolia"));
+    cfg.matic_collections_subgraph_url = Some(format!("{base}/graph/amoy"));
+    cfg.marketplace_subgraph_url = cfg.eth_collections_subgraph_url.clone();
+    cfg.market.mirrors_enabled = true;
+    cfg.market.trade_rpc_urls =
+        market::listings::RpcEndpoints::from_env(Some(&format!("80002={amoy},11155111={eth}")));
+    cfg.market.indexes = chain_walk::IndexSettings {
+        collections_enabled: true,
+        collections_owned: vec![ChainNet::Matic],
+        nft_enabled: true,
+        sales_enabled: purchase,
+        trade_events_enabled: true,
+        chain_id_matic: 80002,
+        chain_id_ethereum: 11155111,
+        window_blocks: 60_000_000,
+        ..Default::default()
+    };
+
+    cfg.market.marketplace_base_url = format!("{links}/shop");
+    cfg.land_image_base_url = links.to_string();
+    cfg.content_public_url = format!("{links}/content/");
+    cfg.profile_images_public_url = format!("{links}/profile-images/");
+    cfg
+}
+
+async fn book_size(pool: &sqlx::PgPool, count: i64) -> anyhow::Result<()> {
+    ensure!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM shop.trades")
+            .fetch_one(pool)
+            .await?
+            == count
+    );
+    Ok(())
+}
+
+fn trade_route(app: axum::Router, pool: sqlx::PgPool, proof: Option<String>) -> axum::Router {
+    let proof = Arc::new(tokio::sync::Mutex::new(proof));
+    app.layer(axum::middleware::from_fn(move |req, next| {
+        store_trade(req, next, pool.clone(), proof.clone())
+    }))
+}
+
+async fn store_trade(
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+    pool: sqlx::PgPool,
+    proof: Arc<tokio::sync::Mutex<Option<String>>>,
+) -> Result<axum::response::Response, axum::http::StatusCode> {
+    use axum::http::{Method, StatusCode};
+    if req.method() != Method::POST || req.uri().path() != "/shop-api/v1/trades" {
+        return Ok(next.run(req).await);
+    }
+    let mut slot = proof.try_lock().map_err(|_| StatusCode::FORBIDDEN)?;
+    if req.uri().authority().is_some()
+        || req.uri().query().is_some()
+        || slot.is_none()
+        || req.headers().get_all("x-local-proof").iter().count() != 1
+        || req
+            .headers_mut()
+            .remove("x-local-proof")
+            .as_ref()
+            .and_then(|v| v.to_str().ok())
+            != slot.as_deref()
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    slot.take();
+    let (parts, body) = req.into_parts();
+    let bytes = axum::body::to_bytes(body, 8192)
+        .await
+        .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+    book_size(&pool, 0)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let res = next
+        .run(axum::extract::Request::from_parts(
+            parts,
+            axum::body::Body::from(bytes),
+        ))
+        .await;
+    if res.status() != StatusCode::CREATED {
+        return Ok(res);
+    }
+    book_size(&pool, 1)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let (parts, body) = res.into_parts();
+    let bytes = axum::body::to_bytes(body, 8192)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let row: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let id = row["data"]["id"]
+        .as_str()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let found = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM shop.trades WHERE id::text=$1 AND mirrored_from IS NULL)",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if !found {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    Ok(axum::response::Response::from_parts(
+        parts,
+        axum::body::Body::from(bytes),
+    ))
+}
+
 #[tokio::main(worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
     use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -254,32 +415,20 @@ async fn main() -> anyhow::Result<()> {
     let base = format!("http://127.0.0.1:{port}");
     let amoy = format!("{base}/amoy");
     let eth = format!("{base}/sepolia");
-    let mut cfg = market::Settings::for_tests();
-    cfg.eth_network = "sepolia".into();
-    if std::env::var("LOCAL_PICTURE").as_deref() == Ok("1") {
-        cfg.item_image_base_url = Some(String::new());
-    }
-    // This node owns its empty trade book. Restrict HTTP access to reads below.
-    cfg.data_writes_enabled = true;
-    cfg.eth_rpc_url = Some(eth.clone());
-    cfg.polygon_rpc_url = Some(amoy.clone());
-    cfg.eth_collections_subgraph_url = Some(format!("{base}/graph/sepolia"));
-    cfg.matic_collections_subgraph_url = Some(format!("{base}/graph/amoy"));
-    cfg.marketplace_subgraph_url = cfg.eth_collections_subgraph_url.clone();
-    cfg.market.mirrors_enabled = true;
-    cfg.market.trade_rpc_urls =
-        market::listings::RpcEndpoints::from_env(Some(&format!("80002={amoy},11155111={eth}")));
-    cfg.market.indexes = chain_walk::IndexSettings {
-        collections_enabled: true,
-        collections_owned: vec![ChainNet::Matic],
-        nft_enabled: true,
-        sales_enabled: purchase,
-        trade_events_enabled: true,
-        chain_id_matic: 80002,
-        chain_id_ethereum: 11155111,
-        window_blocks: 60_000_000,
-        ..Default::default()
+    let trades = std::env::var("TRADES").is_ok_and(|v| v == "1");
+    ensure!(!trades || purchase);
+    let links = if trades {
+        let n = self::port(&std::env::var("GATEWAY_PORT")?)?;
+        format!("https://127.0.0.1:{n}")
+    } else {
+        base.clone()
     };
+    let cfg = local_market(
+        port,
+        purchase,
+        trades || std::env::var("LOCAL_PICTURE").is_ok_and(|v| v == "1"),
+        &links,
+    );
     market::catalog::install_served_chains(&cfg.market.indexes);
     let http = Outbound::new(HttpClientCfg::default())?.admitting_loopback_literals();
     check_chain(&http, &amoy, 80002).await?;
@@ -312,21 +461,36 @@ async fn main() -> anyhow::Result<()> {
     if purchase {
         check_publication(&state, &amoy).await?;
     }
-    let (ticket, polygon, relayer_private_key) = if let Some((write, split)) = ports {
+    let mut store_proof = None;
+    let mut first_pass = None;
+    let (ticket, publication, polygon, relayer_private_key) = if let Some((write, split)) = ports {
         use std::io::Read;
         use std::os::{fd::AsFd, unix::fs::FileTypeExt};
-        let mut bytes = zeroize::Zeroizing::new([0; 64]);
+        let mut bytes = zeroize::Zeroizing::new([0; 96]);
         let mut input = std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
         let kind = input.metadata()?.file_type();
         ensure!(kind.is_fifo() || kind.is_socket());
+        if trades {
+            let mut extra = zeroize::Zeroizing::new([0; 64]);
+            input.read_exact(&mut *extra)?;
+            store_proof = Some(hex::encode(&extra[..32]));
+            first_pass = Some(hex::encode(&extra[32..]));
+        }
         input.read_exact(&mut *bytes)?;
         ensure!(input.read(&mut [0])? == 0);
         let ticket = hex::encode(&bytes[..32]);
         let url = split_rpc(state.http.clone(), amoy.clone(), write, split, &ticket).await?;
-        let relay = hex::encode(&bytes[32..]);
-        (ticket, url, Some(relay))
+        let publication = hex::encode(&bytes[32..64]);
+        ensure!(ticket != publication);
+        if let (Some(t), Some(p)) = (&store_proof, &first_pass) {
+            ensure!(
+                t != p && t != &ticket && p != &ticket && t != &publication && p != &publication
+            );
+        }
+        let relay = hex::encode(&bytes[64..]);
+        (ticket, publication, url, Some(relay))
     } else {
-        (String::new(), amoy.clone(), None)
+        (String::new(), String::new(), amoy.clone(), None)
     };
     let mut payments = evm::State::new(
         pool.clone(),
@@ -392,16 +556,47 @@ async fn main() -> anyhow::Result<()> {
     } else {
         app
     };
-    let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let app = trade_route(app, state.pool.clone(), store_proof);
+    let publication = Arc::new(tokio::sync::Mutex::new((
+        purchase.then_some(publication),
+        first_pass,
+    )));
     let app = app.layer(axum::middleware::from_fn(
         move |req: axum::extract::Request, next: axum::middleware::Next| {
             let ticket = ticket.clone();
             let state = state.clone();
             let holdings = holdings.clone();
-            let sent = sent.clone();
+            let publication = publication.clone();
             let amoy = amoy.clone();
             async move {
                 use axum::http::{Method, StatusCode};
+                if req.uri().path().starts_with("/local/") {
+                    let fail = |_| StatusCode::SERVICE_UNAVAILABLE;
+                    let mut passes = publication.try_lock().map_err(fail)?;
+                    let ticket = passes
+                        .1
+                        .take()
+                        .or_else(|| passes.0.take())
+                        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+                    let (parts, body) = req.into_parts();
+                    let bytes = axum::body::to_bytes(body, 64)
+                        .await
+                        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                    let head = publication_head(&parts, &bytes, &ticket)
+                        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                    let run = async {
+                        if trades {
+                            book_size(&state.pool, 1).await?;
+                        }
+                        ensure!(fork_head(&state, &amoy).await? == head);
+                        publish(&state, &holdings, ChainNet::Matic, &amoy).await?;
+                        check_publication(&state, &amoy).await?;
+                        ensure!(fork_head(&state, &amoy).await? == head);
+                        Ok::<_, anyhow::Error>(())
+                    };
+                    run.await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                    return Ok(axum::response::Response::new(axum::body::Body::from(bytes)));
+                }
                 if req.uri().path().starts_with("/transactions-api") {
                     if ports.is_none()
                         || req.method() != Method::POST
@@ -416,19 +611,12 @@ async fn main() -> anyhow::Result<()> {
                     {
                         return Err(StatusCode::FORBIDDEN);
                     }
-                    let response = next.run(req).await;
-                    if purchase
-                        && response.status() == StatusCode::OK
-                        && sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1
-                    {
-                        publish(&state, &holdings, ChainNet::Matic, &amoy)
-                            .await
-                            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-                        check_publication(&state, &amoy)
-                            .await
-                            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-                    }
-                    return Ok(response);
+                    return Ok(next.run(req).await);
+                } else if trades
+                    && req.uri().path() == "/shop-api/v1/trades"
+                    && req.method() == Method::POST
+                {
+                    return Ok(next.run(req).await);
                 } else if req.uri().path().starts_with("/notifications") {
                     if !purchase
                         || req.method() != Method::GET
@@ -583,4 +771,343 @@ async fn inbox_has_no_delivery_routes_or_outbound_requests() -> anyhow::Result<(
         _ = sink.accept() => anyhow::bail!("unexpected delivery"),
         result = calls => result,
     }
+}
+
+#[test]
+fn publication_requires_a_unique_ticket_and_only_the_expected_head() -> anyhow::Result<()> {
+    use axum::http::Request;
+    let valid = br#"{"head":12}"#;
+    let check = |method: &str, path: &str, ticket: &str, body: &[u8]| {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("x-local-proof", ticket)
+            .body(())?;
+        let (parts, _) = request.into_parts();
+        publication_head(&parts, body, "publication")
+    };
+    assert_eq!(check("POST", "/local/publish", "publication", valid)?, 12);
+    for (method, path, proof) in [
+        ("GET", "/local/publish", "publication"),
+        ("POST", "/local/publish?", "publication"),
+        ("POST", "/local/other", "publication"),
+        ("POST", "/local/publish", "trade"),
+        ("POST", "/local/publish", "relay"),
+    ] {
+        assert!(check(method, path, proof, valid).is_err());
+    }
+    for body in [
+        r#"{"head":1,"head":12}"#,
+        r#"{"head":1,"x":1}"#,
+        "{}",
+        "[12]",
+        r#"{"head":1.5}"#,
+        r#"{"head":-1}"#,
+    ] {
+        assert!(check("POST", "/local/publish", "publication", body.as_bytes()).is_err());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod trade_tests {
+    use super::*;
+    use alloy::signers::{SignerSync, local::PrivateKeySigner};
+    use axum::{
+        Json,
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    struct Scratch(std::path::PathBuf, std::process::Child);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            if !std::process::Command::new("pg_ctl")
+                .current_dir(&self.0)
+                .args(["-D", "pg", "-m", "fast", "-t", "10", "stop"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+            {
+                let _ = self.1.kill();
+            }
+            let _ = self.1.wait();
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    async fn database() -> anyhow::Result<(Scratch, sqlx::PgPool)> {
+        use std::{
+            os::unix::fs::DirBuilderExt,
+            process::{Command, Stdio},
+        };
+        let root = std::env::temp_dir().canonicalize()?.join(format!(
+            "trade-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..12]
+        ));
+        std::fs::DirBuilder::new().mode(0o700).create(&root)?;
+        let cmd = |program| {
+            let mut c = Command::new(program);
+            c.env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .env("LC_ALL", "C")
+                .current_dir(&root)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            c
+        };
+        ensure!(
+            cmd("initdb")
+                .stderr(Stdio::inherit())
+                .args([
+                    "-D",
+                    "pg",
+                    "-U",
+                    "forktest",
+                    "--auth-local=trust",
+                    "--auth-host=reject",
+                    "--encoding=UTF8"
+                ])
+                .status()?
+                .success()
+        );
+        let child = cmd("postgres")
+            .args(["-D", "pg", "-k"])
+            .arg(&root)
+            .args(["-c", "listen_addresses="])
+            .spawn()?;
+        let scratch = Scratch(root, child);
+        for _ in 0..200 {
+            if scratch.0.join(".s.PGSQL.5432").exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(5)
+            .connect_with(
+                sqlx::postgres::PgConnectOptions::new()
+                    .socket(&scratch.0)
+                    .username("forktest")
+                    .database("postgres")
+                    .ssl_mode(sqlx::postgres::PgSslMode::Disable),
+            )
+            .await?;
+        sqlx::query("CREATE COLLATION IF NOT EXISTS pg_catalog.\"en_US.utf8\" (provider=libc, locale='en_US.UTF-8')").execute(&pool).await?;
+        catalyst_db::apply_schema(&pool).await?;
+        catalyst_db::bootstrap(&pool).await?;
+        Ok((scratch, pool))
+    }
+
+    fn signed(wallet: &PrivateKeySigner, nft: &str, bid: bool) -> anyhow::Result<Request<Body>> {
+        use market::listings;
+        let now = chrono::Utc::now();
+        let address = format!("{:#x}", wallet.address());
+        let token = json!({"assetType":3,"contractAddress":nft,"tokenId":"1","extra":""});
+        let money = json!({"assetType":1,"contractAddress":listings::mana_token(80002),"amount":"1000000000000000000","extra":""});
+        let (sent, mut received) = if bid { (money, token) } else { (token, money) };
+        received["beneficiary"] = json!(address);
+        let mut trade = json!({"signer":address, "signature":"", "chainId":80002, "network":"MATIC",
+            "type":if bid {"bid"} else {"public_nft_order"}, "sent":[sent], "received":[received],
+            "checks":{"uses":1,"effective":now.timestamp_millis(),"expiration":(now+chrono::Duration::days(30)).timestamp_millis(),
+            "salt":format!("0x{:064x}",uuid::Uuid::new_v4().as_u128()),"contractSignatureIndex":0,"signerSignatureIndex":0,"allowedRoot":"0x","externalChecks":[]}});
+        let hash = listings::signing_hash(
+            &serde_json::from_value(trade.clone())?,
+            &listings::offchain_marketplace_v3(80002).context("market")?,
+        )
+        .map_err(|_| anyhow::anyhow!("invalid fixture"))?;
+        trade["signature"] = json!(wallet.sign_hash_sync(&hash)?.to_string());
+        let metadata = json!({"intent":"dcl:create-trade","signer":"dcl:marketplace"}).to_string();
+        let stamp = now.timestamp_millis();
+        let payload = format!("post:/v1/trades:{stamp}:{metadata}");
+        let mut entity = json!({"type":"ECDSA_SIGNED_ENTITY", "payload":payload});
+        entity["signature"] = json!(wallet.sign_message_sync(payload.as_bytes())?.to_string());
+        Ok(Request::post("/shop-api/v1/trades")
+            .header("content-type", "application/json")
+            .header("x-local-proof", "trade")
+            .header("x-identity-timestamp", stamp.to_string())
+            .header("x-identity-metadata", metadata)
+            .header(
+                "x-identity-auth-chain-0",
+                json!({"type":"SIGNER","payload":address,"signature":""}).to_string(),
+            )
+            .header("x-identity-auth-chain-1", entity.to_string())
+            .body(Body::from(trade.to_string()))?)
+    }
+
+    #[tokio::test]
+    async fn signed_trade_writes_only_the_local_book_and_inbox() -> anyhow::Result<()> {
+        for bid in [false, true] {
+            for trap in [false, true] {
+                let (_db, pool) = database().await?;
+                let owner = PrivateKeySigner::random();
+                let seller = format!("{:#x}", owner.address());
+                let nft = format!("{:#x}", PrivateKeySigner::random().address());
+                let buyer = PrivateKeySigner::random();
+                sqlx::query("INSERT INTO shop.collections (testnet_verified,network,contract_address,chain_id,name,creator,owner,urn,is_completed,is_approved,is_editable,created_at,updated_at,reviewed_at,mirrored_at)
+                  VALUES (true,'matic',$1,80002,'fixture',$2,$2,'urn:fixture',true,true,false,1,1,1,now())").bind(&nft).bind(&seller).execute(&pool).await?;
+                sqlx::query("INSERT INTO shop.items (testnet_verified,network,contract_address,item_id,chain_id,item_type,urn,creator,rarity,total_supply,max_supply,available,price,name,category,created_at,updated_at,reviewed_at,mirrored_at)
+                  VALUES (true,'matic',$1,0,80002,'wearable_v2','urn:fixture:0',$2,'rare',1,9,1,1,'hat','hat',1,1,1,now())").bind(&nft).bind(&seller).execute(&pool).await?;
+                sqlx::query("INSERT INTO shop.nft (network,contract_address,token_id,owner,item_id,issued_id,minted_block,minted_at,transferred_block,transferred_log,transferred_at)
+                  VALUES ('matic',$1,1,$2,0,1,1,1,1,0,1)").bind(&nft).bind(&seller).execute(&pool).await?;
+                if trap && bid {
+                    sqlx::query("INSERT INTO social.subscriptions(address,email) VALUES ($1,$2)")
+                        .bind(&seller)
+                        .bind(["fixture", "example.test"].join("@"))
+                        .execute(&pool)
+                        .await?;
+                }
+                let sink = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+                let addr = sink.local_addr()?;
+                let control = tokio::net::TcpStream::connect(addr).await?;
+                drop(sink.accept().await?);
+                drop(control);
+                let base = format!("http://{addr}");
+                let listen = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+                let rpc_port = listen.local_addr()?.port();
+                let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+                let log = seen.clone();
+                let owner_word = owner.address().into_word();
+                let rpc = axum::Router::new().route(
+                    "/amoy",
+                    axum::routing::post(move |Json(q): Json<Value>| {
+                        let log = log.clone();
+                        async move {
+                            let data = q["params"][0]["data"].as_str().unwrap_or_default();
+                            let result = if q["method"] == "eth_chainId" {
+                                "0x13882".into()
+                            } else if data.starts_with("0x6352211e") {
+                                format!("0x{:064x}", owner_word)
+                            } else {
+                                format!("0x{}", "00".repeat(160))
+                            };
+                            if let Ok(mut requests) = log.lock() {
+                                requests.push(q.clone());
+                            }
+                            Json(json!({"jsonrpc":"2.0","id":q["id"],"result":result}))
+                        }
+                    }),
+                );
+                let server = tokio::spawn(async move { axum::serve(listen, rpc).await });
+                let mut cfg = local_market(rpc_port, true, true, &base);
+                market::catalog::install_served_chains(&cfg.market.indexes);
+                if trap {
+                    cfg.profile_cdn_base_url = Some(base.clone());
+                    cfg.nft_worker_base_url = Some(base.clone());
+                }
+                let state = Arc::new(market::MarketplaceState::new(
+                    pool.clone(),
+                    Outbound::for_tests(),
+                    cfg,
+                ));
+                state.index.allow_loopback_for_tests();
+                state.set_marketplace_features(true);
+                let app =
+                    axum::Router::new().nest("/shop-api", market::market_router(state.clone()));
+                let app = trade_route(app, pool.clone(), Some("trade".into()));
+                let signer = if bid { &buyer } else { &owner };
+                let mut bad = signed(signer, &nft, bid)?;
+                bad.headers_mut().remove("x-local-proof");
+                assert_eq!(
+                    app.clone().oneshot(bad).await?.status(),
+                    StatusCode::FORBIDDEN
+                );
+                let run = async {
+                    let reply = app.clone().oneshot(signed(signer, &nft, bid)?).await?;
+                    let status = reply.status();
+                    let body = axum::body::to_bytes(reply.into_body(), 8192).await?;
+                    let row: Value = serde_json::from_slice(&body)?;
+                    ensure!(status == StatusCode::CREATED, "unexpected status {status}");
+                    let id = row["data"]["id"].as_str().context("missing ID")?;
+                    let reply = app
+                        .clone()
+                        .oneshot(
+                            Request::get(format!("/shop-api/v1/trades/{id}")).body(Body::empty())?,
+                        )
+                        .await?;
+                    ensure!(reply.status() == StatusCode::OK, "trade read failed");
+                    let mut stored: Value = serde_json::from_slice(
+                        &axum::body::to_bytes(reply.into_body(), 8192).await?,
+                    )?;
+                    let data = stored["data"].as_object_mut().context("missing trade")?;
+                    ensure!(
+                        data.remove("status") == Some(json!("unknown")) && stored == row,
+                        "different stored trade"
+                    );
+                    assert_eq!(
+                        app.oneshot(signed(signer, &nft, bid)?).await?.status(),
+                        StatusCode::FORBIDDEN
+                    );
+                    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.trades")
+                        .fetch_one(&pool)
+                        .await?;
+                    assert_eq!(count, 1);
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    if bid {
+                        let (link,status):(String,String)=sqlx::query_as("SELECT n.metadata->>'link', d.state::text FROM social.notifications n JOIN social.notification_deliveries d ON d.notification_id=n.id WHERE n.type='bid_received' AND n.address=$1").bind(&seller).fetch_one(&pool).await?;
+                        assert_eq!(link, format!("{base}/shop/account?section=bids"));
+                        assert_eq!(status, if trap { "pending" } else { "skipped" });
+                    }
+                    Ok::<_, anyhow::Error>(())
+                };
+                tokio::select! {
+                    _=sink.accept()=>anyhow::bail!("unexpected outbound connection"),
+                    result=run=>result?,
+                }
+                server.abort();
+                let log = seen.lock().map_err(|_| anyhow::anyhow!("RPC log"))?;
+                assert_eq!(log.len(), if bid { 0 } else { 3 });
+                if !bid {
+                    assert_eq!(log[0]["method"], "eth_call");
+                    assert_eq!(log[0]["params"][0]["to"], nft);
+                    assert_eq!(log[1]["method"], "eth_chainId");
+                    assert_eq!(log[2]["method"], "eth_call");
+                    assert_eq!(log[0]["params"][0]["data"], format!("0x6352211e{:064x}", 1));
+                    let book: Value = serde_json::from_str(include_str!(concat!(
+                        env!("DCL_ONE_ROOT"),
+                        "/services/catalyst/shop/src/evm/addresses.json"
+                    )))?;
+                    let selector = alloy_primitives::keccak256("orderByAssetId(address,uint256)");
+                    assert_eq!(
+                        log[2]["params"][0]["to"],
+                        book["amoy"]["MarketplaceV2"]
+                            .as_str()
+                            .context("missing book")?
+                            .to_lowercase()
+                    );
+                    assert_eq!(
+                        log[2]["params"][0]["data"],
+                        format!(
+                            "0x{}{:0>64}{:064x}",
+                            hex::encode(&selector[..4]),
+                            &nft[2..],
+                            1
+                        )
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn split_listener_refuses_the_clock_before_forwarding() -> anyhow::Result<()> {
+    let pick = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    let split = pick.local_addr()?.port();
+    drop(pick);
+    let http = Outbound::for_tests();
+    let url = split_rpc(http.clone(), "http://127.0.0.1:1".into(), 1, split, "test").await?;
+    for method in ["evm_mine", "evm_setNextBlockTimestamp"] {
+        let reply = http
+            .post(&url)
+            .json(&serde_json::json!({"method":method}))
+            .send()
+            .await?;
+        assert_eq!(reply.status().as_u16(), 403);
+    }
+    Ok(())
 }

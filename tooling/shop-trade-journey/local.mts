@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { cleanRevision, verifyBuilds } from "./build-local.mts";
 import { startStore } from "./lib/stack-forks.mts";
-import { Lifetime, profile } from "./lib/stack-life.mts";
+import { Lifetime, localFailure, profile } from "./lib/stack-life.mts";
 import { endpoint, gateway } from "./lib/stack-gateway.mts";
 import { emailSession, localClient, localLabel, serverLock } from "./lib/stack-email.mts";
 import { visit } from "./lib/stack-browser.mts";
@@ -21,7 +21,8 @@ try {
     const client = id === "UC-01i" ? localClient() : undefined;
     const buying = id === "UC-01a" || !!client;
     if (client) console.log(localLabel, "with a local buyer and 1 local MANA. The staged 5 MANA check is separate.");
-    const proof = id === "--prove-relay" || buying;
+    const trade = id === "--prove-11b" ? "UC-11b" : id === "--prove-18a" ? "UC-18a" : undefined;
+    const proof = id === "--prove-relay" || buying || !!trade;
     if ((!proof && id !== "UC-01h") || !exclusions || process.argv.length !== 6) throw Error();
     stage = "platform";
     profile();
@@ -31,7 +32,16 @@ try {
     verifyBuilds(revision);
     console.log("Verified Sites and Shop at", revision);
     stage = "fork setup";
-    const store = await startStore({ revision, cache, exclusions }, life, proof, buying, !!client);
+    const store = await startStore({ revision, cache, exclusions }, life, proof, buying, !!client, trade);
+    const reserved = trade ? createServer().listen(0, "127.0.0.1") : undefined;
+    let gatewayPort = 0;
+    if (reserved) {
+      life.own(() => { if (reserved.listening) reserved.close(); });
+      await once(reserved, "listening");
+      const address = reserved.address();
+      if (!address || typeof address === "string") throw Error();
+      gatewayPort = address.port;
+    }
     const reads = await endpoint(life, store);
     const cwd = fileURLToPath(new URL("../../", import.meta.url));
     const env = { HOME: store.root, PATH: process.env.PATH, LC_ALL: "C", POLYGON_CHAIN_ID: "80002", ETHEREUM_CHAIN_ID: "11155111" };
@@ -52,7 +62,8 @@ try {
         cwd: dir, env: { ...env, SHOP_LOCAL_REVISION: revision, PORT: "0", HOST: "127.0.0.1", READ_PORT: String(port ?? ""),
           ...(client && name === "Sites" && { THIRDWEB_CLIENT_ID: client }),
           ...(client && gate && { LOCAL_PICTURE: "1" }),
-          ...(gate && { WRITE_PORT: String(extra[0]), SPLIT_PORT: String(extra[1]), ...(buying && { PURCHASE: "1" }) }) },
+          ...(gate && { WRITE_PORT: String(extra[0]), SPLIT_PORT: String(extra[1]), ...((buying || trade) && { PURCHASE: "1" }),
+            ...(trade && { TRADES: "1", GATEWAY_PORT: String(gatewayPort) }) }) },
         stdio: ["pipe", "pipe", "pipe"],
       });
       life.watch(child, name);
@@ -79,9 +90,10 @@ try {
     const api = await start("Shop", [cwd + "services/catalyst/target/debug/examples/shop_local"], /^shop (\d+)$/, reads);
     if (store.gate && !buying) {
       stage = "guarded relay";
-      const port = await gateway(life, store.root, reads, api, undefined, revision, store.gate);
-      const costs = await store.gate.run(port);
-      console.log("Mined approval and purchase (gas used, limit, price and maximum in wei)", costs);
+      if (reserved) await new Promise<void>(resolve => reserved.close(() => resolve()));
+      const port = await gateway(life, store.root, reads, api, undefined, revision, store.gate, undefined, gatewayPort);
+      const costs = await store.gate.run(port, api);
+      console.log(trade ? "Mined local acceptance" : "Mined approval and purchase", "(gas used, limit, price and maximum in wei)", costs);
       return;
     }
     const web = await start("Sites", [process.execPath, "scripts/serve/main.mts", "build/server/index.js"],
@@ -101,15 +113,7 @@ try {
   });
   console.log(process.argv[2] === "--prove-relay" ? "Relay proof passed" : process.argv[2] + (process.argv[2] === "UC-01i" ? " passed (" + localLabel + ")" : " passed"));
 } catch (error) {
-  // Never print page text, wallet details or a raw exception.
-  const reason = error instanceof Error && [
-    "Local Shop response too large", "Local Shop request timed out",
-    "sepolia pinned state unavailable", "amoy pinned state unavailable", "Wallet refused a request", "Unsafe cache directory",
-    "This launcher requires macOS process isolation", "Browser stopped", "Unexpected external response", "Unexpected service worker", "Fork unavailable",
-    "amoy stopped", "sepolia stopped", "startup timed out after 90 seconds", "Stack shutdown failed", "Run directory replaced",
-    "Incomplete login", "Interrupted", "Shop stopped", "Sites stopped", "database stopped",
-  ].includes(error.message) ? error.message : error instanceof Error && error.name === "TimeoutError"
-    ? "timed out waiting for the page" : "check failed";
+  const reason = localFailure(error);
   console.error("Local stack stopped at " + stage + " (" + reason + ")");
   process.exitCode = 1;
 }

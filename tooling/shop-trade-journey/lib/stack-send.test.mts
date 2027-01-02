@@ -75,16 +75,17 @@ const price = 1_000_000_000n;
 const used = 50_000n;
 const failures = ["oversized", "unfinished", "wrong certificate", "redirect", "node changed", "nonce", "early", "wrong post", "repeat post", "batch", "setup", "altered",
   "repeated", "journal", "lost send", "lost reply", "wrong reply", "missing receipt", "revert", "block", "payer", "allowance",
-  "no mint", "duplicate mint", "wrong item", "wrong owner", "no debit", "native debit", "buyer nonce", "relay gas", "relay nonce"];
+  "publication refused", "publication wrong head", "no mint", "duplicate mint", "wrong item", "wrong owner", "no debit", "native debit", "buyer nonce", "relay gas", "relay nonce"];
 
-for (const buying of [false, true]) for (const fault of ["none", ...failures])
+for (const buying of [false, true]) for (const fault of ["none", ...failures.filter(f => buying || !f.startsWith("publication"))])
 test((buying ? "browser relay" : "relay proof") + " / " + fault, async t => {
   const life = new Lifetime();
   const root = mkdtempSync(join(tmpdir(), "proof-"));
   t.after(() => rmSync(root, { force: true, recursive: true }));
   const buyer = fresh(), relay = fresh(), collection = fresh().address;
   const { mana, store } = contracts(terms(buyer.address, collection));
-  let signs = 0, posts = 0, sent = 0;
+  let signs = 0, posts = 0, sent = 0, published = 0;
+  const proof = generatePrivateKey().slice(2);
   let tx: Record<string, unknown>, txHash: Hex;
   const read = async (method: string, args: unknown[]) => {
     const mine = args[0] === buyer.address;
@@ -119,7 +120,7 @@ test((buying ? "browser relay" : "relay proof") + " / " + fault, async t => {
   const sign = t.mock.method(buyer, "signTypedData");
   await life.run(async () => {
     const gate = await writeGate(life, {
-      root, buyer, buying, relay: relay.address, collection, read,
+      root, buyer, buying, publication: proof, relay: relay.address, collection, read,
       async verify() { if (fault === "node changed") throw Error("Fork changed"); },
       async send(raw) {
         const record = join(root, "relay-" + sent);
@@ -151,6 +152,18 @@ test((buying ? "browser relay" : "relay proof") + " / " + fault, async t => {
         }
         if (fault === "redirect") return void res.writeHead(302, { location: "/next" }).end();
         return void res.end(JSON.stringify({ amoy: { MANAToken: mana, CollectionStore: store } }));
+      }
+      if (req.url === "/local/publish") {
+        assert.equal(req.method, "POST");
+        assert.equal(sent, 2);
+        assert.equal(++published, 1);
+        assert.equal(req.headers["x-local-proof"], proof);
+        assert.notEqual(proof, gate.ticket);
+        let text = "";
+        for await (const chunk of req) text += chunk;
+        assert.deepEqual(JSON.parse(text), { head: 12 });
+        return void res.writeHead(fault === "publication refused" ? 503 : 200)
+          .end(JSON.stringify({ head: fault === "publication wrong head" ? 11 : 12 }));
       }
       if (req.headers["x-local-proof"] !== gate.ticket) return void res.writeHead(403).end();
       posts++;
@@ -211,14 +224,43 @@ test((buying ? "browser relay" : "relay proof") + " / " + fault, async t => {
       assert.throws(() => gate.complete());
       await assert.rejects(run());
     }
+    assert.equal(published, Number(buying && (fault === "none" || fault.startsWith("publication"))));
     signs = sign.mock.callCount();
     const before = ["oversized", "unfinished", "wrong certificate", "redirect", "node changed", "nonce", "early"].includes(fault);
     const denied = ["wrong post", "repeat post", "batch", "setup", "altered", "journal"].includes(fault);
-    const late = ["no mint", "duplicate mint", "wrong item", "wrong owner", "no debit", "none"].includes(fault);
+    const late = ["publication refused", "publication wrong head", "no mint", "duplicate mint", "wrong item", "wrong owner", "no debit", "none"].includes(fault);
     assert.equal(signs, before ? 0 : late ? 2 : 1);
     assert.equal(posts, fault === "wrong post" ? 0 : signs);
     assert.equal(sent, before || denied ? 0 : late ? 2 : 1);
     await assert.rejects(submit({}));
     if (sent) assert.ok(existsSync(join(root, "relay-0")));
+  });
+});
+
+test("the browser cannot reach publication through the gateway or pass a private proof", async t => {
+  const life = new Lifetime();
+  const root = mkdtempSync(join(tmpdir(), "publish-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  await life.run(async () => {
+    let calls = 0;
+    const trap = createServer((_, res) => { calls++; res.end(); });
+    trap.listen(0, "127.0.0.1");
+    await once(trap, "listening");
+    life.own(() => { trap.close(); trap.closeAllConnections(); });
+    const target = trap.address();
+    assert.ok(target && typeof target !== "string");
+    const port = await gateway(life, root, target.port, target.port, target.port, "test");
+    for (const path of ["/local/publish", "/local/", "/local/publish?q=1", "/%6cocal/publish",
+      "/local%252fpublish", "/shop/../local/publish", "/local\\publish", "/shop-api/v1/trades"])
+      for (const method of ["GET", "POST", "HEAD"]) {
+        const status = await new Promise(resolve => {
+          const req = request({ host: "127.0.0.1", port, path, method, ca: readFileSync(join(root, "cert")),
+            headers: path.startsWith("/shop-api") ? { "x-local-proof": "fake" } : {} },
+          res => { res.resume(); resolve(res.statusCode); });
+          req.end();
+        });
+        assert.equal(status, 403, path);
+      }
+    assert.equal(calls, 0);
   });
 });

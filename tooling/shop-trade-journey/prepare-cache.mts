@@ -1,22 +1,34 @@
 import { readFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { cacheFolder, checked, digest, header, matchBlock, validate, type Read } from "./lib/stack-cache.mts";
+import { tradeEndpoint, tradeExtension, tradeReads } from "./lib/stack-trade-cache.mts";
+import { pins, openCache, cacheFolder, checked, digest, header, matchBlock, validate, type Read } from "./lib/stack-cache.mts";
+
+// Only local labels and numeric status codes may reach stderr.
+let failure = "Cache preparation refused or incomplete";
 
 async function prepare() {
   const [, , net, path] = process.argv;
-  if ((net !== "amoy" && net !== "sepolia") || !path || process.argv.length !== 4 || process.execArgv.length ||
+  const slots = process.argv[4] === "--trade-slots";
+  const trades = net === "amoy" && (slots || process.argv[4] === "--trades");
+  if ((net !== "amoy" && net !== "sepolia") || !path || process.argv.length !== (trades ? 5 : 4) || process.execArgv.length ||
       Object.keys(process.env).some(k => k !== "__CF_USER_TEXT_ENCODING") || process.stdin.isTTY) throw Error();
+  const stage = (step: string) => { if (trades) failure = "Cache preparation failed at " + step; };
+  stage("cache directory");
   const folder = cacheFolder(path);
+  stage("input");
   let input = "";
   for await (const chunk of process.stdin.setEncoding("utf8")) {
     input += chunk;
     if (input.length > 4_000_000) throw Error();
   }
   const [line, ...rest] = input.split("\n");
+  stage("endpoint (refused)");
+  if (trades) tradeEndpoint(line!);
   const url = new URL(line!);
   if (url.username || url.password || url.hash || (line !== url.href && line + "/" !== url.href) ||
       !(url.protocol === "https:" || (url.protocol === "http:" && url.hostname === "127.0.0.1"))) throw Error();
+  stage("read list");
   const reads: Read[] = JSON.parse(rest.join("\n") || "[]");
   if (!Array.isArray(reads)) throw Error();
   const requests = [{ method: "eth_chainId", params: [] }, header(net), ...reads];
@@ -40,7 +52,58 @@ async function prepare() {
 
   const rows: [Read, unknown][] = [];
   let owner: string | undefined;
-  for (const r of requests) {
+  let nextId = 0;
+  async function fetchRow(r: Read, step = "") {
+    const id = ++nextId;
+    const signal = AbortSignal.timeout(20_000);
+    const reason = (why: string) => stage(step + " (" + why + ")");
+    const failed = (error: unknown): never => {
+      if (signal.aborted || (error instanceof Error && error.name === "TimeoutError")) reason("no answer in time");
+      throw Error();
+    };
+    reason("no connection");
+    const response = await fetch(url, {
+      method: "POST", redirect: "error", credentials: "omit", signal,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id, method: r.method, params: r.params }),
+    }).catch(failed);
+    reason("unexpected value");
+    if (response.status !== 200 || !/^application\/json(?:;|$)/i.test(response.headers.get("content-type") ?? "")) {
+      if (response.status !== 200 && Number.isInteger(response.status)) reason("HTTP " + response.status);
+      await response.body?.cancel();
+      throw Error();
+    }
+    const reply = await response.json().catch(failed) as { jsonrpc: string; id: number; result?: unknown; error?: { code?: number } };
+    if (reply.jsonrpc !== "2.0" || reply.id !== id) throw Error();
+    if ("error" in reply || !("result" in reply)) {
+      const code = reply.error?.code;
+      if (!("result" in reply) && Number.isSafeInteger(code)) reason("RPC error " + code);
+      throw Error();
+    }
+    if (step === "header recheck" && reply.result && typeof reply.result === "object" &&
+        "hash" in reply.result && typeof reply.result.hash === "string" && /^0x[0-9a-f]{64}$/i.test(reply.result.hash) &&
+        reply.result.hash !== pins.amoy.hash)
+      reason("header changed");
+    return reply.result;
+  }
+  if (trades) {
+    stage("purchase cache");
+    const source = readFileSync(join(folder, "amoy.json"), "utf8");
+    const previous: [Read, unknown][] = JSON.parse(source).rows;
+    const lookup = openCache(folder, "amoy");
+    if (slots) {
+      stage("trade account cache");
+      for (const q of tradeReads()) if (lookup(q) === "0x") throw Error();
+    }
+    for (const [q] of previous) {
+      if (reads.some(r => JSON.stringify([r.method, r.params]) === JSON.stringify([q.method, q.params]))) throw Error();
+      rows.push([q, lookup(q)]);
+    }
+    stage("read list");
+    rows.push(...await tradeExtension(reads, fetchRow, slots));
+    stage("cache recheck (cache changed)");
+    if (source !== readFileSync(join(folder, "amoy.json"), "utf8")) throw Error();
+  } else for (const r of requests) {
     if (r.params[0] === "@committee-owner") {
       if (!owner) throw Error();
       r.params[0] = owner;
@@ -49,24 +112,14 @@ async function prepare() {
       if (seen.has(key)) throw Error();
       seen.add(key);
     }
-    const id = rows.length + 1;
-    const response = await fetch(url, {
-      method: "POST", redirect: "error", credentials: "omit", signal: AbortSignal.timeout(20_000),
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id, method: r.method, params: r.params }),
-    });
-    if (response.status !== 200 || !/^application\/json(?:;|$)/i.test(response.headers.get("content-type") ?? "")) {
-      await response.body?.cancel();
-      throw Error();
-    }
-    const reply = await response.json() as { jsonrpc: string; id: number; result: unknown };
-    if (reply.jsonrpc !== "2.0" || reply.id !== id || !("result" in reply) || "error" in reply) throw Error();
+    const reply = { result: await fetchRow(r) };
     checked(net, r, reply.result);
     if (ownerSlot(r) && typeof reply.result === "string" && /^0x0{24}[a-f0-9]{40}$/i.test(reply.result))
       owner = "0x" + reply.result.slice(-40).toLowerCase();
     if (r.method === "eth_getBlockByNumber" && r.params[1]) matchBlock(rows[1]![1], reply.result);
     rows.push([r, reply.result]);
   }
+  stage("write");
   const data = JSON.stringify({ rows, checksum: digest(JSON.stringify(rows)) });
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   cacheFolder(folder);
@@ -77,6 +130,6 @@ async function prepare() {
 
 // An endpoint can contain credentials. Never forward a transport or parse error.
 prepare().catch(() => {
-  console.error("Cache preparation refused or incomplete");
+  console.error(failure);
   process.exitCode = 1;
 });

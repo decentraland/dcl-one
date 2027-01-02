@@ -9,7 +9,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { anchors, cacheFolder, hex, pins, replay, type Network } from "./stack-cache.mts";
 import { forkSource, localEndpoint } from "./stack-source.mts";
 import { writeGate } from "./stack-send.mts";
-import { fixtureReads, fundProof, item, provision, type Rpc } from "./stack-store.mts";
+import { signedHeaders } from "./signed.mts";
+import { walletDeadline, clockStep } from "./stack-intent.mts";
+import { nativeBaseline, addBeacon, tradeSlots, fixtureReads, fundProof, item, provision, type Rpc } from "./stack-store.mts";
 import { randomBytes } from "node:crypto";
 import { generatePrivateKey, privateKeyToAccount, privateKeyToAddress } from "viem/accounts";
 import { disposableWallets } from "./cancelled-gate.mts";
@@ -147,28 +149,38 @@ export function requireEmailStore(store: Awaited<ReturnType<typeof startStore>>)
 }
 
 type Options = { cache: string; exclusions: string; revision: string };
-export async function startStore(opts: Options, life: Lifetime, proof = false, buying = false, simulated = false) {
+export async function startStore(opts: Options, life: Lifetime, proof = false, buying = false, simulated = false,
+    trade?: "UC-11b" | "UC-18a") {
   if (Object.keys(opts).sort().join() !== "cache,exclusions,revision") throw Error("Invalid stack options");
   if (!opts.revision || opts.revision !== cleanRevision()) throw Error("Wrong stack revision");
   if (simulated && !buying) throw Error("Local purchase required");
   if (buying && !proof) throw Error("The purchase needs the guarded relay");
+  if (trade !== undefined && (!proof || buying || !["UC-11b", "UC-18a"].includes(trade))) throw Error("Invalid local trade");
+  const deadline = trade ? walletDeadline() : 0;
   const { lane, secret, inboxes } = freshLane(opts.exclusions, simulated);
   if (!proof) secret.fill(0);
   life.own(() => secret.fill(0));
   const creator = (buying ? lane.actors.a : lane.actors.treasury).address;
   const fresh = [...lane.addresses, item(creator).collection];
+  const holders = { seller: lane.actors.a.address, buyer: lane.actors.b.address };
+  const slots = trade && tradeSlots(trade, holders, creator);
   const root = life.createRoot();
+  const clock = new Set<bigint>();
+  const finality = buying || !!trade;
   let setup = true;
   async function fork(net: Network) {
     const pinned = replay(opts.cache, net);
     const header = pinned("eth_getBlockByNumber", [hex(pins[net].block), false]) as { timestamp: string };
-    return start(net, root, fixtureReads(net, fresh, pinned, Number(header.timestamp), proof, buying), life, buying);
+    return start(net, root, fixtureReads(net, fresh, pinned, Number(header.timestamp), proof, finality, trade ? clock : undefined,
+      net === "amoy" ? slots : undefined), life, finality);
   }
   const amoy = await fork("amoy");
   const sepolia = await fork("sepolia");
+  let baseline: (() => Promise<void>) | undefined;
   const verify = async () => {
     await proveNode("amoy", amoy.rpc);
     await proveNode("sepolia", sepolia.rpc);
+    await baseline?.();
   };
   const change: Rpc = async (method, params) => {
     if (!setup) throw Error("Setup is closed");
@@ -179,21 +191,41 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   for (const node of [amoy, sepolia]) await node.rpc("anvil_setBlockTimestampInterval", [1]);
   await sepolia.rpc("anvil_mine", ["0xc", "0x1"]);
   const collection = await provision(amoy.read, change, creator, lane.actors.curator.address,
-    owners => disposableWallets(lane.env, owners));
+    owners => disposableWallets(lane.env, owners),
+    trade ? holders : undefined);
   const { b, relay, email } = lane.actors;
   const buyer = email ?? b;
   if (proof) await fundProof(change, buyer.address, relay.address);
   setup = false;
   await verify();
+  if (trade) baseline = await nativeBaseline(root, amoy.read, [lane.actors.a, b].map(({ address }) => ({ address, nonce: 1 })));
+  const passes = trade ? [randomBytes(32), randomBytes(32)] : [];
+  let ticked = false;
+  const publication = randomBytes(32).toString("hex");
   const gate = proof ? await writeGate(life, {
-    root, buyer, relay: relay.address, collection, buying, verify, read: amoy.read,
+    root, buyer, relay: relay.address, collection, buying, publication, verify, read: amoy.read,
+    trade: trade && slots && {
+      bind: slots.bind,
+      id: trade, seller: lane.actors.a, creator, deadline, ticket: passes[0].toString("hex"), firstPass: passes[1].toString("hex"),
+      headers: actor => signedHeaders(inboxes[actor], "POST", "/v1/trades", Date.now(),
+        { signer: "dcl:marketplace", intent: "dcl:create-trade" }),
+      async tick(id, effective, active) {
+        if (ticked || setup || !active()) throw Error("Local clock refused");
+        ticked = true;
+        await verify();
+        const tick = clockStep(root, amoy.rpc, second => addBeacon(clock, second), active);
+        const height = await tick(id, effective);
+        await verify();
+        return height;
+      },
+    },
     send: raw => amoy.rpc("eth_sendRawTransaction", [raw]),
   }) : undefined;
   let supplied = false;
   function supply(pipe: NodeJS.WritableStream) {
     if (!gate || supplied || life.closing) throw Error("No relay for this run");
     supplied = true;
-    const bytes = Buffer.concat([Buffer.from(gate.ticket, "hex"), secret]);
+    const bytes = Buffer.concat([...passes, Buffer.from(gate.ticket, "hex"), Buffer.from(publication, "hex"), secret]);
     secret.fill(0);
     pipe.end(bytes, () => bytes.fill(0));
   }

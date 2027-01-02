@@ -147,6 +147,8 @@ test("the paid and local email judges agree and the two real calls still pass th
     await judge(t, action, body, "local");
     await browserIntent(t, step, await decide(body));
     for (const wrong of [{ from: fresh().address }, { token: "stale" }, { chainId: 1 }, { chainId: 11155111 },
+      { typedData: { ...typed, types: { MetaTransaction: typed.types.MetaTransaction.map((field, i) =>
+        i === 0 ? { ...field, type: "uint128" } : field) } } },
       { typedData: { ...typed, domain: { ...typed.domain, verifyingContract: fresh().address } } },
       ...[{ nonce: "1" }, { from: fresh().address }, { ["functionSignature"]: "0x" }].map(patch =>
         ({ typedData: { ...typed, message: { ...typed.message, ...patch } } }))]) {

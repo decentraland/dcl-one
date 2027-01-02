@@ -6,13 +6,14 @@ import { createServer as secure } from "node:https";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pins, hex, type Network } from "./stack-cache.mts";
+import { tradePath } from "./stack-intent.mts";
 import { relayPath } from "./stack-send.mts";
 import { CallReverted, readOnly, type startStore } from "./stack-forks.mts";
 import type { Lifetime } from "./stack-life.mts";
 export type Store = Awaited<ReturnType<typeof startStore>>;
 
-async function listen(life: Lifetime, server: Server) {
-  server.listen(0, "127.0.0.1");
+async function listen(life: Lifetime, server: Server, port = 0) {
+  server.listen(port, "127.0.0.1");
   life.own(() => { server.close(); server.closeAllConnections(); });
   await once(server, "listening");
   server.on("close", () => life.abort(Error("Listener closed")));
@@ -21,11 +22,11 @@ async function listen(life: Lifetime, server: Server) {
 const local = (req: IncomingMessage) => req.headers.host === "127.0.0.1:" + req.socket.localPort &&
   req.socket.remoteAddress === "127.0.0.1";
 
-async function body(req: IncomingMessage) {
+async function body(req: IncomingMessage, limit = 256_000) {
   let text = "";
   for await (const chunk of req.setEncoding("utf8")) {
     text += chunk;
-    if (text.length > 256_000) throw Error();
+    if (Buffer.byteLength(text) > limit) throw Error();
   }
   return JSON.parse(text);
 }
@@ -74,7 +75,7 @@ export function endpoint(life: Lifetime, store: Pick<Store, Network>) {
 
 function proxy(req: IncomingMessage, res: ServerResponse, port: number, path: string, post?: { ticket: string; data: unknown; browser?: Store["gate"] }) {
   const host = "127.0.0.1";
-  const identity = (path.split("?")[0] === "/notifications/notifications" || path === "/shop-api/v1/purchase-offers") ?
+  const identity = (path === tradePath || path.split("?")[0] === "/notifications/notifications" || path === "/shop-api/v1/purchase-offers") ?
     Object.fromEntries(Object.entries(req.headers).filter(([k]) => /^x-identity-(timestamp|metadata|auth-chain-[0-2])$/.test(k))) : {};
   const call = request({ host, port, path, method: req.method, headers: {
     ...identity,
@@ -88,7 +89,7 @@ function proxy(req: IncomingMessage, res: ServerResponse, port: number, path: st
       void (async () => {
         if (headers.location || reply.statusCode !== 200) throw Error();
         const value = await body(reply);
-        gate.reply(value);
+        await gate.reply(value, port);
         res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
       })().catch(() => { gate.refuse(); res.writeHead(403).end(); });
       return;
@@ -125,13 +126,39 @@ export function laneCertificate(store: Store, port: number) {
 
 export type LocalReads = { store: Store; refused: number; pictures: number; signedIn: boolean };
 
-export async function gateway(life: Lifetime, root: string, reads: number, api: number, web: number | undefined, revision: string, gate?: Store["gate"], readsOnly?: LocalReads) {
+function privatePath(path: string) {
+  try {
+    for (let i = 0; i < 4; i++) {
+      const normalized = new URL(path, "https://127.0.0.1/").pathname;
+      if (/^\/+local(?:\/|$)/i.test(normalized)) return true;
+      if (!path.includes("%")) return false;
+      path = decodeURIComponent(path);
+    }
+  } catch { return true; }
+  return true;
+}
+
+export async function gateway(life: Lifetime, root: string, reads: number, api: number, web: number | undefined, revision: string, gate?: Store["gate"], readsOnly?: LocalReads, reservedPort = 0) {
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
     "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", "tls", "-out", "cert"], { cwd: root, stdio: "ignore" });
   const ca = readFileSync(root + "/cert");
   const server = secure({ key: readFileSync(root + "/tls"), cert: ca }, async (req, res) => {
     const origin = "https://" + req.headers.host;
     const url = req.url!, path = url.split("?")[0];
+    if (gate && path === tradePath && req.method !== "GET") {
+      try {
+        if (web || !local(req) || url !== tradePath || req.method !== "POST" ||
+            req.headers["content-type"] !== "application/json" || Object.entries(req.headersDistinct).some(([k, v]) =>
+              v?.length !== 1 || !/^(?:host|content-type|connection|content-length|transfer-encoding|x-identity-(?:timestamp|metadata|auth-chain-[0-2]))$/.test(k)))
+          throw Error();
+        const data = await body(req, 8192);
+        return proxy(req, res, api, tradePath, { data, ticket: gate.admitTrade(data, req.headers) });
+      } catch {
+        gate.refuse();
+        return void res.writeHead(403).end();
+      }
+    }
+    if (privatePath(path) || req.headers["x-local-proof"] !== undefined) return void res.writeHead(403).end();
     if (readsOnly && (path.startsWith("/rpc/polygon") || path.startsWith("/lambdas/collections/contents/"))) {
       try {
         const { store } = readsOnly;
@@ -184,7 +211,7 @@ export async function gateway(life: Lifetime, root: string, reads: number, api: 
     if (!target && !rpc) return void res.writeHead(403).end();
     proxy(req, res, rpc ? reads : target!, rpc ? url.slice(4) : url);
   });
-  const port = await listen(life, server as unknown as Server);
+  const port = await listen(life, server as unknown as Server, reservedPort);
   if (readsOnly) {
     issued.set(readsOnly.store, { port, ca });
     life.own(() => issued.delete(readsOnly.store));

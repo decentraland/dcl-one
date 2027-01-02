@@ -140,6 +140,12 @@ export function openCache(path: string, net: Network) {
   return lookup;
 }
 
+export function isPinnedHash(net: Network, tag: unknown) {
+  return tag !== null && typeof tag === "object" && "blockHash" in tag && tag.blockHash === pins[net].hash &&
+    Object.keys(tag).every(k => k === "blockHash" || k === "requireCanonical") &&
+    (!("requireCanonical" in tag) || typeof tag.requireCanonical === "boolean");
+}
+
 // The upstream visible to a fork ends at the pin. A miss cannot reach a network transport.
 export function replay(path: string, net: Network) {
   const read = openCache(path, net);
@@ -153,9 +159,7 @@ export function replay(path: string, net: Network) {
     const args = [...params];
     const index = method === "eth_getBlockByNumber" ? 0 : args.length - 1;
     const tag = args[index];
-    if (tag === "latest" || tag === "safe" || tag === "finalized" ||
-        (tag && typeof tag === "object" && "blockHash" in tag && tag.blockHash === pin.hash &&
-          Object.keys(tag).every(k => k === "blockHash" || k === "requireCanonical"))) args[index] = height;
+    if (tag === "latest" || tag === "safe" || tag === "finalized" || isPinnedHash(net, tag)) args[index] = height;
     return read({ method, params: args });
   };
 }

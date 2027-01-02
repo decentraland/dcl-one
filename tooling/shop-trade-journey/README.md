@@ -945,3 +945,45 @@ reads use the local fork. Unexpected external requests stop the run.
 
 Leave wallet, inbox and signer settings unset. Use the same private capture
 precautions as for UC-01a. Neither a real login nor a remote purchase is counted.
+
+### Local checks for signed trades
+
+The browser-free guard checks use `local.mts --prove-11b` for a listing and
+`local.mts --prove-18a` for an offer, with the same revision, cache and exclusion
+arguments as `--prove-relay`. Neither check counts as a browser journey.
+
+These checks need more pinned state than the purchase cache contains. The
+`uc-01h-reads.mts amoy --trades` manifest and the separate
+`prepare-cache.mts amoy "$CACHE" --trades` command cover only the code, balance
+and nonce of MarketplaceV5 and RoyaltiesManager. The command accepts one
+keyless provider on standard input and checks the pin before and after the
+reads. The separate `--trade-slots` option on both commands requires those
+account reads to be present. It adds seven fixed MarketplaceV5 slots at the
+same block for the signature index, pause flag, reentrancy guard, fee collector,
+fee rate, royalty resolver and royalty rate. A missing slot stops the offline
+run. Both proofs replayed against the same cache with fresh accounts and collections.
+
+Setup issues one copy to A and grants the marketplace permission to transfer
+that copy and spend B's MANA. Both accounts end setup with nonce 1 and zero
+POL. The guard checks those values again after the relay pays. The same
+isolation and fresh-account requirements as the Store proof apply.
+
+The Shop must store exactly one signed trade. The guard checks its ID and
+contents, advances the local clock by mining one empty block and publishes
+the indexes before accepting the trade. The guard checks the receipt and
+transfers, then requires the indexed trade to be sold. For this single NFT,
+B pays 1 MANA. The treasury is the item beneficiary and receives the royalty.
+A receives the remainder and the fee collector receives nothing. The relay
+alone pays the acceptance gas. Forced publication measures no index delay.
+The private journal includes the native account baseline, trade ID, signature
+hash and clock checkpoints.
+
+| Local fork proof | Gas requested | Gas used |
+| --- | ---: | ---: |
+| UC-18a | 421,834 | 392,618 |
+| UC-11b | 421,822 | 392,606 |
+| UC-18a repeat | 421,810 | 392,594 |
+
+The single packed call has a ceiling of 450,000 gas at up to 1.25 gwei.
+This adds 5% to the largest request and rounds up to the next 10,000 for
+variation in calldata and gas estimates. A higher request stops the proof.

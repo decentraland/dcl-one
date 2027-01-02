@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { randomBytes, randomInt } from "node:crypto";
 import { request as probe } from "node:http";
 import { request } from "node:https";
@@ -67,8 +68,9 @@ export async function emailIntent(account: Hex, collection: Hex, step: number, b
   const { data } = await judge(t, step ? "buy" : "store", body, token);
   check(data && askedOfWallet(body).method === "eth_signTypedData_v4");
   const typed = body.typedData as ReturnType<typeof envelope>;
-  const declared = envelope(t, step ? "store" : "mana", data, true);
-  return [body.from, JSON.stringify({ ...typed, types: declared.types })];
+  const { EIP712Domain, ...expected } = envelope(t, step ? "store" : "mana", data, true).types;
+  check(isDeepStrictEqual(typed.types, expected));
+  return [body.from, JSON.stringify({ ...typed, types: { ...typed.types, EIP712Domain } })];
 }
 
 export const localLabel = "local, simulated login";
@@ -91,7 +93,6 @@ export function authRequest(url: string, method: string, headers: Record<string,
   return sign ? "sign" : "login";
 }
 
-const simulated = Symbol();
 const used = new WeakSet<object>();
 export function emailSession(reads: LocalReads, port: number, client: string) {
   const { store } = reads;
@@ -106,7 +107,7 @@ export function emailSession(reads: LocalReads, port: number, client: string) {
   const token = "local-simulated-" + randomBytes(16).toString("hex");
   let attached = false;
   return {
-    [simulated]: true, reads,
+    reads,
     connect(page: Page, purchasing: () => boolean) {
       check(!attached);
       attached = true;
