@@ -270,7 +270,7 @@ export async function openActor(
     };
     response.json().then(add, () => add(null));
   });
-  return { name, wallet, context, page, relay, relayed, relayReply, cut, inTransferTab, finishEmail, checkLogin, loginStatus: () => diagnostics?.loginStatus, filmedFrom, useWallet, ...(mail ? { mail } : {}), ...(losesWallet ? { losesWallet } : {}) };
+  return { name, wallet, context, page, relay, relayed, relayReply, cut, inTransferTab, finishEmail, checkLogin, loginStatus: () => diagnostics && (diagnostics.loginStatus ?? 0), filmedFrom, useWallet, ...(mail ? { mail } : {}), ...(losesWallet ? { losesWallet } : {}) };
 }
 
 /** A new page asks the wallet for its accounts again. Keep it locked across visits until the participant returns. */

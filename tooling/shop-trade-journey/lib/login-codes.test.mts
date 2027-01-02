@@ -3,6 +3,8 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { loginFailure } from "./amoy-run.mts";
+import { emailFailure } from "./email-failure.mts";
 import { codeTurn } from "./login-codes.mts";
 
 const TO = "tests+a@example.com", WINDOW = 310_000;
@@ -68,3 +70,15 @@ test("a count that can't be read stops the login", () => inFolder(async (ask, _,
   writeFileSync(join(dir, readdirSync(dir)[0]!), "{");
   await assert.rejects(ask(), /can't be read/);
 }));
+
+for (const report of [loginFailure, emailFailure]) {
+  test(report.name + " names a stuck sign-in code lock without printing arbitrary error text", () => inFolder(async (ask, _, dir) => {
+    await ask();
+    writeFileSync(join(dir, readdirSync(dir)[0]! + ".lock"), "");
+    await assert.rejects(ask(), (error: Error) => {
+      assert.match(report(error), /count of sign-in codes is locked.*no run is active.*remove the \.lock file/);
+      assert.doesNotMatch(report(new Error(error.message + " private text")), /private text|remove the/);
+      return true;
+    });
+  }));
+}

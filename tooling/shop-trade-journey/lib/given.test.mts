@@ -4,6 +4,7 @@ import { maxUint256 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy, sepolia } from "viem/chains";
 import { startsWith } from "./case.mts";
+import { CASES } from "./cases.mts";
 import { SEPOLIA_ESTATES, SEPOLIA_LAND } from "./contracts.mts";
 import type { Context, Person } from "./scenarios.mts";
 import { COPIES, holds, noGas, offered, onSale } from "./given.mts";
@@ -71,6 +72,13 @@ describe("a token that someone holds, in a run that sends nothing", () => {
   it("is its own where it holds one", async (t) => assert.match((await given(t, { [A]: "7", [B]: "8" }, 1n)).join(), /^It is .*,7$/));
   it("is one of the other's where the chain says that it holds none, and the step tells", async (t) => {
     assert.match((await given(t, { [B]: "8" }, 0n)).join(), /^A holds none, so this run's windows see it hold .* which is B's,8$/);
+  });
+  it("isn't made up for a rental by email while B has no LAND, since A's account may really own the one shown", async () => {
+    const asked: unknown[] = [];
+    const chain = { chain: sepolia, readContract: async ({ functionName, args }: { functionName: string; args: unknown[] }) => (asked.push(functionName, ...args), 0n) };
+    const step = CASES.find((s) => s.id === "UC-29f")!.steps({ gas: false, a: { address: A }, b: { address: B }, chain } as unknown as Context)[0]!;
+    await assert.rejects(step.run({} as never), /B needs a LAND of its own/);
+    assert.deepEqual(asked, ["balanceOf", B]);
   });
   it("isn't made up where the Shop hides those it holds", async (t) => {
     await assert.rejects(given(t, { [B]: "8" }, 2n), /the chain says that A holds 2, and the Shop shows none that is free/);

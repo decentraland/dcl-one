@@ -143,6 +143,10 @@ describe("the plan", () => {
     const pay = plan("UC-29f")[0]!;
     assert.deepEqual(pay.sends.filter(x => x.by === "email account").map(s => s.gas), ["allow MANA", "rent"]);
     assert.equal(pay.moves.find(m => m.from === "email account")?.mana, 1);
+    assert.match(pay.stays.join(" "), /takes down its rental listing if the LAND wasn't rented.*keeps B's permission/);
+    const partly = plan("UC-27d", both({}, { allows: { market: "partly" } }))[0]!;
+    assert.ok(/only partly lets the marketplace/.test(partly.cant!) && !partly.sends.length);
+    assert.match(plan("UC-27d")[0]!.stays.join(" "), /cancels its offer if it wasn't accepted.*keeps B's permission to spend any amount/);
   });
   it("counts one purchase and the exact permission left after restoring an offer", () => {
     for (const id of ["UC-27e", "UC-25j"]) {
@@ -155,8 +159,8 @@ describe("the plan", () => {
   it("says what a paid LAND purchase by email needs and leaves behind", () => {
     const [entry, ...rest] = plan("UC-25j", both());
     assert.deepEqual(rest, []);
-    assert.deepEqual(entry!.sends.map(t => t.by), ["B", "email account"]);
-    assert.match(entry!.stays.join(" "), /B cancels its listing if the LAND wasn't bought.*already allows the marketplace exactly 1 MANA.*keeps B's permission/);
+    assert.deepEqual(entry!.sends.map(t => [t.by, t.gas]), [["B", "allow items"], ["email account", "allow MANA"], ["email account", "take a LAND's listing or offer"]]);
+    assert.match(entry!.stays.join(" "), /B cancels its listing if the LAND wasn't bought.*keeps B's permission/);
   });
   it("gives a passive recipient with zero gas no funds or calls in UC-31c", () => {
     const rows = plan("UC-31c", both({}, { gas: 0, mana: 0, tokens: 0 }));

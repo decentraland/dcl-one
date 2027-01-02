@@ -6,14 +6,14 @@ import { SEPOLIA_LAND, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { Waiting } from "./evidence.mts";
 import { nameReview, wearableForSale, previewFigures, takeDay, emailRentalPhase, netOfOne, onePurchase } from "./email-cases.mts";
 import { checkMainnets, compareHoldings } from "./email-funds.mts";
-import { keccak256, encodeFunctionData, erc20Abi, parseEther, toHex, type Hex } from "viem";
+import { TransactionReceiptNotFoundError, keccak256, encodeFunctionData, erc20Abi, parseEther, toHex, type Hex } from "viem";
 import { SEPOLIA, AMOY } from "./places.mts";
 import { handsRecord, letsSpendMana } from "./stops.mts";
 import { testnetWallet } from "./wallet.mts";
 import { emailDiagnostics, protectEmail, checkedTransaction, requestKind, checkedAccount, noRedirect, guardEmail } from "./email-gate.mts";
 import { CASES } from "./cases.mts";
 import { onPaper } from "./scenarios.mts";
-import { payableEmail } from "./email-budget.mts";
+import { paymentGas, payableEmail } from "./email-budget.mts";
 import { saleButton } from "./creator.mts";
 import { zeroFeeBalance } from "./land.mts";
 
@@ -369,7 +369,7 @@ describe("what the email account can send", () => {
       };
       return { gate, signs, mined: () => nonce++ };
     };
-    for (const other of [call(SEPOLIA.mana, "approve", [SEPOLIA.marketplace, 1n]), call(SEPOLIA_LAND, "setApprovalForAll", [SEPOLIA.marketplace, true]),
+    for (const other of [call(SEPOLIA_LAND, "setApprovalForAll", [SEPOLIA.marketplace, true]),
       call(SEPOLIA_LAND, "transferFrom", [account.address, from, 1n])])
       await assert.rejects(start("UC-25j").signs(other), /email-call-unexpected/);
     await assert.rejects(start("UC-31c").signs(accept()), /email-call-unexpected/);
@@ -378,6 +378,73 @@ describe("what the email account can send", () => {
     paid.mined();
     await assert.rejects(paid.signs(accept(4)), /email-call-unexpected/);
     await paid.gate.finish();
+  });
+  it("lets a paid sale or rental send its permission first, and then its payment alone", async () => {
+    const call = (to: string, functionName: string, args: readonly unknown[], nonce = 3) => ({ transactionPayload: { ...tx, nonce: toHex(nonce), to, data: encodeFunctionData({ abi: CALLS, functionName, args } as never) } });
+    const allows = (nonce?: number) => call(SEPOLIA_LAND, "setApprovalForAll", [SEPOLIA.marketplace, true], nonce);
+    const accept = (nonce?: number) => call(SEPOLIA.marketplace, "accept", [[]], nonce);
+    const start = (receipts = "success", most = budget * 3n, lag?: { ms: number; every: number }, asked = () => {}, count = (now: number) => now) => {
+      const wallet = testnetWallet({ chainId: SEPOLIA.chain.id, address: account.address, allowedTo: [SEPOLIA.mana, SEPOLIA.marketplace, SEPOLIA_LAND], holds: false });
+      wallet.allows = () => null;
+      let nonce = 3;
+      const receipt = async ({ hash }: { hash: Hex }) => (asked(), { status: receipts, transactionHash: hash, from: account.address, gasUsed: 1n, effectiveGasPrice: 1n });
+      const gate = guardEmail(wallet, { caseId: "UC-27d", lag, nonce: 3, budget: most, pending: async () => count(nonce), mainnets: async () => {}, chain: { getTransactionReceipt: receipt } as never });
+      const sends = async (body: ReturnType<typeof call>) => {
+        let raw: Hex | undefined;
+        await gate.sign(body, async () => raw = await account.signTransaction(checkedTransaction(body, nonce, budget)));
+        await gate.release(raw!, async bytes => keccak256(bytes));
+        nonce++;
+      };
+      return { gate, sends };
+    };
+    const both = start();
+    await both.sends(allows());
+    await assert.rejects(both.sends(allows(4)), /email-call-unexpected/);
+    await both.sends(accept(4));
+    for (const more of [accept(5), allows(5)]) await assert.rejects(both.sends(more), /email-call-unexpected/);
+    await both.gate.finish();
+    const alone = start();
+    await alone.sends(accept());
+    await assert.rejects(alone.sends(allows(4)), /email-call-unexpected/);
+    // The permission needs its own cost and the whole payment at the same fee. Short of that by 1 wei, nothing is signed.
+    const fee = BigInt(tx.maxFeePerGas);
+    const needed = (BigInt(tx.gas) + paymentGas("accept")) * fee;
+    const short = start("success", needed - 1n);
+    await assert.rejects(short.sends(allows()), /email-payment-budget/);
+    await short.gate.finish();
+    const enough = start("success", needed);
+    const payment = (gas: bigint) => ({ transactionPayload: { ...accept(4).transactionPayload, gas: toHex(gas) } });
+    await enough.sends(allows());
+    await assert.rejects(enough.sends(payment(paymentGas("accept") + 1n)), /email-payment-gas|outside the gas budget/);
+    await enough.sends(payment(paymentGas("accept")));
+    await enough.gate.finish();
+    const roomy = start();
+    await roomy.sends(allows());
+    await assert.rejects(roomy.sends(payment(paymentGas("accept") + 1n)), /email-payment-gas/);
+    // A node that is behind is asked again, for a short time. Any other answer stops the payment at once.
+    const behind = (fails: number, error: Error = new TransactionReceiptNotFoundError({ hash: `0x${"0".repeat(64)}` })) => {
+      let reads = 0;
+      const late = start("success", budget * 3n, { ms: 40, every: 1 }, () => { if (reads++ < fails) throw error; });
+      return { ...late, reads: () => reads };
+    };
+    const late = behind(2);
+    await late.sends(allows());
+    await late.sends(accept(4));
+    assert.equal(late.reads(), 3);
+    for (const [fails, error, most] of [[Infinity, undefined, Infinity], [1, new Error("unavailable"), 1]] as const) {
+      const never = behind(fails, error);
+      await never.sends(allows());
+      await assert.rejects(never.sends(accept(4)), error ? /unavailable/ : /could not be found/);
+      assert.ok(never.reads() <= most);
+    }
+    // The same for the count of its transactions, and never when it is ahead.
+    let reads = 0;
+    const counts = (answer: (now: number) => number) => start("success", budget * 3n, { ms: 40, every: 1 }, undefined, answer);
+    await counts(now => reads++ < 2 ? now - 1 : now).sends(allows());
+    for (const by of [-1, 1]) await assert.rejects(counts(now => now + by).sends(allows()), /the nonce or the step changed/);
+    const reverted = start("reverted");
+    await reverted.sends(allows());
+    await assert.rejects(reverted.sends(accept(4)), /email-receipt-invalid/);
   });
   it("fails closed on a lost response and on a signature the page never submitted", async () => {
     const gate = gateFor();
@@ -577,6 +644,10 @@ describe("one LAND purchase from an email account", () => {
       assert.equal(steps.filter(x => x.name.includes("buys B's LAND")).length, 1);
       assert.ok(steps.some(x => x.name.includes("B is notified: the token sold")));
       assert.ok(steps.some(x => x.name.includes("A owns it on chain")));
+      // The order matters: the page is opened and reloaded only after the dialog has named A as the owner.
+      const bought = steps.findIndex(x => x.name.includes("buys B's LAND"));
+      assert.match(steps[bought + 1]!.name, /offers My items once the chain names A/);
+      assert.match(steps[bought + 2]!.name, /offers no Buy: right after closing the dialog, and then after a reload/);
       const dry = onPaper(s);
       assert.ok(dry.every(step => !step.blocked && !step.asks));
       assert.equal(dry.filter(step => step.stops).length, 1);

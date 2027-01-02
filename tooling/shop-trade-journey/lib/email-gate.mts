@@ -1,9 +1,10 @@
 // The Shop builds a transaction for the email wallet and broadcasts the signed result itself.
 // Check both requests. Only the exact bytes returned for one approved call can go to the configured node.
+import { setTimeout as sleep } from "node:timers/promises";
 import { readJson } from "./response.mts";
-import { erc20Abi, parseEther, verifyTypedData, decodeFunctionData, encodeFunctionData, isAddress, keccak256, parseGwei, parseTransaction, recoverTransactionAddress, serializeTransaction, toHex, type Hex } from "viem";
+import { TransactionReceiptNotFoundError, erc20Abi, parseEther, verifyTypedData, decodeFunctionData, encodeFunctionData, isAddress, keccak256, parseGwei, parseTransaction, recoverTransactionAddress, serializeTransaction, toHex, type Hex } from "viem";
 import type { APIResponse, BrowserContext, Page, Request, Route } from "playwright-core";
-import { cancellation, offerBudget, payableEmail, receiptCost, singleCall } from "./email-budget.mts";
+import { cancellation, offerBudget, payableEmail, leftForPayment, nextCall, paymentGas, receiptCost } from "./email-budget.mts";
 import { offerTerms } from "./email-offer.mts";
 import { askedOfWallet } from "./email.mts";
 import type { EmailAudit } from "./email-funds.mts";
@@ -57,7 +58,7 @@ async function checkSignature(raw: Hex, tx: Approval, address: Hex) {
     throw new Error("the signature does not match the approved transaction and sender");
 }
 
-export type EmailLimits = { audit?: EmailAudit; caseId?: string; mainnets?(): Promise<void>; chain?: ChainClient; clear?(): boolean; nonce: number; budget: bigint; pending(): Promise<number> };
+export type EmailLimits = { audit?: EmailAudit; caseId?: string; mainnets?(): Promise<void>; chain?: ChainClient; clear?(): boolean; nonce: number; budget: bigint; pending(): Promise<number>; lag?: { ms: number; every: number } };
 export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
   let { nonce, budget } = limits;
   const offer = limits.caseId === "UC-43h" || limits.caseId === "UC-27c";
@@ -66,14 +67,32 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
   let signing = false;
   let trading = false;
   let cancelling = false;
+  /** The calls sent in this run, in order. */
+  const calls: string[] = [];
   let trade: { terms: ReturnType<typeof offerTerms>; step: TestnetWallet["allows"]; signature: Hex; posted: boolean } | undefined;
-  const reservations: { hash: Hex; cost: bigint }[] = limits.audit?.attempts ?? [];
+  const reservations: { hash: Hex; cost: bigint; gas?: bigint }[] = limits.audit?.attempts ?? [];
   const ready = () => !closed && !signing && !trading && limits.clear?.() !== false;
+  /** A node may be a block behind the one that answered the page. Only that is waited for, and never for long. */
+  const { ms, every } = limits.lag ?? { ms: 20_000, every: 1_000 };
+  async function receiptOf(chain: ChainClient, hash: Hex) {
+    for (const until = Date.now() + ms;;) {
+      try { return await chain.getTransactionReceipt({ hash }); }
+      catch (error) { if (!(error instanceof TransactionReceiptNotFoundError) || Date.now() >= until) throw error; }
+      await sleep(every);
+    }
+  }
+  async function nonceMoved() {
+    for (const until = Date.now() + ms;;) {
+      const now = await limits.pending();
+      if (now >= nonce || Date.now() >= until) return now !== nonce;
+      await sleep(every);
+    }
+  }
   async function settled() {
     if (wallet.lost || reservations.length !== wallet.sent.length || wallet.submissions !== reservations.length) throw new Error("email-submission-missing");
     for (const [i, { hash, cost }] of reservations.entries()) {
       if (!limits.chain || hash !== wallet.sent[i]) throw new Error("email-submission-mismatch");
-      receiptCost(await limits.chain.getTransactionReceipt({ hash }), hash, wallet.address, cost);
+      receiptCost(await receiptOf(limits.chain, hash), hash, wallet.address, cost);
     }
   }
   let approved: { hash: Hex; tx: Approval; step: TestnetWallet["allows"] } | undefined;
@@ -132,11 +151,15 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
         if (!wallet.holds && limits.caseId) {
           const method = decodeFunctionData({ abi: CALLS, data: tx.data }).functionName;
           if (!payableEmail(limits.caseId) || cancelling || (cancel ? method !== "cancelSignature" :
-              reservations.length || (offer ? method !== "approve" : !singleCall(limits.caseId, method))))
+              (offer ? reservations.length || method !== "approve" : reservations.length !== calls.length || !nextCall(limits.caseId, calls, method))))
             throw new Error("email-call-unexpected");
+          // A permission is given only if its payment still fits: a case that stops between the two uses up its one try.
+          const left = offer ? 0n : leftForPayment(limits.caseId, method, tx.maxFeePerGas);
+          if (budget - tx.gas * tx.maxFeePerGas < left) throw new Error("email-payment-budget");
+          if (calls.length && !offer && tx.gas > paymentGas(method)) throw new Error("email-payment-gas");
           await settled();
         }
-        if (await limits.pending() !== nonce || wallet.allows !== step) throw new Error("the nonce or the step changed");
+        if (await nonceMoved() || wallet.allows !== step) throw new Error("the nonce or the step changed");
         await wallet.request({ method: "eth_sendTransaction", params: [{ ...tx, from: wallet.address }] }, undefined, async () => {
           if (limits.caseId) {
             if (!limits.mainnets) throw new Error("email-mainnets-required");
@@ -145,7 +168,7 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
               if (!limits.chain) throw new Error("email-chain-required");
               await offerBudget(limits.chain, budget, cancel ? "cancel" : "approve", tx);
             }
-            if (await limits.pending() !== nonce) throw new Error("email-nonce-changed");
+            if (await nonceMoved()) throw new Error("email-nonce-changed");
           }
           if (!ready() || wallet.holds || wallet.allows !== step || wallet.chainId() !== SEPOLIA.chain.id) throw new Error("signing is disabled");
           signing = true;
@@ -167,11 +190,12 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
       busy = true;
       try {
         await checkSignature(raw, expected.tx, wallet.address);
-        if (await limits.pending() !== nonce || expected.step !== wallet.allows) throw new Error("the nonce or the step changed");
+        if (await nonceMoved() || expected.step !== wallet.allows) throw new Error("the nonce or the step changed");
         if (!ready() || wallet.holds || wallet.chainId() !== SEPOLIA.chain.id) throw new Error("email-release-refused");
         approved = undefined;
         wallet.onDispatched?.(expected.hash, "wallet");
-        reservations.push({ hash: expected.hash, cost: expected.tx.gas * expected.tx.maxFeePerGas });
+        reservations.push({ hash: expected.hash, cost: expected.tx.gas * expected.tx.maxFeePerGas, gas: expected.tx.gas });
+        calls.push(decodeFunctionData({ abi: CALLS, data: expected.tx.data }).functionName);
         wallet.submissions++;
         nonce++;
         try {

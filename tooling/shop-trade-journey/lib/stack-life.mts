@@ -96,7 +96,7 @@ export function localFailure(error: unknown) {
   if (error instanceof ReadFailure && readFailures.has(error.message)) return error.message;
   return error instanceof Error && [
     "Local Shop response too large", "Local Shop request timed out",
-    "sepolia pinned state unavailable", "amoy pinned state unavailable", "Wallet refused a request",
+    "sepolia pinned state unavailable", "amoy pinned state unavailable", "Wallet refused a request", "Unsafe cache directory",
     "This launcher requires macOS process isolation", "Browser stopped", "Unexpected external response", "Outside browser request", "Unexpected service worker", "Fork unavailable",
     "amoy stopped", "sepolia stopped", "startup timed out after 90 seconds", "Stack shutdown failed", "Run directory replaced",
     "Unexpected local request", "Unexpected socket", "Unexpected local read",

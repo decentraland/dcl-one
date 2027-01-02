@@ -13,6 +13,7 @@ import { protectAmoy } from "./amoy-routes.mts";
 import { act, checksHeld, hasHeldFix, heldNote, visitor, type PageStage } from "./amoy-pages.mts";
 import { mailFor, type EmailAccount, type Mail } from "./email.mts";
 import { checkMainnets } from "./email-funds.mts";
+import { CODE_COUNT_LOCKED } from "./login-codes.mts";
 import { inboxFrom } from "./inbox.mts";
 import { COVER_ADDRESSES, Waiting, newFolder, runFolder, untraced } from "./evidence.mts";
 import type { Nodes } from "./funding.mts";
@@ -58,6 +59,7 @@ const outside = { launch: launchWithGraphics, mainnets: amoyMainnets, inspectBoo
 /** Why a login failed, in words that can't hold the address or the code: a browser's error can quote both. */
 export function loginFailure(error: unknown): string {
   const { name, message } = error instanceof Error ? error : new Error();
+  if (message === CODE_COUNT_LOCKED) return CODE_COUNT_LOCKED;
   if (/^email-[a-z-]+$/.test(message)) return message;
   if (message.startsWith("the page refuses the address")) return "the login page refused the address";
   if (/^no code came to the inbox in \d+ s$/.test(message)) return "the sign-in code did not arrive";

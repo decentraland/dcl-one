@@ -17,7 +17,7 @@ import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const MANA = 10n ** 18n;
-const hook = vi.hoisted(() => ({ account: "", capable: true, view: {} as Record<string, unknown>, seen: [] as unknown[], buySent: () => {}, record: null as Record<string, unknown> | null }));
+const hook = vi.hoisted(() => ({ account: "", capable: true, view: {} as Record<string, unknown>, seen: [] as unknown[], buySent: (_hash: string, _through: boolean) => {}, record: null as Record<string, unknown> | null }));
 const PRESSED = vi.hoisted(() => ({ wallet: "of the press" }));
 vi.mock("../../market/ethereum/capability", () => ({ useEthereumByEmail: () => hook.capable, ethereumWalletNow: () => PRESSED }));
 const boughtName = vi.hoisted(() => vi.fn());
@@ -28,7 +28,7 @@ vi.mock("./BoughtName", async (original) => {
 });
 vi.mock("../lib/useNameRecord", () => ({ useNameRecord: () => ({ record: "open", checking: false, check: () => {}, took: () => {} }) }));
 vi.mock("../../market/ethereum/useEthereumPurchase", () => ({
-  useEthereumPurchase: (purchase: { kind: string } | null, _env: unknown, { onBuySent }: { onBuySent: () => void }) => {
+  useEthereumPurchase: (purchase: { kind: string } | null, _env: unknown, { onBuySent }: { onBuySent: (hash: string, through: boolean) => void }) => {
     if (purchase?.kind === "action") return hook.record;
     hook.seen.push(purchase);
     hook.buySent = onBuySent;
@@ -399,7 +399,7 @@ describe("EthereumPay", () => {
     mount({}, cart);
     expect(cart.getSnapshot().lines).toHaveLength(1);
     cleanup();
-    hook.buySent();
+    hook.buySent(`0x${"0b".repeat(32)}`, false);
     expect(cart.getSnapshot().lines).toHaveLength(left);
   });
 

@@ -82,7 +82,7 @@ pub(super) async fn start(pool: &PgPool, live: bool, at: i64, activation: i64) -
             // financial decision, including one made before card admission.
             if epoch > 0 && sqlx::query_scalar::<_,bool>(
                 "SELECT EXISTS(SELECT FROM credits.shop_activity WHERE live AND epoch=$1
-                 AND state IN ('pending','reserved') AND kind NOT IN ('collection','daily_summary')
+                 AND state IN ('pending','reserved') AND kind NOT IN ('collection','daily_summary','activity_review')
                  AND (kind<>'sale' OR data?'funding' OR data->>'method' IN ('Credits','Credits + MANA')))
                  OR EXISTS(SELECT FROM credits.alerts a
                  LEFT JOIN credits.shop_activity_input i ON i.live AND i.alert_id=a.id

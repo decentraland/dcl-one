@@ -467,25 +467,28 @@ async function eachOf<T>(items: T[], limit: number, work: (item: T, n: number) =
 }
 
 /** Says what `scenarios` would send with `--spend-gas`, and leaves it in a file. */
-async function tellsPlan(asked: Asked, scenarios: Scenario[], runs: string, simulations: Setup["simulations"], skipped: Omitted[]): Promise<boolean> {
+export async function tellsPlan(asked: Asked, scenarios: Scenario[], runs: string, simulations: Setup["simulations"], skipped: Omitted[]): Promise<boolean> {
   const would: Scenario[] = [];
+  const notCounted: string[] = [];
+  const otherBuyers: string[] = [];
   asked = { ...asked, wallets: planned(scenarios, asked.wallets) };
   for (const s of scenarios) {
     if (s === PREFLIGHT) throw new Error("--plan is for use cases");
-    if (s.otherBuyer && scenarios.length > 1) {
-      skipped.push({ id: s.id, title: s.title, why: "a batch does run it, and its cost isn't in these totals. Its B is another wallet: plan it by itself" });
+    if (isJourney(s) || (s.otherBuyer && scenarios.length > 1)) {
+      notCounted.push(s.id);
+      if (s.otherBuyer) otherBuyers.push(s.id);
       continue;
     }
-    if (isJourney(s)) continue;
     const why = await simulations.pending(s, true) ?? await hatsBlocked(s.id, asked.origin, asked.third, asked.at.Amoy.chain) ?? await leavesOut(s, asked);
     if (why) skipped.push({ id: s.id, title: s.title, why });
     else would.push(s);
   }
   const told = await forecast(asked, would, skipped);
   const file = join(newFolder(join(runs, runFolder("plan", new Date()))), "plan.json");
-  writeFileSync(file, JSON.stringify({ ...told, notCounted: scenarios.filter(isJourney).map((s) => s.id) }, null, 1));
+  writeFileSync(file, JSON.stringify({ ...told, notCounted }, null, 1));
   const journeys = scenarios.filter(isJourney);
   if (journeys.length) console.log(`NOT COUNTED BELOW: ${journeys.length === 1 ? "a journey" : `${journeys.length} journeys`}, which this selection would send first with --spend-gas: ${journeys.map((s) => s.id).join(", ")}. --tier full is the same without them.`);
+  for (const id of otherBuyers) console.log(`NOT COUNTED BELOW: ${id}. B is another wallet in this case. A batch can run it, but plan it by itself to see its cost.`);
   console.log(`${forecastText(told, asked)}\n\nNothing was sent. The whole plan: ${file}`);
   return true;
 }
