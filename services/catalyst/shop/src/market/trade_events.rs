@@ -3039,6 +3039,30 @@ ON CONFLICT (trade_id) DO UPDATE SET
         let row = expected.iter_mut().find(|row| row.0 == *closed).unwrap();
         (row.4, row.6) = ("sold".into(), 90_000_000);
         assert_eq!(verdicts(&mut conn).await, expected);
+
+        // An older process that folds after the step writes such a block again.
+        // A new fold leaves it, and the statement of DATABASE.md repairs it.
+        let docs = include_str!(concat!(env!("DCL_ONE_ROOT"), "/DATABASE.md"));
+        let from = docs
+            .find("-- The open verdicts that hold a block their own network never read.")
+            .expect("DATABASE.md gives the statement");
+        let statement = &docs[from..from + docs[from..].find("```").unwrap()];
+        sqlx::query(
+            "UPDATE shop.trade_chain_state SET folded_block = 90000000 WHERE trade_id = $1::uuid",
+        )
+        .bind(&trades[0].0)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        fold_and_publish(pool, e, 25_000_000, 25_000_000).await;
+        assert_eq!(
+            status_of(pool, &trades[0].0).await.unwrap(),
+            TradeStatus::Unknown
+        );
+        let repaired = sqlx::raw_sql(statement).execute(&mut *conn).await.unwrap();
+        assert_eq!(repaired.rows_affected(), 1);
+        fold_and_publish(pool, e, 25_000_000, 25_000_000).await;
+        assert_eq!(verdicts(&mut conn).await, expected);
         drop(conn);
         db.drop().await;
     }
