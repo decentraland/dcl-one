@@ -225,6 +225,25 @@ test("a stop on the local sign-in page saves a masked picture and a failed step"
   }
 });
 
+for (const id of Object.keys(tradeCases) as TradeId[]) test(id + " reports a permission only if its setup gave none, and once", async () => {
+  const page = { url: () => sites + "/shop", getByText() {}, locator: () => ({}), screenshot: async () => Buffer.from("masked") };
+  const c = { sites, a: { name: "A", page }, b: { name: "B", page: { url: () => "about:blank" } } } as unknown as Context;
+  const step = { part: "when", actor: "A", name: "Act" } as Step;
+  for (const times of [0, 1, 2]) {
+    const report = tradeReport(id, "fixture", c, "Case", [step], { answered: 0 });
+    try {
+      const done = (async () => {
+        await report.record(step, async s => { for (let i = 0; i < times; i++) s.permission(); });
+        report.finish();
+      })();
+      if (times === Number(!tradeCases[id].permitted)) await done;
+      else await assert.rejects(done);
+    } finally {
+      rmSync(dirname(dirname(report.folder)), { recursive: true, force: true });
+    }
+  }
+});
+
 for (const fault of ["slow", "read refused", "aborted", "stop during picture", "wrong origin", "still on login", "last picture"]) {
   test("sign-in pictures with " + fault, async () => {
     const evidence: TradeEvidence = { answered: 0 };

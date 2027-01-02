@@ -193,7 +193,11 @@ export function tradeReport(id: TradeId, commit: string, c: Context, title: stri
   let count = 0;
   return {
     folder,
-    finish() { run.endedAt = new Date().toISOString(); save(); },
+    finish() {
+      check(run.steps.reduce((sum, x) => sum + x.permissions, 0) === Number(!tradeCases[id].permitted));
+      run.endedAt = new Date().toISOString();
+      save();
+    },
     async record(step: Step, perform: (s: StepTools) => Promise<void>, signingIn = false) {
       const { name, actor } = step;
       console.log(name);
@@ -241,7 +245,12 @@ export function tradeReport(id: TradeId, commit: string, c: Context, title: stri
               } while (Date.now() < end);
               throw Error("Local observation timed out");
             },
-            permission: refuse, permissions: () => 0, dispatched: refuse, sent: refuse,
+            permission() {
+              // Only a case that starts without its permission asks for one, and once.
+              if (tradeCases[id].permitted || run.steps.some(x => x.permissions)) refuse();
+              row.permissions++;
+            },
+            permissions: () => row.permissions, dispatched: refuse, sent: refuse,
             ...(signingIn && loginPictures(() => capture(current, "before"))),
           });
           if (signingIn && !stopped) await capture(current);

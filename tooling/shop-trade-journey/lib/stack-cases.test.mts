@@ -59,6 +59,27 @@ for (const id of ["UC-13a", "UC-16a"] as const) test(id + " relays only its one 
     [log(call.target, good.topics[0], other.address, good.data)]]) assert.throws(() => verify(bad));
 });
 
+test("the cancellation event of a real contract call names the digest of the signed trade", async t => {
+  // Copied from a UC-15a run on the local fork, whose seller listed token 1 for 1 MANA and took it down.
+  // The seller here is made up, so its two topics were worked out again. The real event passed the same check.
+  const event = { address: "0x36fd1434a6c4b8ade80c9847c1d15033ce34488c", data: "0x", topics: [
+    "0x8c4e82d0c2e3a462d0450cd1797aef55b85987a833dd3d93b61d96824a01410e",
+    "0x0000000000000000000000001111111111111111111111111111111111111111",
+    "0x0d931b7705efa3cc7d31cb9568b42bdb81b1e8b5cb1b33e553605682aaee126d"] };
+  const seller = "0x1111111111111111111111111111111111111111", collection = "0x077b8d2304f93d8983e0a90979f1fc8da9ad153f";
+  const effective = 1798896502;
+  t.mock.timers.enable({ apis: ["Date"], now: effective * 1000 });
+  const order = { ...terms(seller, collection), other: fresh().address, token: "1", id: "UC-15a" };
+  const draft = walletDraft(order, "list", String(effective), "0x3a9999f7da1993f2e834cd48ce72ac553eb7bd440a69c8fde95bfee15720fa3a", walletDeadline());
+  // The day's end depends on the computer's time zone, so this is the one that was signed.
+  draft.typed.message.checks.expiration = "1801522799";
+  const digest = hashTypedData(draft.typed as never);
+  assert.equal(digest, event.topics[2]);
+  const verify = (own: Hex) => effect([event] as never, order, "remove", { target: market, digest: own } as never);
+  verify(digest);
+  assert.throws(() => verify(keccak256(digest)));
+});
+
 for (const id of ["UC-14a", "UC-15a", "UC-17a"] as const) test(id + " relays only the cancellation of its own signed trade", async t => {
   t.mock.timers.enable({ apis: ["Date"], now });
   const signer = fresh(), other = fresh(), relay = fresh(), collection = fresh().address;
