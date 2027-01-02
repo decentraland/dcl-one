@@ -39,17 +39,19 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " admits only the acti
 });
 
 test("each step of a case is asked and sent from its one page", () => {
-  const offers = sites + "/shop/my-items?section=bids";
+  const offers = sites + "/shop/my-items?section=bids", cart = sites + "/shop/cart";
   const pages: Partial<Record<TradeId, [string, string][]>> = {
     "UC-13a": [["/sell", relayPath], ["/sell", tradePath]],
     "UC-14a": [["/sell", tradePath], ["/sell", relayPath], ["/sell", tradePath]],
     "UC-15a": [["/sell", tradePath], ["/cancel", relayPath]],
     "UC-16a": [["", relayPath], ["", tradePath]],
     "UC-17a": [["", tradePath], [offers, relayPath]],
+    "UC-20a": [["/transfer", relayPath]],
+    "UC-07b": [[cart, relayPath]],
   };
-  const all = ["", "/sell", "/cancel", "/bids"].map(path => token + path).concat(offers, sites + "/shop/my-items", offers + "&x");
+  const all = ["", "/sell", "/cancel", "/bids", "/transfer"].map(path => token + path).concat(offers, cart, cart + "?x", sites + "/shop/my-items", offers + "&x");
   for (const [id, steps] of Object.entries(pages) as [TradeId, [string, string][]][]) for (const [step, [path, sent]] of steps.entries()) {
-    const page = path === offers ? offers : token + path, { actor } = planFor(id)[step];
+    const page = path === offers || path === cart ? path : token + path, { actor } = planFor(id)[step];
     const pass = (url: string, who = actor, n = step) => tradeSource(id, sites, contract, who, url, true, true, n);
     assert.equal(pass(page), sent);
     for (const url of all) if (url !== page) assert.throws(() => pass(url), id + " " + url);
@@ -60,7 +62,7 @@ test("each step of a case is asked and sent from its one page", () => {
 
 test("a case without a sale leaves only the notice of its offer, with the token's holder", () => {
   const bid = { id: "1", type: "bid_received", metadata: { title: "Bid Received", link: sites + "/shop/account?section=bids", price: String(10n ** 18n) } } as Notice;
-  for (const id of ["UC-13a", "UC-14a", "UC-15a", "UC-16a", "UC-17a"] as const) {
+  for (const id of ["UC-13a", "UC-14a", "UC-15a", "UC-16a", "UC-17a", "UC-20a", "UC-07b"] as const) {
     const { end, seller } = tradeCases[id], check = (a: Notice[], b: Notice[]) => tradeNotices(id, end, sites, contract, a, b);
     if (id === "UC-16a" || id === "UC-17a") {
       const [right, wrong] = seller === "a" ? [[[bid], []], [[], [bid]]] : [[[], [bid]], [[bid], []]];
@@ -86,7 +88,7 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " checks the window an
     },
   };
   const store = { collection: contract, gate, inboxes: { a: contract, b: contract } } as Store;
-  const journey = tradeJourney(store, 8008, { id, revision: "local", api: 8009 }, { answered: 0 });
+  const journey = tradeJourney(store, 8008, { id, revision: "local", api: 8009 }, { answered: 0, ethereum: 0 });
   const listing = id === "UC-11b";
   const maker = listing ? "a" : "b", taker = listing ? "b" : "a";
   const create = token + (listing ? "/sell" : ""), accept = token + (listing ? "" : "/bids");
@@ -193,7 +195,7 @@ test("a missing or different RPC and direct wallet sends fail before any connect
 
 test("a stop on the local sign-in page saves a masked picture and a failed step", async () => {
   let url = sites + "/shop";
-  const evidence: TradeEvidence = { answered: 0 };
+  const evidence: TradeEvidence = { answered: 0, ethereum: 0 };
   const page = {
     url: () => url,
     getByText: (match: RegExp) => match.test(contract),
@@ -225,18 +227,18 @@ test("a stop on the local sign-in page saves a masked picture and a failed step"
   }
 });
 
-for (const id of Object.keys(tradeCases) as TradeId[]) test(id + " reports a permission only if its setup gave none, and once", async () => {
+for (const id of Object.keys(tradeCases) as TradeId[]) test(id + " reports a permission only if its page asks for one, and once", async () => {
   const page = { url: () => sites + "/shop", getByText() {}, locator: () => ({}), screenshot: async () => Buffer.from("masked") };
   const c = { sites, a: { name: "A", page }, b: { name: "B", page: { url: () => "about:blank" } } } as unknown as Context;
   const step = { part: "when", actor: "A", name: "Act" } as Step;
   for (const times of [0, 1, 2]) {
-    const report = tradeReport(id, "fixture", c, "Case", [step], { answered: 0 });
+    const report = tradeReport(id, "fixture", c, "Case", [step], { answered: 0, ethereum: 0 });
     try {
       const done = (async () => {
         await report.record(step, async s => { for (let i = 0; i < times; i++) s.permission(); });
         report.finish();
       })();
-      if (times === Number(!tradeCases[id].permitted)) await done;
+      if (times === Number(id === "UC-13a" || id === "UC-16a")) await done;
       else await assert.rejects(done);
     } finally {
       rmSync(dirname(dirname(report.folder)), { recursive: true, force: true });
@@ -246,7 +248,7 @@ for (const id of Object.keys(tradeCases) as TradeId[]) test(id + " reports a per
 
 for (const fault of ["slow", "read refused", "aborted", "stop during picture", "wrong origin", "still on login", "last picture"]) {
   test("sign-in pictures with " + fault, async () => {
-    const evidence: TradeEvidence = { answered: 0 };
+    const evidence: TradeEvidence = { answered: 0, ethereum: 0 };
     const limits: (number | undefined)[] = [];
     let url = fault === "wrong origin" ? "https://192.0.2.1/shop" : sites + "/shop";
     const page = {

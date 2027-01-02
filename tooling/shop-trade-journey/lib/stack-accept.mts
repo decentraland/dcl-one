@@ -1,8 +1,8 @@
 import { type Hex, type Log, encodeFunctionData, hashTypedData, keccak256, maxUint256, pad, toEventSelector, toFunctionSelector, toHex, zeroAddress } from "viem";
 import { CALLS } from "./asked.mts";
-import { contracts, envelope, exactCall, one, same, type Terms } from "./amoy-intent.mts";
+import { contracts, envelope, exactCall, one, same, target, type Terms } from "./amoy-intent.mts";
 import { AMOY } from "./places.mts";
-import { isOffer, planFor, signsTrade, tradeCases, type TradeId } from "./stack-plan.mts";
+import { isOffer, planFor, signsTrade, tradeCases, type End, type TradeId } from "./stack-plan.mts";
 import { royalties } from "./stack-store.mts";
 import { requireTrade as check, type TradePost, type walletDraft } from "./stack-intent.mts";
 import type { Rpc } from "./stack-store.mts";
@@ -57,6 +57,15 @@ export function permission(order: Terms) {
   return { data, typed: envelope(order, asset, data, false), asked: envelope(order, asset, data, true), account: order.account, target: contracts(order)[asset],
     cap: step.cap, packed: step.packed, check: async (input: Hex) => { check(input === data); } };
 }
+
+/** The call of a case that stores no trade: the transfer of the one token, or the purchase of each item of the cart. */
+export async function direct(order: Terms) {
+  const plan = planFor(order.id), [step] = plan, { action } = step;
+  check(plan.length === 1 && !step.packed && (action === "transfer" || action === "buy"));
+  const asset = target(action), data = await exactCall(order, action, "0x");
+  return { data, typed: envelope(order, asset, data, false), asked: envelope(order, asset, data, true), account: order.account, target: contracts(order)[asset],
+    cap: step.cap, packed: step.packed, check: async (input: Hex) => { check(input === data); } };
+}
 export type Call = ReturnType<typeof permission> | Awaited<ReturnType<typeof tradeCall>>;
 
 export function settlement(collector: Hex, fee: bigint, royalty: bigint, recipient: Hex) {
@@ -100,6 +109,29 @@ const approvedItems = toEventSelector("ApprovalForAll(address,address,bool)");
 const approvedMana = toEventSelector("Approval(address,address,uint256)");
 const cancelled = toEventSelector("SignatureCancelled(address,bytes32)");
 
+/** The one copy that a transfer moves. Nothing else moves, no MANA included. */
+export function handed(logs: Log[], t: Terms) {
+  const moved = logs.filter(l => l.topics[0] === transfer);
+  check(moved.length === 1 && moved[0].data === "0x");
+  same(moved[0].address, t.collection);
+  same(moved[0].topics, [transfer, pad(t.account), pad(t.other), toHex(BigInt(t.token), { size: 32 })]);
+}
+
+/** The Store numbers the copies of each item from 1, under the item's own id. */
+export const firstCopy = (id: string) => toHex((BigInt(id) << 216n) | 1n, { size: 32 });
+
+/** What the cart's one purchase moves, in the Store's order: each item's share and its new copy, then the whole fee. */
+export function bought(logs: Log[], t: Terms, { collector, payee, fee }: ReturnType<typeof settlement>) {
+  const share = one * fee / 1_000_000n;
+  const paid = (to: Hex, amount: bigint) => ({ address: AMOY.mana, topics: [transfer, pad(t.account), pad(to)], data: toHex(amount, { size: 32 }) });
+  const moved = logs.filter(l => l.topics[0] === transfer).map(({ address, topics, data }) => ({ address, topics, data }));
+  same(moved, [
+    ...t.items.flatMap(id => [paid(payee, one - share),
+      { address: t.collection, topics: [transfer, pad(zeroAddress), pad(t.account), firstCopy(id)], data: "0x" }]),
+    ...(share ? [paid(collector, share * BigInt(t.items.length))] : []),
+  ]);
+}
+
 /** A permission or a cancellation moves nothing, and writes its one event on the contract it was sent to. */
 export function effect(logs: Log[], t: Terms, action: string, call: Call) {
   check(logs.every(l => l.address.toLowerCase() === call.target.toLowerCase()) && !logs.some(l => l.topics[0] === transfer));
@@ -117,7 +149,39 @@ export function effect(logs: Log[], t: Terms, action: string, call: Call) {
 }
 
 export type BoundOrder = { key: Hex; tradeId: Hex };
-export type Kept = { bound: BoundOrder; status: "open" | "sold" | "cancelled" };
+export type Kept = { bound: BoundOrder; status: Exclude<End, "given" | "bought"> };
+
+function reader(read: Rpc) {
+  return async (to: Hex, declaration: string, ...args: Hex[]) => {
+    const data = toFunctionSelector(declaration) + args.map(v => pad(v).slice(2)).join("");
+    const result = await read("eth_call", [{ to, data }, "latest"]);
+    check(typeof result === "string" && /^0x[0-9a-f]{64}$/i.test(result));
+    return BigInt(result);
+  };
+}
+
+/** The whole state of a cart at one block: what its buyer has, and what the Store takes of each sale. */
+async function cartState(read: Rpc, t: Terms, relay: Hex, creator: Hex, sent: boolean) {
+  const { mana, store } = contracts(t), call = reader(read);
+  const before = String(await read("eth_blockNumber", []));
+  const total = one * BigInt(t.items.length), a = t.account;
+  check(await call(store, "getNonce(address)", a) === BigInt(sent));
+  check(await call(mana, "balanceOf(address)", a) === (sent ? 0n : total));
+  check(await call(mana, "allowance(address,address)", a, store) === maxUint256 - (sent ? total : 0n));
+  check(await call(t.collection, "balanceOf(address)", a) === BigInt(sent ? t.items.length : 0));
+  if (sent) for (const id of t.items) check(await call(t.collection, "ownerOf(uint256)", firstCopy(id)) === BigInt(a));
+  check(await call(store, "acceptedToken()") === BigInt(mana));
+  const collector = toHex(await call(store, "feeOwner()"), { size: 20 }), fee = await call(store, "fee()");
+  check(fee < 1_000_000n && collector !== zeroAddress &&
+    new Set([a, t.other, creator, collector, relay].map(v => v.toLowerCase())).size === 5);
+  for (const tag of ["latest", "pending"])
+    check(BigInt(String(await read("eth_getTransactionCount", [relay, tag]))) === BigInt(sent));
+  const height = String(await read("eth_blockNumber", []));
+  check(height === before);
+  // Setup checks that the creator is the beneficiary of every item.
+  return { marketIndex: t.marketIndex, rates: settlement(collector, fee, 0n, creator), height: BigInt(height),
+    balance: BigInt(String(await read("eth_getBalance", [relay, "latest"]))) };
+}
 
 /** The whole state at one block. `sent`: the case's one relayed call ran. `kept`: what the contract says of each signed trade. */
 export async function tradeState(read: Rpc, t: Terms, relay: Hex, creator: Hex, sent: boolean, kept: Kept[] = []) {
@@ -125,24 +189,19 @@ export async function tradeState(read: Rpc, t: Terms, relay: Hex, creator: Hex, 
   const { permitted, end } = tradeCases[t.id as TradeId];
   const step = planFor(t.id).find(part => !signsTrade(part.action))!;
   const caller = step.action === "accept" || step.action === "resale" ? t.other : t.account;
-  const sold = sent && end === "sold";
+  const sold = sent && end === "sold", given = sent && end === "given";
+  if (end === "bought") return cartState(read, t, relay, creator, sent);
   const before = String(await read("eth_blockNumber", []));
-  const market = AMOY.marketplace;
-  const call = async (to: Hex, declaration: string, ...args: Hex[]) => {
-    const data = toFunctionSelector(declaration) + args.map(v => pad(v).slice(2)).join("");
-    const result = await read("eth_call", [{ to, data }, "latest"]);
-    check(typeof result === "string" && /^0x[0-9a-f]{64}$/i.test(result));
-    return BigInt(result);
-  };
+  const market = AMOY.marketplace, call = reader(read);
   for (const who of [a, b]) {
     check(await call(market, "signerSignatureIndex(address)", who) === 0n);
     check(await call(market, "getNonce(address)", who) === BigInt(sent && permitted && who === caller));
   }
-  if (step.action === "permit-items") check(await call(t.collection, "getNonce(address)", a) === BigInt(sent));
+  if (step.action === "permit-items" || step.action === "transfer") check(await call(t.collection, "getNonce(address)", a) === BigInt(sent));
   if (step.action === "permit-mana") check(await call(AMOY.mana, "getNonce(address)", b) === BigInt(sent));
   const marketIndex = Number(await call(market, "contractSignatureIndex()"));
   check(Number.isSafeInteger(marketIndex));
-  check(await call(t.collection, "ownerOf(uint256)", "0x01") === BigInt(sold ? b : a));
+  check(await call(t.collection, "ownerOf(uint256)", "0x01") === BigInt(sold || given ? b : a));
   check(await call(AMOY.mana, "balanceOf(address)", b) === (sold ? 0n : one));
   check(await call(AMOY.mana, "allowance(address,address)", b, market) ===
     (permitted ? maxUint256 - (sold ? one : 0n) : sent && step.action === "permit-mana" ? one : 0n));

@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { maxUint256, concat, decodeAbiParameters, parseAbiParameters, encodeFunctionData, getContractAddress, keccak256, parseAbi, toHex, type Hex, type Abi } from "viem";
 import { AMOY_TRADE_CONTRACTS, SEPOLIA_MANA, AMOY_MANA, AMOY_COLLECTION_FACTORY as factory, AMOY_FORWARDER as forwarder, AMOY_COLLECTION_MANAGER as manager } from "./contracts.mts";
-import { isOffer, isTrade, tradeCases, type TradeId } from "./stack-plan.mts";
+import { isOffer, isTrade, itemsOf, tradeCases, type TradeId } from "./stack-plan.mts";
 import { hex, isPinnedHash, pins, type Network, type replay } from "./stack-cache.mts";
 
 export type Rpc = (method: string, params: unknown[]) => Promise<unknown>;
@@ -18,40 +18,47 @@ function call(declaration: string, ...args: unknown[]) {
   return encodeFunctionData({ abi: parseAbi(["function " + declaration]) as Abi, args });
 }
 
-export function item(creator: Hex) {
+// The second name has nothing that a search for the first one matches.
+const names = ["Store 1", "Cap"];
+export function item(creator: Hex, items: 1 | 2 = 1) {
   const salt = word(991);
   const init = call("initialize(string,string,string,address,bool,bool,address,(string,uint256,address,string)[])",
     "Local collection", "LOCAL", "http://127.0.0.1/contents/", creator, true, false, rarities,
-    [["common", 10n ** 18n, creator, "1:w:Store 1:Local:hat:BaseMale"]]);
+    names.slice(0, items).map(name => ["common", 10n ** 18n, creator, "1:w:" + name + ":Local:hat:BaseMale"]));
   const collection = getContractAddress({ opcode: "CREATE2", from: factory, bytecodeHash,
     salt: keccak256(concat([salt, forwarder, init])) }).toLowerCase() as Hex;
   return { salt, init, collection };
 }
 
-/** `permitted`: setup also lets the marketplace move the seller's items and spend the buyer's MANA. `trades`: how many the case stores. */
-export type Holders = { seller: Hex; buyer: Hex; permitted: boolean; trades?: 1 | 2 };
+/**
+ * `permitted`: setup also lets the marketplace move the seller's items and spend the buyer's MANA. `trades`: how many the case
+ * stores. `cart`: nobody holds a copy yet, and setup lets the Store spend the buyer's MANA.
+ */
+export type Holders = { seller: Hex; buyer: Hex; permitted: boolean; trades?: 0 | 1 | 2; cart?: boolean };
 /**
  * The blocks that setup mines after its first two, whatever a trade adds to its four transactions.
  * Each new block reads one more slot of the system contract that keeps past block hashes (EIP-2935), and the saved
  * chain data has 73 of those slots. A second trade moves the clock once more, which mines one more block. So a case
  * with two trades mines 67 here and not 68: with 68 its last read asks for a slot that isn't saved, and the run stops.
  */
-export const setupBlocks = (trades: 1 | 2 = 1) => trades === 2 ? 67 : 68;
+export const setupBlocks = (trades: 0 | 1 | 2 = 1) => trades === 2 ? 67 : 68;
 const market = AMOY_TRADE_CONTRACTS[1] as Hex;
 
-export function recipe(creator: Hex, curator: Hex, chair: Hex, trade?: Holders) {
+export function recipe(creator: Hex, curator: Hex, chair: Hex, trade?: Holders, items: 1 | 2 = 1) {
   if (trade && new Set([creator, curator, chair, trade.seller, trade.buyer].map(a => a.toLowerCase())).size !== 5)
     throw Error("Duplicate fixture actor");
-  const { salt, init, collection } = item(creator);
+  const { salt, init, collection } = item(creator, items);
   const tx = (from: Hex, to: Hex, data: Hex) => Object.freeze({ from, to, data, gas: hex(6_000_000) });
-  const clear = Object.freeze(trade?.permitted ? [trade.seller, trade.buyer] : []);
+  const clear = Object.freeze(trade?.permitted ? [trade.seller, trade.buyer] : trade?.cart ? [trade.buyer] : []);
   return Object.freeze({ collection, committee, store, clear, transactions: Object.freeze([
     tx(forwarder, factory, call("createCollection(bytes32,bytes)", salt, init)),
     tx(chair, committee, call("setMembers(address[],bool[])", [curator], [true])),
     tx(curator, committee, call("manageCollection(address,address,address,bytes[])", manager, forwarder, collection,
       [call("setApproved(bool)", true)])),
     tx(creator, collection, call("setMinters(address[],bool[])", [store], [true])),
-    ...(trade ? [
+    ...(trade?.cart ? [
+      tx(trade.buyer, AMOY_MANA, call("approve(address,uint256)", store, maxUint256)),
+    ] : trade ? [
       tx(creator, collection, call("issueTokens(address[],uint256[])", [trade.seller], [0n])),
     ] : []),
     ...(trade?.permitted ? [
@@ -107,7 +114,7 @@ export function tradeSlots(id: TradeId, { seller, buyer }: Pick<Holders, "seller
   if (!isTrade(id)) throw Error("Unexpected trade case");
   const bid = isOffer(id), { trades, permitted } = tradeCases[id];
   const [signer, caller] = bid ? [buyer, seller] : [seller, buyer];
-  const { collection } = item(creator);
+  const { collection } = item(creator, itemsOf(id));
   const actors = [seller, buyer, creator, collection].map(v => v.toLowerCase());
   const targets = new Map<Hex, string>();
   const allow = (contract: string, key: Hex) => targets.set(key, contract.toLowerCase());
@@ -116,6 +123,11 @@ export function tradeSlots(id: TradeId, { seller, buyer }: Pick<Holders, "seller
   allow(AMOY_MANA, mapping(market, mapping(buyer, 1)));
   // The buyer's own permission is a relayed call on the token, which reads and raises its nonce there.
   if (bid && !permitted) allow(AMOY_MANA, mapping(buyer, 10));
+  if (tradeCases[id].end === "bought") {
+    // Before setup the buyer had allowed the Store nothing, and had signed nothing for it.
+    allow(AMOY_MANA, mapping(store, mapping(buyer, 1)));
+    allow(store, mapping(buyer, 2));
+  }
   // tradeState checks both actors' signature indexes and meta-nonces on both sides of the sale.
   for (const actor of [seller, buyer]) {
     allow(market, mapping(actor, 4));
@@ -221,20 +233,20 @@ export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<type
 }
 
 // Only during fixture setup. At this pin the Polygon token uses mapping slot zero.
-export async function fundProof(change: Rpc, buyer: Hex, relay: Hex) {
+export async function fundProof(change: Rpc, buyer: Hex, relay: Hex, mana = 1) {
   const balance = mapping(buyer, 0);
-  await change("anvil_setStorageAt", [AMOY_MANA, balance, word(10n ** 18n)]);
+  await change("anvil_setStorageAt", [AMOY_MANA, balance, word(BigInt(mana) * 10n ** 18n)]);
   await change("anvil_setBalance", [relay, toHex(10n ** 18n)]);
 }
 
-export async function provision(read: Rpc, change: Rpc, creator: Hex, curator: Hex, allowed: (owners: Hex[]) => boolean, trade?: Holders) {
+export async function provision(read: Rpc, change: Rpc, creator: Hex, curator: Hex, allowed: (owners: Hex[]) => boolean, trade?: Holders, items: 1 | 2 = 1) {
   const view = async (to: Hex, declaration: string, ...args: unknown[]) =>
     BigInt(String(await read("eth_call", [{ to, data: call(declaration, ...args) }, "latest"])));
   const owner = await view(factory, "owner()");
   const chair = await view(committee, "owner()");
   if (owner !== BigInt(forwarder) || !chair || await view(factory, "collectionsSize()") !== 386n ||
       BigInt(String(await read("eth_getStorageAt", [factory, "0x4", "latest"]))) !== 386n) throw Error("Unexpected factory state");
-  const plan = recipe(creator, curator, toHex(chair, { size: 20 }), trade);
+  const plan = recipe(creator, curator, toHex(chair, { size: 20 }), trade, items);
   const { collection, transactions } = plan;
   if (!allowed(transactions.map(tx => tx.from))) throw Error("Excluded setup actor");
   const gate = setupCalls(plan, change);
@@ -247,14 +259,20 @@ export async function provision(read: Rpc, change: Rpc, creator: Hex, curator: H
   await change("anvil_mine", [hex(setupBlocks(trade?.trades) - transactions.length), "0x1"]);
   if (await view(factory, "collections(uint256)", 0n) !== BigInt(collection) ||
       await view(collection, "creator()") !== BigInt(creator) || await view(collection, "isApproved()") !== 1n ||
-      await view(collection, "globalMinters(address)", store) !== 1n || await view(collection, "itemsCount()") !== 1n)
+      await view(collection, "globalMinters(address)", store) !== 1n || await view(collection, "itemsCount()") !== BigInt(items))
     throw Error("Store fixture did not settle");
-  const [, stock, sold, price, payee] = decodeAbiParameters(
-    parseAbiParameters("string,uint256,uint256,uint256,address,string,string"),
-    await read("eth_call", [{ to: collection, data: call("items(uint256)", 0n) }, "latest"]) as Hex);
-  if (!stock || sold !== (trade ? 1n : 0n) || price !== 10n ** 18n || BigInt(payee) !== BigInt(creator))
-    throw Error("Wrong Store stock, price or beneficiary");
-  if (trade && (await view(collection, "ownerOf(uint256)", 1n) !== BigInt(trade.seller) ||
+  for (let id = 0; id < items; id++) {
+    const [, stock, sold, price, payee] = decodeAbiParameters(
+      parseAbiParameters("string,uint256,uint256,uint256,address,string,string"),
+      await read("eth_call", [{ to: collection, data: call("items(uint256)", BigInt(id)) }, "latest"]) as Hex);
+    if (!stock || sold !== (trade && !trade.cart && !id ? 1n : 0n) || price !== 10n ** 18n || BigInt(payee) !== BigInt(creator))
+      throw Error("Wrong Store stock, price or beneficiary");
+  }
+  if (trade?.cart) {
+    if (await view(collection, "balanceOf(address)", trade.buyer) !== 0n ||
+        await view(AMOY_MANA, "allowance(address,address)", trade.buyer, store) !== maxUint256)
+      throw Error("Unexpected cart fixture");
+  } else if (trade && (await view(collection, "ownerOf(uint256)", 1n) !== BigInt(trade.seller) ||
       await view(collection, "balanceOf(address)", trade.seller) !== 1n ||
       await view(collection, "isApprovedForAll(address,address)", trade.seller, market) !== BigInt(trade.permitted) ||
       await view(AMOY_MANA, "allowance(address,address)", trade.buyer, market) !== (trade.permitted ? maxUint256 : 0n)))

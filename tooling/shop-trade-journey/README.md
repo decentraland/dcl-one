@@ -895,8 +895,8 @@ runs without its own sandbox, as on macOS, and the run prints it. The job must h
 
 With the same build and the UC-01h cache, `local.mts UC-35a` runs the search case as a
 signed-out visitor. The run has no relay. Any wallet request, even one that
-only reads the accounts, and any write stops it. Its catalogue has one item, so it shows that the
-search finds it, and not that the search leaves others out.
+only reads the accounts, and any write stops it. Its catalogue has two items. The run passes only if
+the search suggests and lists the one it looks for and leaves the other one out.
 
 ### Local relay proof
 
@@ -1034,8 +1034,9 @@ The same command takes the cases below, and `--prove-13a` and the like run each
 one without a browser. Every step has one fixed call, signer and nonce. The relay
 sends once in every case.
 
-| Case | Steps | Trades stored | Trade at the end |
+| Case | Steps | Trades stored | At the end |
 | --- | --- | ---: | --- |
+| UC-07b | A buys one copy of each of two items in one payment | 0 | both copies belong to A |
 | UC-11b | A lists, B buys | 1 | sold |
 | UC-13a | B allows the marketplace on its items, then lists | 1 | open |
 | UC-14a | A lists, cancels that listing, then lists at 1.5 MANA | 2 | first cancelled, second open |
@@ -1043,6 +1044,7 @@ sends once in every case.
 | UC-16a | A allows the marketplace to spend exactly 1 MANA, then offers it | 1 | open |
 | UC-17a | B offers, then cancels the offer | 1 | cancelled |
 | UC-18a | B offers, A accepts | 1 | sold |
+| UC-20a | A transfers its copy to B | 0 | the copy belongs to B |
 
 The Shop gets one single-use ticket for each trade and for each publication, and
 refuses any other count. Cancelled, sold and open trades are told apart by the
@@ -1050,7 +1052,17 @@ marketplace's record under the signer and the trade's digest, read at one block.
 In UC-13a and UC-16a, B holds the copy and A has the MANA. Setup grants no
 permission there, and both accounts keep nonce 0.
 
-In the other cases, setup issues one copy to A and grants the marketplace permission to transfer
+UC-07b and UC-20a store no trade and publish the indexes once, after their call. In UC-20a,
+A holds the copy, setup grants no permission and both accounts keep nonce 0. The guard accepts exactly one
+transfer, from A to B, and no MANA movement. In UC-07b, the collection has two items at 1 MANA each and A starts
+with 2 MANA. Setup lets the Store spend it, so A's nonce is 1. The guard accepts the two items only in the
+order that the page sends them, and accounts for every MANA between their beneficiary and the fee collector.
+
+The transfer page asks a public Ethereum node whether the recipient is a contract there. The
+browser sends that one address to the local Sepolia fork, and the report counts those requests.
+A page may only read from that fork. Any other method stops the run.
+
+In UC-11b, UC-14a, UC-15a, UC-17a and UC-18a, setup issues one copy to A and grants the marketplace permission to transfer
 that copy and spend B's MANA. Both accounts end setup with nonce 1 and zero
 POL. The guard checks those values again after the relay pays. The same
 isolation and fresh-account requirements as the Store proof apply.
@@ -1083,3 +1095,5 @@ runs with and without a browser, and each call has its own limit.
 | `setApprovalForAll` on the collection | UC-13a | 95,665 | 97,038 | 110,000 |
 | `approve` on MANA, for exactly 1 MANA | UC-16a | 89,412 | 106,694 | 120,000 |
 | `cancelSignature` on MarketplaceV5 | UC-14a, UC-15a, UC-17a | 106,487 | 106,598 | 120,000 |
+| `safeTransferFrom` on the collection | UC-20a | 161,530 | 181,152 | 200,000 |
+| `buy` on the Store, for two items | UC-07b | 550,438 | 563,836 | 600,000 |

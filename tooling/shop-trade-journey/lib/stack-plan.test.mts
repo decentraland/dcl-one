@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isTrade, planFor, signsTrade, tradeCases } from "./stack-plan.mts";
+import { isTrade, itemsOf, planFor, signsTrade, tradeCases } from "./stack-plan.mts";
 
 test("the launcher owns the immutable signers and limits for each supported plan", () => {
   for (const id of ["UC-01a", "UC-01i", "--prove-relay"]) {
@@ -24,6 +24,7 @@ test("the launcher owns the immutable signers and limits for each supported plan
 test("each trade case declares its exact steps, trades and publications", () => {
   const items = 110_000n, mana = 120_000n, cancel = 120_000n;
   const plans = {
+    "UC-07b": [["a", "buy", 600_000n, false]],
     "UC-11b": [["a", "listing", 0n, false], ["b", "resale", 450_000n, true]],
     "UC-13a": [["b", "permit-items", items, false], ["b", "listing", 0n, false]],
     "UC-14a": [["a", "listing", 0n, false], ["a", "remove", cancel, true], ["a", "reprice", 0n, false]],
@@ -31,6 +32,7 @@ test("each trade case declares its exact steps, trades and publications", () => 
     "UC-16a": [["a", "permit-mana", mana, false], ["a", "offer", 0n, false]],
     "UC-17a": [["b", "offer", 0n, false], ["b", "withdraw", cancel, true]],
     "UC-18a": [["b", "offer", 0n, false], ["a", "accept", 450_000n, true]],
+    "UC-20a": [["a", "transfer", 200_000n, false]],
   };
   assert.deepEqual(Object.keys(tradeCases), Object.keys(plans));
   for (const [id, steps] of Object.entries(plans)) {
@@ -38,11 +40,20 @@ test("each trade case declares its exact steps, trades and publications", () => 
     const plan = planFor(id), counts = tradeCases[id];
     assert.ok(Object.isFrozen(plan) && plan.every(Object.isFrozen) && Object.isFrozen(counts));
     assert.deepEqual(plan.map(s => [s.actor, s.action, s.cap, s.packed]), steps);
-    assert.equal(counts.trades, id === "UC-14a" ? 2 : 1);
+    assert.equal(counts.trades, id === "UC-14a" ? 2 : id === "UC-20a" || id === "UC-07b" ? 0 : 1);
     assert.equal(counts.trades, plan.filter(s => signsTrade(s.action)).length);
     assert.equal(plan.filter(s => s.cap).length, 1, "the relay sends once");
     // The indexes follow every stored trade, and a call only once there is a trade to read again.
     assert.equal(counts.publications, counts.permitted ? plan.length : 1);
   }
   for (const id of ["UC-01a", "UC-35a", "constructor", "", undefined]) assert.ok(!isTrade(id));
+  // No trade goes with exactly one publication, and only in these two.
+  assert.deepEqual(Object.entries(tradeCases).filter(([, x]) => !x.trades).map(([id, x]) => [id, x.publications, x.end]),
+    [["UC-07b", 1, "bought"], ["UC-20a", 1, "given"]]);
+});
+
+test("only the cart and the search have a second item", () => {
+  for (const id of [...Object.keys(tradeCases), "UC-01a", "UC-01h", "UC-01i", "--prove-relay", undefined])
+    assert.equal(itemsOf(id), id === "UC-07b" ? 2 : 1);
+  assert.equal(itemsOf("UC-35a"), 2);
 });

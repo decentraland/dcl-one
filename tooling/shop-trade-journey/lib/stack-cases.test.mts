@@ -8,17 +8,17 @@ import { isDeepStrictEqual } from "node:util";
 import assert from "node:assert/strict";
 import { decodeFunctionData, encodeFunctionData, hashTypedData, keccak256, maxUint256, pad, parseAbi, parseTransaction, toEventSelector, toFunctionSelector, toHex, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { envelope, one, relayData } from "./amoy-intent.mts";
+import { envelope, exactCall, one, relayData } from "./amoy-intent.mts";
 import { CALLS } from "./asked.mts";
 import { AMOY } from "./places.mts";
 import { signedHeaders } from "./signed.mts";
-import { acceptance, cancellation, effect, permission, traded } from "./stack-accept.mts";
+import { acceptance, bought, cancellation, direct, effect, handed, permission, traded } from "./stack-accept.mts";
 import { gateway } from "./stack-gateway.mts";
 import { walletDeadline, walletDraft, type TradePost } from "./stack-intent.mts";
 import { Lifetime } from "./stack-life.mts";
 import { isOffer, planFor, signsTrade, tradeCases, type TradeId } from "./stack-plan.mts";
 import { inspectRelay, terms, writeGate } from "./stack-send.mts";
-import { item, royalties, tradeSlots } from "./stack-store.mts";
+import { item, royalties, store, tradeSlots } from "./stack-store.mts";
 
 const fresh = () => privateKeyToAccount(generatePrivateKey());
 const now = new Date(2027, 0, 3, 10).getTime();
@@ -30,7 +30,7 @@ const events = {
   items: toEventSelector("ApprovalForAll(address,address,bool)"), mana: toEventSelector("Approval(address,address,uint256)"),
   cancelled: toEventSelector("SignatureCancelled(address,bytes32)"), transfer: toEventSelector("Transfer(address,address,uint256)"),
 };
-const ids = ["UC-13a", "UC-14a", "UC-15a", "UC-16a", "UC-17a"] as const;
+const ids = ["UC-13a", "UC-14a", "UC-15a", "UC-16a", "UC-17a", "UC-20a", "UC-07b"] as const;
 
 for (const id of ["UC-13a", "UC-16a"] as const) test(id + " relays only its one exact permission", async () => {
   const signer = fresh(), other = fresh(), relay = fresh(), collection = fresh().address;
@@ -110,6 +110,74 @@ for (const id of ["UC-14a", "UC-15a", "UC-17a"] as const) test(id + " relays onl
     [{ ...log, topics: [events.cancelled, log.topics[1], keccak256(post.signature)] }]]) assert.throws(() => verify(bad));
 });
 
+// Written out by hand: the contracts write these for one transferred copy, and for one of each item at a fee of 2.5%.
+const zero = "0x0000000000000000000000000000000000000000";
+const second = ("0x" + "0".repeat(9) + "1" + "0".repeat(53) + "1") as Hex;
+const moves = {
+  given: (collection: Hex, from: Hex, to: Hex) => [{ address: collection, topics: [events.transfer, pad(from), pad(to), word(1n)], data: "0x" as Hex }],
+  bought(collection: Hex, buyer: Hex, payee: Hex, collector: Hex) {
+    const paid = (to: Hex, amount: bigint) => ({ address: mana as Hex, topics: [events.transfer, pad(buyer), pad(to)], data: word(amount) });
+    const copy = (token: Hex) => ({ address: collection, topics: [events.transfer, pad(zero), pad(buyer), token], data: "0x" as Hex });
+    return [paid(payee, 975_000_000_000_000_000n), copy(word(1n)), paid(payee, 975_000_000_000_000_000n), copy(second), paid(collector, 50_000_000_000_000_000n)];
+  },
+};
+
+test("UC-20a relays only the transfer of token 1 from A to B, which moves nothing else", async () => {
+  const a = fresh(), b = fresh(), collection = fresh().address;
+  const order = { ...terms(a.address, collection), other: b.address, token: "1", id: "UC-20a" };
+  const call = await direct(order);
+  const safe = parseAbi(["function safeTransferFrom(address,address,uint256)", "function transferFrom(address,address,uint256)", "function safeTransferFrom(address,address,uint256,bytes)"]);
+  const encode = (from: Hex, to: Hex, token: bigint) => encodeFunctionData({ abi: safe, functionName: "safeTransferFrom", args: [from, to, token] });
+  assert.equal(call.data, encode(a.address, b.address, 1n));
+  assert.deepEqual([call.account, call.target, call.packed], [a.address, collection, false]);
+  assert.deepEqual([call.typed.domain.name, call.typed.domain.version, call.typed.domain.verifyingContract, call.typed.message.nonce],
+    ["Decentraland Collection", "2", collection, "0"]);
+  for (const bad of [encode(a.address, collection, 1n), encode(b.address, a.address, 1n), encode(a.address, b.address, 2n),
+    encodeFunctionData({ abi: safe, functionName: "transferFrom", args: [a.address, b.address, 1n] }),
+    encodeFunctionData({ abi: safe, functionName: "safeTransferFrom", args: [a.address, b.address, 1n, "0x"] })]) await assert.rejects(call.check(bad));
+  const good = moves.given(collection, a.address, b.address), [log] = good;
+  handed(good as never, order);
+  const paid = { address: mana, topics: [events.transfer, pad(a.address), pad(b.address)], data: word(one) };
+  for (const bad of [[], [log, log], [log, paid], [{ ...log, address: mana }], [{ ...log, topics: [log.topics[0], log.topics[2], log.topics[1], word(1n)] }],
+    [{ ...log, topics: [...log.topics.slice(0, 3), word(2n)] }]]) assert.throws(() => handed(bad as never, order));
+});
+
+test("UC-07b relays only its one purchase of both items, and every MANA is accounted for", async () => {
+  const a = fresh(), collection = fresh().address, creator = fresh().address, collector = fresh().address;
+  const order = { ...terms(a.address, collection), other: fresh().address, token: "1", id: "UC-07b", items: ["0", "1"] };
+  const call = await direct(order);
+  const entry = (id: bigint, price = 1_000_000_000_000_000_000n, who = a.address) => ({ collection, ids: [id], prices: [price], beneficiaries: [who] });
+  const encode = (...entries: ReturnType<typeof entry>[]) => encodeFunctionData({ abi: CALLS, functionName: "buy", args: [entries] });
+  assert.equal(call.data, encode(entry(0n), entry(1n)));
+  assert.deepEqual([call.account, call.target, call.packed, call.typed.domain.name, call.typed.message.nonce],
+    [a.address, store, false, "Decentraland Collection Store", "0"]);
+  for (const bad of [encode(entry(1n), entry(0n)), encode(entry(0n)), encode(entry(0n), entry(0n)), encode(entry(0n), entry(1n), entry(1n)),
+    encode(entry(0n), entry(1n, 2n * one)), encode(entry(0n), entry(1n, one, collector))]) await assert.rejects(call.check(bad));
+  const rates = { collector, fee: 25_000n, royalty: 0n, payee: creator, share: 0n };
+  const good = moves.bought(collection, a.address, creator, collector), verify = (logs: unknown[]) => bought(logs as never, order, rates);
+  verify(good);
+  for (let i = 0; i < good.length; i++) {
+    assert.throws(() => verify(good.toSpliced(i, 1)));
+    assert.throws(() => verify(good.toSpliced(i, 0, good[i])));
+  }
+  for (const [i, change] of [[0, { data: word(one) }], [4, { data: word(1n) }], [4, { topics: good[0].topics }], [1, { topics: good[3].topics }], [1, { address: mana }],
+    [0, { address: collection }]] as [number, object][]) assert.throws(() => verify(good.with(i, { ...good[i], ...change })));
+});
+
+// Written out from the purchase that UC-01a had before the cart. Never derive these.
+test("UC-01a still buys one copy of item 0 for 1 MANA, after its one full permission", async () => {
+  const buyer = fresh().address, collection = fresh().address;
+  const t = terms(buyer, collection);
+  assert.deepEqual([t.id, t.account, t.collection, t.items, t.nonces], ["UC-01a", buyer, collection, ["0"], { mana: 0, store: 0, market: 0, collection: 0, credits: 0 }]);
+  const bare = (x: string) => x.slice(2).toLowerCase(), n = (x: number | bigint) => x.toString(16).padStart(64, "0");
+  assert.equal(await exactCall(t, "store", "0x"), "0x095ea7b3" + n(BigInt(store)) + "f".repeat(64));
+  // buy((address,uint256[],uint256[],address[])[]) with one entry: the collection, [0], [1 MANA] and [the buyer].
+  const entry = [n(BigInt(collection)), n(0x80), n(0xc0), n(0x100), n(1), n(0), n(1), n(0xde0b6b3a7640000n), n(1), bare(buyer).padStart(64, "0")];
+  assert.equal(await exactCall(t, "buy", "0x"), toFunctionSelector("buy((address,uint256[],uint256[],address[])[])") + [n(0x20), n(1), n(0x20), ...entry].join(""));
+  for (const id of ["UC-01a", "UC-01i", "--prove-relay"])
+    assert.deepEqual(planFor(id).map(s => [s.actor, s.action, s.cap, s.packed]), [["b", "store", 130_000n, false], ["b", "buy", 460_000n, false]]);
+});
+
 const faults = ["none", "no page", "chain says open", "chain says sold", "Shop says open", "nothing granted", "relay sends another call", "wrong person", "another request", "step after the end"] as const;
 type Input = { who: "a" | "b"; input: Parameters<ReturnType<Awaited<ReturnType<typeof writeGate>>["page"]>>[1] };
 const people = () => ({ keys: { a: generatePrivateKey(), b: generatePrivateKey() }, relay: fresh(), creator: fresh().address, collector: fresh().address });
@@ -127,8 +195,8 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = 
   let recording = true;
   const inputs: Input[] = [], trace: string[] = [], asked: unknown[] = [];
   const actors = { a: privateKeyToAccount(keys.a), b: privateKeyToAccount(keys.b) };
-  const { collection } = item(creator);
-  const payer = holder === "a" ? "b" : "a", maker = offer ? payer : holder, page = fault !== "no page";
+  const { collection } = item(creator, id === "UC-07b" ? 2 : 1), cart = end === "bought", given = end === "given";
+  const payer = holder === "a" ? "b" : "a", maker = offer || cart ? payer : holder, page = fault !== "no page";
   const sells = end === "sold", taker = maker === "a" ? "b" : "a", sender = actors[sells ? taker : maker];
   for (const who of ["a", "b"] as const) {
     const sign = actors[who].signTypedData;
@@ -163,8 +231,10 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = 
     const open = (used: Map<string, Hex>) => { assert.ok([...used.values()].includes(key), "a key outside the signer and digest"); return stopped.has(key); };
     const values: Record<string, () => bigint> = {
       "signerSignatureIndex(address)": () => 0n, "contractSignatureIndex()": () => 3n, "getNonce(address)": () => nonce(to, who),
-      "ownerOf(uint256)": () => BigInt(sells && sent ? spender : owner), "balanceOf(address)": () => sells && sent ? 0n : one,
-      "isApprovedForAll(address,address)": () => BigInt(granted.items), "allowance(address,address)": () => granted.mana - (sells && sent ? one : 0n),
+      "ownerOf(uint256)": () => BigInt(cart || ((sells || (given && fault !== "nothing granted")) && sent) ? spender : owner),
+      "balanceOf(address)": () => to === collection ? BigInt(2 * sent) : sells && sent ? 0n : cart ? 2n * one * BigInt(!sent || fault === "nothing granted") : one,
+      "isApprovedForAll(address,address)": () => BigInt(granted.items), "allowance(address,address)": () => cart ? maxUint256 - 2n * one * BigInt(sent) : granted.mana - (sells && sent ? one : 0n),
+      "acceptedToken()": () => BigInt(mana), "feeOwner()": () => BigInt(collector), "fee()": () => 25000n,
       "cancelledSignatures(bytes32)": () => BigInt(open(known) && fault !== "chain says open"),
       "signatureUses(bytes32)": () => { const gone = open(known); return BigInt((sells && !!sent) || (gone && fault === "chain says sold")); },
       "usedTradeIds(bytes32)": () => BigInt(sells && !!sent), "manaAddress()": () => BigInt(mana), "royaltiesManager()": () => BigInt(royalties),
@@ -203,6 +273,8 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = 
         const log = (topic: Hex, third: Hex, data: Hex) => [{ address: tx!.to, topics: [topic, pad(signer.address), third], data }];
         if (call.functionName === "setApprovalForAll") { granted.items = fault !== "nothing granted"; logs = log(events.items, pad(market), word(1n)); }
         else if (call.functionName === "approve") { granted.mana = fault === "nothing granted" ? 0n : one; logs = log(events.mana, pad(market), word(one)); }
+        else if (call.functionName === "safeTransferFrom") logs = moves.given(collection, owner, spender);
+        else if (call.functionName === "buy") logs = moves.bought(collection, spender, creator, collector);
         else if (sells) {
           assert.equal(call.functionName, "accept");
           const paid = (who: Hex, amount: bigint) => ({ address: mana, topics: [events.transfer, pad(spender), pad(who)], data: word(amount) });
@@ -221,7 +293,7 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = 
       let body = "";
       for await (const chunk of req) body += chunk;
       const reply = (data: unknown, status = 200) => { res.writeHead(status).end(JSON.stringify(data)); };
-      if (req.url === "/contracts/addresses.json") return reply({ amoy: { MANAToken: mana, MarketplaceV5: market, RoyaltiesManager: royalties } });
+      if (req.url === "/contracts/addresses.json") return reply({ amoy: { MANAToken: mana, MarketplaceV5: market, RoyaltiesManager: royalties, CollectionStore: store } });
       if (req.url === "/shop-api/v1/trades") {
         assert.equal(req.headers["x-local-proof"], tickets[rows.length]);
         trace.push("store trade");
@@ -264,7 +336,7 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = 
         for (const { who, input } of script) await submit(who, input);
         return gate.complete();
       }
-      const order = { ...terms(signer.address, collection), other: actors[maker === "a" ? "b" : "a"].address, token: "1", marketIndex: 3, id };
+      const order = { ...terms(signer.address, collection), other: actors[maker === "a" ? "b" : "a"].address, token: "1", marketIndex: 3, id, items: cart ? ["0", "1"] : ["0"] };
       const { EIP712Domain } = envelope(order, "market", "0x", true).types;
       const who = fault === "wrong person" ? (maker === "a" ? "b" : "a") : maker;
       let first: { draft: ReturnType<typeof walletDraft>; post: TradePost } | undefined;
@@ -278,7 +350,7 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = 
           const headers = await signedHeaders(keys[maker], "POST", "/shop-api/v1/trades", now, { signer: "dcl:marketplace", intent: "dcl:create-trade" });
           await submit(who, { headers, body: post });
         } else {
-          const call = !first ? permission(order) : await (sells ? acceptance : cancellation)(order, first.draft, first.post);
+          const call = !trades ? await direct(order) : !first ? permission(order) : await (sells ? acceptance : cancellation)(order, first.draft, first.post);
           const who = (fault === "wrong person") === sells ? maker : taker;
           const asked = { ...call.asked, ...(fault === "another request" && { extra: 1 }) };
           const signature = await submit(who, { params: [sender.address, JSON.stringify(asked)] }) as Hex;
@@ -310,11 +382,13 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = 
     assert.equal((await run()).length, 1);
     assert.deepEqual([rows.length, ticks, published, sent], [trades, trades, publications, 1]);
     assert.equal(rows.filter(r => stopped.has(r.key!)).length, Number(cancels));
-    if (page) assert.deepEqual(notices, id === "UC-14a" ? ["open", "cancelled", "open"] : sells ? ["open", "sold"] : cancels ? ["open", "cancelled"] : ["open"]);
-    assert.equal(stopped.has(rows.at(-1)!.key!), end === "cancelled");
-const [wanted] = rows.at(-1)!.row.received;
-    assert.equal("amount" in wanted ? wanted.amount : wanted.tokenId, offer ? "1" : (id === "UC-14a" ? one * 3n / 2n : one).toString());
-    for (let i = 0; i < trades; i++) assert.equal(JSON.parse(readFileSync(join(root, "stored-trade" + (i ? "-2" : "")), "utf8")).id, rows[i].row.id);
+    if (page) assert.deepEqual(notices, !trades ? [end] : id === "UC-14a" ? ["open", "cancelled", "open"] : sells ? ["open", "sold"] : cancels ? ["open", "cancelled"] : ["open"]);
+    if (trades) {
+      assert.equal(stopped.has(rows.at(-1)!.key!), end === "cancelled");
+      const [wanted] = rows.at(-1)!.row.received;
+      assert.equal("amount" in wanted ? wanted.amount : wanted.tokenId, offer ? "1" : (id === "UC-14a" ? one * 3n / 2n : one).toString());
+      for (let i = 0; i < trades; i++) assert.equal(JSON.parse(readFileSync(join(root, "stored-trade" + (i ? "-2" : "")), "utf8")).id, rows[i].row.id);
+    }
     recording = false;
     await assert.rejects(run());
   });

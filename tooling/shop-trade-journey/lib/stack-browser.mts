@@ -3,16 +3,18 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import type { LocalSession } from "../local.mts";
 import { denyBalance, laneCertificate } from "./stack-gateway.mts";
+import { mayRead } from "./stack-forks.mts";
 import { chromium, type Page, type Request } from "playwright-core";
 import { hexToString, type Hex } from "viem";
 import { initiate, complete } from "./email-login.mts";
 import { relayPath } from "./stack-send.mts";
 import { tradeJourney, type TradeEvidence, type TradeRun } from "./stack-trade-journey.mts";
 import { purchaseJourney } from "./stack-purchase.mts";
-import { LISTED, LOOKING } from "./cases-browse.mts";
+import { cards, LISTED, LOOKING } from "./cases-browse.mts";
 import { BUY_NEW } from "./cases-new.mts";
 import { tradeRead } from "./stack-trade.mts";
 import type { Context } from "./scenarios.mts";
+import { catalogue } from "./shop.mts";
 import type { StepTools } from "./evidence.mts";
 import { DEFAULT_RPC, PAGE_PROVIDER } from "./wallet.mts";
 import { profile, walled, ReadFailure, type ReadCheck, type Lifetime } from "./stack-life.mts";
@@ -65,6 +67,14 @@ export function walletBalance(req: Request, page: Page, sites: string, account: 
   }
 }
 
+/** Whether a page's request to the local Sepolia fork only reads. That fork refuses every other method, and here it also stops the run. */
+export function onlyReads(req: Pick<Request, "method" | "postData">) {
+  try {
+    const calls = [JSON.parse(req.postData() ?? "")].flat();
+    return req.method() === "POST" && calls.length > 0 && calls.every(call => mayRead(call?.method));
+  } catch { return false; }
+}
+
 /** A search signs and sends nothing. Any wallet request, even a passive one, or any write stops the run. */
 export function noActions(sites: string, stop: (error: Error) => void) {
   const seen = { wallet: 0, sends: 0 };
@@ -96,6 +106,36 @@ export function listedOnly(sites: string): typeof fetch {
       throw Error("Unexpected read during a search");
     return send(input, { ...init, redirect: "error" });
   };
+}
+
+/** The market pages' own Ethereum node. The transfer page asks it whether the address is a contract there. */
+export const publicEthereum = "https://ethereum-sepolia-rpc.publicnode.com";
+
+/** The public nodes that the Shop's pages read by default, each with the local one that answers instead. */
+export const localNodes = [[DEFAULT_RPC[80002], "/rpc/amoy"], [DEFAULT_RPC[11155111], "/rpc/sepolia"],
+  [publicEthereum, "/rpc/sepolia"],
+  [new URL("/polygon", DEFAULT_RPC[80002]).href, "/rpc/polygon"]];
+
+/** Runs in the page: a POST to one of these exact addresses goes to the local node, and each one meant for `counted` is told. */
+export function askLocally({ nodes, counted }: { nodes: string[][]; counted: string }) {
+  const fetch = window.fetch.bind(window);
+  window.fetch = (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const path = init?.method === "POST" ? nodes.find(([target]) => target === url)?.[1] : undefined;
+    if (path && url === counted) void (window as unknown as { __e2eEthereum(): Promise<void> }).__e2eEthereum();
+    return fetch(path ?? input, init);
+  };
+}
+
+/** What the search left out. The catalogue has both items, so neither an empty list nor a whole one passes. */
+export function leftOut(collection: string, listed: { contractAddress: string; itemId: string; name: string }[], suggested: string[], shown: string[]) {
+  const key = (id: string) => collection.toLowerCase() + "/" + id;
+  const [found, other] = [...listed].sort((a, b) => a.itemId.localeCompare(b.itemId));
+  if (listed.length !== 2 || [found, other].some((r, i) => r.contractAddress.toLowerCase() + "/" + r.itemId !== key(String(i))))
+    throw Error("The catalogue doesn't have exactly the two local items");
+  if (!suggested.some(text => text.includes(found.name)) || suggested.some(text => text.includes(other.name)))
+    throw Error("The search suggested the wrong items");
+  if (shown.length !== 1 || shown[0].toLowerCase() !== key("0")) throw Error("The search listed the wrong items");
 }
 
 // Request events include redirects that routing alone does not see. An exact login candidate
@@ -154,7 +194,7 @@ export function browserTraffic(sites: string, refuse: () => void) {
 export async function visit(life: Lifetime, store: Store, port: number, progress: (step: number) => void, login?: LocalSession, run?: TradeRun, looking = false) {
   if (looking && (store.gate || login || run)) throw Error("A search can't have a relay");
   const quiet = looking ? noActions("https://127.0.0.1:" + port, error => life.abort(error)) : undefined;
-  const evidence: TradeEvidence = { answered: 0 };
+  const evidence: TradeEvidence = { answered: 0, ethereum: 0 };
   const trade = run && tradeJourney(store, port, run, evidence);
   const sites = "https://127.0.0.1:" + port;
   const root = store.root;
@@ -184,6 +224,7 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
     try { await (await opening).close(); }
     finally {
       traffic.finish();
+      console.log("Public Ethereum node requests sent to the local fork ×" + evidence.ethereum);
       if (!login) console.log("Polygon MANA balance reads answered locally ×" + evidence.answered);
     }
     if (late) throw late;
@@ -221,6 +262,11 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
           life.abort(error);
           return route.abort().catch(() => {});
         }
+      }
+      if (url.pathname === "/rpc/sepolia" && !onlyReads(req)) {
+        store.gate?.refuse();
+        life.abort(Error("Write to the local Ethereum fork"));
+        return route.abort().catch(() => {});
       }
       if (trade) {
         try {
@@ -281,15 +327,8 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
     });
     if (!email) await page.addInitScript(PAGE_PROVIDER);
     // Production bundles omit the development RPC override.
-    await page.addInitScript(nodes => {
-      const fetch = window.fetch.bind(window);
-      window.fetch = (input, init) => {
-        const url = input instanceof Request ? input.url : String(input);
-        const path = nodes.find(([target]) => target === url)?.[1];
-        return fetch(path && init?.method === "POST" ? path : input, init);
-      };
-    }, [[DEFAULT_RPC[80002], "/rpc/amoy"], [DEFAULT_RPC[11155111], "/rpc/sepolia"],
-      [new URL("/polygon", DEFAULT_RPC[80002]).href, "/rpc/polygon"]]);
+    await page.exposeBinding("__e2eEthereum", () => { evidence.ethereum++; });
+    await page.addInitScript(askLocally, { nodes: localNodes, counted: publicEthereum });
     return { page, context, signer: email ?? signer, mail: email?.mail, enable(value: boolean) { purchasing = value; } };
   }
   if (store.inboxes) {
@@ -302,6 +341,7 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
     item: { contract: store.collection, itemId: "0" } } as Context;
   const steps = (looking ? LOOKING.find(test => test.id === "UC-35a") : BUY_NEW.find(test => test.id === "UC-01h"))!.steps(c);
   const tools = { async shot() {}, async screen() {} } as unknown as StepTools;
+  let suggested: string[] = [];
   const previous = getCACertificates(), original = globalThis.fetch;
   if (looking) {
     setDefaultCACertificates([readFileSync(root + "/cert", "utf8")]);
@@ -313,6 +353,12 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
       progress(index + 1);
       console.log(step.name);
       await step.run(tools);
+      if (looking && !index) suggested = await page.getByTestId("search-panel").getByRole("option").allInnerTexts();
+    }
+    if (looking) {
+      const shown = await cards(c.a);
+      leftOut(store.collection, await catalogue(sites, LISTED), suggested, shown.map(card => card.item));
+      console.log("The search shows its item and leaves the other one out");
     }
   } finally {
     globalThis.fetch = original;

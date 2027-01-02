@@ -185,12 +185,12 @@ test("the Sites signer must be disabled and cannot redirect the probe", async t 
   for (status of [200, 307, 401, 500]) await assert.rejects(serverLock(bound.port));
 });
 
-async function withGateway(run: (port: number, reads: LocalReads, ca: Buffer, replaceNode: () => void) => Promise<void>) {
+async function withGateway(run: (port: number, reads: LocalReads, ca: Buffer, replaceNode: () => void) => Promise<void>, items: 1 | 2 = 1) {
   const life = new Lifetime();
   const root = mkdtempSync(resolve(tmpdir(), "lane-"));
   let issuedPort = 0;
   const buyer = fresh(), collection = fresh().address;
-  const reads: LocalReads = { store: { root, buyer, collection } as Store, pictures: 0, refused: 0, signedIn: true };
+  const reads: LocalReads = { store: { root, buyer, collection, items } as Store, pictures: 0, refused: 0, signedIn: true };
   let replaced = false;
   const lookup = (net: keyof typeof pins) => async (method: string) => {
     const { block, chain, hash } = pins[net];
@@ -284,6 +284,17 @@ test("the gateway counts an error for the buyer's balance and serves the one loc
     assert.match(await call(port, ca, path), /^GIF89a/);
     assert.equal(reads.pictures, 1);
   });
+});
+
+test("the second item has a picture only where the collection has one", async () => {
+  const second = (port: number, reads: LocalReads, ca: Buffer, id = "1") => call(port, ca,
+    "/lambdas/collections/contents/urn:decentraland:amoy:collections-v2:" + reads.store.collection.toLowerCase() + ":" + id + "/thumbnail");
+  await withGateway(async (port, reads, ca) => {
+    assert.match(await second(port, reads, ca), /^GIF89a/);
+    assert.match(await second(port, reads, ca, "0"), /^GIF89a/);
+  }, 2);
+  await assert.rejects(withGateway(async (port, reads, ca) => void await second(port, reads, ca)));
+  await assert.rejects(withGateway(async (port, reads, ca) => void await second(port, reads, ca, "2"), 2));
 });
 
 // Use the Sites helpers without its bundler. Only the unrelated JSX icons are stand-ins.
@@ -394,7 +405,7 @@ for (const simulated of [true, false]) test("every outside request stops the bro
   const records: string[] = [];
   t.mock.method(console, "log", (...args: unknown[]) => { records.push(args.join(" ")); });
   const blocked: string[] = [];
-  let outside = 0;
+  let outside = 0, sites = "";
   const context = {
     on(event: string, handler: Function) {
       if (event === "serviceworker") handler();
@@ -410,6 +421,10 @@ for (const simulated of [true, false]) test("every outside request stops the bro
         await handler({ request: () => ({ url: () => url, method: () => method }),
           async abort() { blocked.push(method); }, async continue() { outside++; } });
       }
+      // A write to the local Ethereum fork isn't an outside request, and it stops the run too.
+      await handler({ request: () => ({ url: () => sites + "/rpc/sepolia", method: () => "POST",
+        postData: () => JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_sendRawTransaction", params: ["0x"] }) }),
+        async abort() { blocked.push("write"); }, async continue() { outside++; } });
       throw Error("end of browser probes");
     },
   };
@@ -425,15 +440,17 @@ for (const simulated of [true, false]) test("every outside request stops the bro
   await withGateway(async (port, reads) => {
     const life = new Lifetime();
     const failures: Error[] = [];
+    sites = "https://127.0.0.1:" + port;
     await life.run(async () => {
       life.abort = error => { failures.push(error); };
       await assert.rejects(visit(life, reads.store, port, () => {}, simulated ? { reads } as ReturnType<typeof emailSession> : undefined),
         /end of browser probes/);
     });
-    assert.equal(failures.length, 7);
+    assert.equal(failures.length, 8);
+    assert.equal(failures.filter(e => e.message === "Write to the local Ethereum fork").length, 1);
     assert.ok(records.some(line => line.includes("Outside browser attempts 7")));
     assert.ok(records.every(line => !line.includes(otherSite.hostname)));
-    assert.deepEqual(blocked, ["socket", "OPTIONS", "GET", "POST", "GET"]);
+    assert.deepEqual(blocked, ["socket", "OPTIONS", "GET", "POST", "GET", "write"]);
     assert.equal(outside, 0);
   });
 });
