@@ -749,6 +749,19 @@ async fn the_gated_read_is_todays_read() {
     let Some(fx) = Fx::new("itemofferreader").await else {
         return;
     };
+    // Keep the prepared statements for the filters and their three reads across
+    // snapshots. Each request still executes against the current fixture state.
+    let options = (*fx.pool.connect_options())
+        .clone()
+        .statement_cache_capacity(256);
+    let pool = fx
+        .pool
+        .options()
+        .clone()
+        .connect_with(options)
+        .await
+        .unwrap();
+    let fx = Fx { pool, ..fx };
     let (mana, held, eth_nft) = seed(&fx).await;
     fx.sent_live("before any refresh", "state").await;
 
@@ -914,6 +927,7 @@ async fn the_gated_read_is_todays_read() {
     )
     .await;
     fx.sent_live("an event past the fold", "trade_events").await;
+    fx.pool.close().await;
     fx.drop().await;
 }
 
