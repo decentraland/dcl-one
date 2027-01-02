@@ -35,6 +35,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
+use super::chain_source::ChainSource;
 use super::chain_walk::{
     self, ChainIndex, ChainNet, INDEXER_NFT, INDEXER_SALES, INDEXER_TRADE_EVENTS, IndexSettings,
     PassOutcome,
@@ -10686,7 +10687,7 @@ impl chain_walk::LogSource for Recording<'_> {
     ) -> Result<chain_walk::Read<HashMap<i64, i64>>, crate::chain_index::rpc::RpcError> {
         self.inner.block_times(logs).await
     }
-    fn accepted(&self, read: &crate::chain_index::portal::compare::AcceptedView<'_>) {
+    fn accepted(&self, read: &crate::chain_index::logs::AcceptedView<'_>) {
         self.offers
             .lock()
             .push((read.from, read.reached, read.reached_hash.to_string()));
@@ -12925,8 +12926,10 @@ mod supervisor {
             member_deadline: Duration::from_secs(60),
             post_fold_wait: Duration::from_millis(1),
             stats: Arc::default(),
-            shadow: None,
-            portal: test_portal(),
+            source: ChainSource {
+                shadow: None,
+                portal: test_portal(),
+            },
         }
     }
 
@@ -13744,6 +13747,36 @@ mod supervisor {
         "shop.sale_fee_change",
     ];
 
+    /// A shared walk over `rpc`, its source built as the supervisor builds
+    /// it: `sent` counts every request.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the shared walk's own, its endpoint, its count and what wraps it"
+    )]
+    async fn walk_shared(
+        pool: &PgPool,
+        rpc: Rpc<'_>,
+        settings: &IndexSettings,
+        members: Vec<chain_group::Member>,
+        at: &chain_group::Checkpoint,
+        deadline: Duration,
+        sent: &AtomicUsize,
+        reads: &ChainSource,
+    ) -> Vec<(usize, chain_group::MemberEnd)> {
+        let recorder = crate::chain_index::observation::Recorder::new(pool);
+        let source =
+            reads.over(chain_walk::RpcSource::new(rpc.counting(sent)).recording(&recorder));
+        chain_group::walk_together(pool, &source, settings, members, at, deadline).await
+    }
+
+    /// What the shared walks of a test without a shadow read through.
+    fn portal_reads() -> ChainSource {
+        ChainSource {
+            shadow: None,
+            portal: test_portal(),
+        }
+    }
+
     /// The nft and sales walks standing at one checkpoint read their next
     /// window once: the same rows as two walks alone, from fewer requests, in
     /// the pinned order (the finalized header serves as the window's before).
@@ -13908,7 +13941,7 @@ mod supervisor {
             .map(|m| (m.index.clone(), m.holdings.clone()))
             .collect();
         let counted = AtomicUsize::new(0);
-        let ends = chain_group::walk_together(
+        let ends = walk_shared(
             &together.pool,
             Rpc::at(&st_together.http, &url),
             &settings,
@@ -13916,8 +13949,10 @@ mod supervisor {
             &at,
             Duration::from_secs(60),
             &counted,
-            super::test_shadow().as_deref(),
-            admission.as_deref(),
+            &ChainSource {
+                shadow: super::test_shadow(),
+                portal: admission,
+            },
         )
         .await;
         expect_polygon_observation(&together.pool, &url, s + 1_500).await;
@@ -14106,7 +14141,7 @@ mod supervisor {
         let started = std::time::Instant::now();
         let ends = tokio::time::timeout(
             Duration::from_secs(5),
-            chain_group::walk_together(
+            walk_shared(
                 &db.pool,
                 Rpc::at(&st.http, &url),
                 &settings,
@@ -14114,8 +14149,7 @@ mod supervisor {
                 &at,
                 Duration::from_millis(800),
                 &counted,
-                None,
-                super::test_portal().as_deref(),
+                &portal_reads(),
             ),
         )
         .await
@@ -14955,7 +14989,7 @@ mod supervisor {
                         gate: None,
                     })
                     .collect();
-                let ends = chain_group::walk_together(
+                let ends = walk_shared(
                     &pool,
                     Rpc::at(&http, &url),
                     &settings,
@@ -14963,8 +14997,7 @@ mod supervisor {
                     &at,
                     Duration::from_secs(60),
                     &AtomicUsize::new(0),
-                    None,
-                    super::test_portal().as_deref(),
+                    &portal_reads(),
                 )
                 .await;
                 for (slot, end) in ends {
@@ -15103,7 +15136,7 @@ mod supervisor {
                     gate: None,
                 })
                 .collect();
-            chain_group::walk_together(
+            walk_shared(
                 &db.pool,
                 Rpc::at(&st.http, &url),
                 &settings,
@@ -15111,8 +15144,7 @@ mod supervisor {
                 &at,
                 Duration::from_secs(60),
                 &AtomicUsize::new(0),
-                None,
-                super::test_portal().as_deref(),
+                &portal_reads(),
             )
             .await
         };
@@ -15258,7 +15290,7 @@ mod supervisor {
                     gate: None,
                 })
                 .collect();
-            chain_group::walk_together(
+            walk_shared(
                 &db.pool,
                 Rpc::at(&st.http, &url),
                 &settings,
@@ -15266,8 +15298,7 @@ mod supervisor {
                 &at,
                 Duration::from_secs(60),
                 &AtomicUsize::new(0),
-                None,
-                super::test_portal().as_deref(),
+                &portal_reads(),
             )
             .await
         };
@@ -15600,7 +15631,7 @@ mod supervisor {
             *chain.head.lock() = 100;
             let before = chain.requests.load(Ordering::SeqCst);
             let counted = AtomicUsize::new(0);
-            let ends = chain_group::walk_together(
+            let ends = walk_shared(
                 &db.pool,
                 Rpc::at(&st.http, &url),
                 &settings,
@@ -15608,8 +15639,7 @@ mod supervisor {
                 &at,
                 Duration::from_secs(60),
                 &counted,
-                None,
-                None,
+                &ChainSource::default(),
             )
             .await;
             assert_eq!(ends.len(), 2);
@@ -15704,7 +15734,7 @@ mod supervisor {
             .collect();
         let seen = chain.requests.load(Ordering::SeqCst);
         let counted = AtomicUsize::new(0);
-        let ends = chain_group::walk_together(
+        let ends = walk_shared(
             &db.pool,
             Rpc::at(&st.http, &url),
             &settings,
@@ -15712,8 +15742,7 @@ mod supervisor {
             &at,
             Duration::from_secs(60),
             &counted,
-            None,
-            super::test_portal().as_deref(),
+            &portal_reads(),
         )
         .await;
         assert_eq!(

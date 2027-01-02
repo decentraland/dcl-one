@@ -153,7 +153,7 @@ echo "test result: ok. $count passed; 0 failed"
                           "nft_index::tests", "committee_index::tests", "sale_fold::settlements::tests",
                           "dispatch::tests::leased_group_", "cancelling_an_acquisition", "cancelling_release_before",
                           "shop::tests::data_plane_defaults_are_the_old_binaries_values_and_writes_are_off",
-                          "chain_jobs", "event_index::tests"]:
+                          "chain_jobs", "chain_source", "event_index::tests"]:
                 with self.subTest(suite=suite):
                     env = dict(os.environ, RUNNER_TEMP=temp, EMPTY_SUITE=suite, PATH=temp + ":" + os.environ["PATH"])
                     result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=env, capture_output=True)

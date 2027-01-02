@@ -75,6 +75,13 @@ def harness(ref):
                             c.folded_at >= publication
                         }),""", "c.full_history && c.folded_at > publication,")
 
+    # The portal's two settings moved behind one source, with the same values.
+    index = index.replace("""source: ChainSource {
+                shadow: None,
+                portal: test_portal(),
+            },""", """shadow: None,
+            portal: test_portal(),""")
+
     alice = re.search(r"^const ALICE:.*?;", index, re.M | re.S)
     if not alice:
         raise ValueError(f"{ref} lacks the expected harness constant ALICE")

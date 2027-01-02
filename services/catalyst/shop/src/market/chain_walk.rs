@@ -3096,7 +3096,7 @@ async fn walk(
             return diverged(pool, source, ix, owner, at, out, started).await;
         }
         // Accepted, not yet committed (the commit may still fail).
-        source.accepted(&crate::chain_index::portal::compare::AcceptedView {
+        source.accepted(&crate::chain_index::logs::AcceptedView {
             chain_id: casts::to_u64(ix.chain_id())?,
             from: next,
             reached: window.reached,
@@ -3118,7 +3118,7 @@ async fn walk(
         #[cfg(test)]
         ix.window_committed().await;
         receipt.record(&mut out);
-        if window.portal_sends == 0 {
+        if window.other_sends == 0 {
             width.observe(range, window.reached, window.shortening);
         }
         expected = (out.indexed_to, Some(header.hash));

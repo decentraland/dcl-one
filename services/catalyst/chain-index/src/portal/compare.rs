@@ -26,7 +26,7 @@ use super::{
     Coverage, Filter, LogRequest, MAX_BODY_BYTES, MAX_LIST, MAX_LOGS, MAX_SPLIT_DEPTH, Page,
     PortalError, PortalLog, PortalReader, pack, split,
 };
-use crate::logs::{LogGroup, log_position};
+use crate::logs::{AcceptedView, LogGroup, log_position};
 use crate::rpc::RpcLog;
 
 /// A window the RPC walk accepted, as the comparison takes it.
@@ -40,18 +40,6 @@ pub struct AcceptedRead {
     pub groups: Vec<LogGroup>,
     pub logs: Vec<RpcLog>,
     pub times: HashMap<i64, i64>,
-}
-
-/// The same, borrowed from the walk: sized before anything is copied.
-#[derive(Clone, Copy, Debug)]
-pub struct AcceptedView<'a> {
-    pub chain_id: u64,
-    pub from: u64,
-    pub reached: u64,
-    pub reached_hash: &'a str,
-    pub groups: &'a [LogGroup],
-    pub logs: &'a [RpcLog],
-    pub times: &'a HashMap<i64, i64>,
 }
 
 /// What one hand-off may copy at most.
@@ -94,6 +82,7 @@ impl Tally {
     }
 }
 
+/// The hand-off of a borrowed read: sized before anything is copied.
 impl AcceptedView<'_> {
     /// An upper bound of what [`AcceptedView::to_owned`] would own: every
     /// string's bytes and header, every container's elements, the map's

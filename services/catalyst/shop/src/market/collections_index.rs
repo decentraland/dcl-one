@@ -4318,7 +4318,7 @@ pub(super) mod tests {
                 reached: to,
                 requests: groups.len(),
                 charge: groups.len(),
-                portal_sends: 0,
+                other_sends: 0,
                 shortening: Default::default(),
             })
         }

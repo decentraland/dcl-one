@@ -25,9 +25,9 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
-use super::compare::{self, AcceptedRead, AcceptedView, Outcome, Verdict};
+use super::compare::{self, AcceptedRead, Outcome, Verdict};
 use super::{AddressHistory, Coverage, PortalReader, SendCounts};
-use crate::logs::{LogGroup, LogSource, Read, Window};
+use crate::logs::{AcceptedView, LogGroup, LogSource, Read, Window};
 use crate::rpc::{BlockHeader, RpcError, RpcLog};
 
 /// Everything one sample may take: metadata, pages, splits, drains,
