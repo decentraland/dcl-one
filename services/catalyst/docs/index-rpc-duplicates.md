@@ -80,13 +80,14 @@ keeps LAND's `ethereum-mainnet` and Shop's `ethereum` separate, so it does
 not count their shared L1 reads as duplicates.
 
 Empty windows without filter groups are outside the capture. The producer
-keys filters inline and skips unsupported or oversized inputs. The 1,024
-strings per request include addresses and topic alternatives together.
-The default `MARKETPLACE_INDEX_ADDRESS_CHUNK` of 1,000 leaves 24 topic
-strings for a full chunk. Larger chunks may suppress every attempt.
-An accepted window allows 16,384 across up to 128 groups. Each string is
-limited to 66 bytes and each filter to four topic positions. Large shared
-Collections windows can therefore show zero accepted windows. Check
+keys filters inline and skips unsupported or oversized inputs. The 2,048
+strings per request include addresses and topic alternatives together. A
+packed request of a shared walk can hold a full
+`MARKETPLACE_INDEX_ADDRESS_CHUNK` of addresses, 1,000 by default, with the
+topics of every index in the walk. A chunk near 2,000 or above may suppress
+every attempt. An accepted window allows 16,384 across up to 128 groups. Each
+string is limited to 66 bytes and each filter to four topic positions. Large
+shared Collections windows can therefore show zero accepted windows. Check
 `oversized` before interpreting a zero count.
 
 `process_sequence_gaps` counts missing IDs between the first and last

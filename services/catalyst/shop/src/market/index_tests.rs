@@ -13837,6 +13837,8 @@ mod supervisor {
                 sales_index::tests::issue_log(c1, CARL, t2, 0, CARL, s + 700, 0),
                 transfer(c1, ZERO, CARL, t2, s + 700, 1),
                 transfer(c1, CARL, BOB, t2, s + 900, 0),
+                // Read beside the collection, for a topic nobody asks of it.
+                transfer(sales_index::STORE_MATIC, CARL, BOB, t2, s + 900, 1),
             ] {
                 logs.push(log_json(&l));
             }
@@ -13967,7 +13969,6 @@ mod supervisor {
             together.drop().await;
             return true;
         }
-        let logs = format!("logs {}..{} x1", s + 499, s + 1_498);
         let expected: Vec<String> = [
             "chain id".to_string(),
             // The checkpoint's header, once for both (the reorg check).
@@ -13975,12 +13976,8 @@ mod supervisor {
             "head".into(),
             "finalized".into(),
             // The window's before is the finalized header: one read for
-            // both, each address once.
-            logs.clone(),
-            logs.clone(),
-            logs,
-            // Historical fee changes across the configured venues.
-            format!("logs {}..{} x5", s + 499, s + 1_498),
+            // both, each address once, all of them in one request.
+            format!("logs {}..{} x8", s + 499, s + 1_498),
             // The checkpoint both extend, read in the window's bracket.
             format!("header {}", s + 498),
             format!("header {}", s + 1_498),
@@ -13996,7 +13993,7 @@ mod supervisor {
             heads_in_either_order(&expected),
             "{together_calls:#?}"
         );
-        assert_eq!(sent, 10, "the shared walk's own requests");
+        assert_eq!(sent, 7, "the shared walk's own requests");
         let checkpoint = format!("header {}", s + 498);
         let closing = format!("header {}", s + 1_498);
         let one = format!("logs {}..{} x1", s + 499, s + 1_498);

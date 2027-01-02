@@ -1,5 +1,6 @@
 //! Combine compatible log filters and restore each member's input in source
-//! order. Pass the same ordered filters to [`union`] and [`route`].
+//! order. Pass the same ordered filters to [`union`] and [`route`]. [`pack`]
+//! may widen the combined read in between: [`route`] drops the rest.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -150,6 +151,63 @@ pub fn union(filters: &[&Filter]) -> Vec<LogGroup> {
             },
         })
         .collect()
+}
+
+/// The read of `groups` with at most one packed request: what is left of each
+/// group after its full requests of `chunk` addresses goes into it with the
+/// topics of them all, smallest first, while it fits. What does not fit stays
+/// apart, also where a second packed request would save one, and so does a
+/// read of any topic, since it would widen every address beside it. The
+/// packed group is read first: it is the one most likely to narrow the
+/// window, which cuts the answers read before it.
+///
+/// The packed read also returns logs no member asked for, when a contract
+/// emits a topic another one is read for. A busy contract beside a common
+/// topic makes that expensive.
+pub fn pack(groups: Vec<LogGroup>, chunk: usize) -> Vec<LogGroup> {
+    let chunk = chunk.max(1);
+    let mut rests: Vec<(usize, usize)> = groups
+        .iter()
+        .enumerate()
+        .map(|(i, group)| (group.addresses.len() % chunk, i))
+        .filter(|&(rest, i)| rest != 0 && matches!(first_topics(&groups[i]), Ok(Some(_))))
+        .collect();
+    rests.sort_unstable();
+    let mut room = chunk;
+    let packed = rests
+        .iter()
+        .take_while(|(rest, _)| {
+            let fits = *rest <= room;
+            room -= if fits { *rest } else { 0 };
+            fits
+        })
+        .count();
+    if packed < 2 {
+        return groups;
+    }
+    let packed: BTreeSet<usize> = rests[..packed].iter().map(|&(_, i)| i).collect();
+    let (mut addresses, mut topics) = (Vec::new(), BTreeSet::new());
+    let mut read = Vec::with_capacity(groups.len());
+    for (i, mut group) in groups.into_iter().enumerate() {
+        if packed.contains(&i)
+            && let Ok(Some(first)) = first_topics(&group)
+        {
+            let full = group.addresses.len() / chunk * chunk;
+            addresses.extend(group.addresses.split_off(full));
+            topics.extend(first);
+        }
+        if !group.addresses.is_empty() {
+            read.push(group);
+        }
+    }
+    read.insert(
+        0,
+        LogGroup {
+            addresses,
+            topics: json!([topics]),
+        },
+    );
+    read
 }
 
 #[cfg(test)]
@@ -311,6 +369,134 @@ mod tests {
             );
         }
         assert!(shares.next().is_none());
+    }
+
+    /// Packing saves the requests of the small groups, reads every address
+    /// once, returns at least what the exact read does, and routes the same.
+    #[test]
+    fn a_packed_read_takes_fewer_requests_and_routes_the_same_logs() {
+        let name = |n: usize| format!("0x{n:040x}");
+        let names: Vec<String> = (0..30).map(name).collect();
+        let pick = |range: std::ops::Range<usize>| -> Vec<&str> {
+            names[range].iter().map(String::as_str).collect()
+        };
+        let members = [
+            vec![group(&pick(0..23), json!([["0xt1", "0xt2"]]))],
+            vec![
+                group(&pick(0..23), json!([["0xt3"]])),
+                group(&pick(23..24), json!([["0xt4"]])),
+            ],
+            vec![group(&pick(24..26), json!(["0xt1"]))],
+            vec![group(&pick(26..29), json!([["0xt5"]]))],
+            vec![group(&pick(29..30), json!([]))],
+        ];
+        let filters: Vec<Filter> = members.iter().map(|m| filter_of(m).unwrap()).collect();
+        let filters: Vec<&Filter> = filters.iter().collect();
+        let mut logs = Vec::new();
+        for (n, address) in names.iter().enumerate() {
+            for topic in ["0xt1", "0xt2", "0xt3", "0xt4", "0xt5", "0xt6"] {
+                logs.push(log(address, topic, n as u64));
+            }
+        }
+        let read = |groups: &[LogGroup]| -> Vec<RpcLog> {
+            let taken = logs.iter().filter(|l| reference(groups, l));
+            taken.cloned().collect()
+        };
+        let exact = union(&filters);
+        for (chunk, before, after) in [
+            (1_000, 5, 2),
+            (10, 7, 4),
+            (4, 10, 9),
+            (3, 12, 11),
+            (1, 30, 30),
+        ] {
+            let packed = pack(union(&filters), chunk);
+            let requests = |g: &[LogGroup]| crate::logs::requests_for(g, chunk);
+            assert_eq!(
+                (requests(&exact), requests(&packed)),
+                (before, after),
+                "{chunk}"
+            );
+            let mut seen: Vec<&String> = packed.iter().flat_map(|g| &g.addresses).collect();
+            seen.sort();
+            assert_eq!(seen, names.iter().collect::<Vec<_>>(), "{chunk}");
+            assert_eq!(
+                route(read(&packed), &filters).collect::<Vec<_>>(),
+                route(read(&exact), &filters).collect::<Vec<_>>(),
+                "{chunk}"
+            );
+            // The address read for any topic is still the only such one.
+            let open = packed.iter().filter(|g| g.topics == json!([]));
+            assert_eq!(open.map(|g| g.addresses.len()).sum::<usize>(), 1);
+        }
+    }
+
+    /// When the packed request narrows the window, the full requests after it
+    /// ask for the narrower range, so none of their answers is cut and read
+    /// again.
+    #[tokio::test]
+    async fn a_packed_request_narrows_the_window_before_the_full_ones() {
+        use axum::{Json, Router, routing::post};
+        use std::sync::{Arc, Mutex, atomic::AtomicUsize};
+
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let answer = {
+            let asked = asked.clone();
+            move |call: &Value| {
+                let filter = &call["params"][0];
+                if call["method"] == "eth_getBlockByNumber" {
+                    let hash = format!("0x{:064x}", 1);
+                    return json!({ "id": call["id"], "result": { "number": filter, "hash": hash, "timestamp": "0x1" } });
+                }
+                let (topics, to) = (
+                    filter["topics"][0].as_array().unwrap().len(),
+                    filter["toBlock"].as_str().unwrap().to_string(),
+                );
+                asked.lock().unwrap().push((topics, to.clone()));
+                if topics > 1 && to == "0x10" {
+                    let error = json!({ "code": -32005, "message": "too many results" });
+                    return json!({ "id": call["id"], "error": error });
+                }
+                json!({ "id": call["id"], "result": [] })
+            }
+        };
+        let app = Router::new().route(
+            "/",
+            post(move |Json(body): Json<Value>| async move {
+                Json(match body.as_array() {
+                    Some(calls) => calls.iter().map(&answer).collect(),
+                    None => answer(&body),
+                })
+            }),
+        );
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", socket.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+
+        let filter = filter_of(&[
+            group(&["0xa1", "0xa2", "0xa3", "0xa4"], json!([["0xt1"]])),
+            group(&["0xb1"], json!([["0xt2"]])),
+            group(&["0xb2"], json!([["0xt3"]])),
+        ])
+        .unwrap();
+        let (http, mut chunk) = (crate::http::Outbound::for_tests(), 2);
+        let window = crate::logs::fetch_window(
+            &crate::rpc::Rpc::at(&http, &url),
+            1,
+            16,
+            &pack(union(&[&filter]), chunk),
+            &mut chunk,
+            &AtomicUsize::new(0),
+            usize::MAX,
+        )
+        .await
+        .unwrap();
+        assert_eq!((window.reached, window.requests), (8, 4));
+        let expected = [(2, "0x10"), (2, "0x8"), (1, "0x8"), (1, "0x8")];
+        assert_eq!(
+            *asked.lock().unwrap(),
+            expected.map(|(topics, to)| (topics, to.to_string()))
+        );
     }
 
     #[test]
