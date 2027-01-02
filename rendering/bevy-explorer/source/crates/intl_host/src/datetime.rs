@@ -810,13 +810,14 @@ impl DateTimeFormat {
                         (&used).into(),
                     )
                     .map_err(Failure::data)?;
-                // these two before any pattern: `load_for_pattern` of ICU4X 2.2 takes a
-                // locale's names of zones for those every locale shares, and leaves what is
-                // loaded as it is
-                names
-                    .load_time_zone_location_names(&Data)
-                    .and_then(|names| names.load_time_zone_exemplar_city_names(&Data))
-                    .map_err(Failure::data)?;
+                // these before any pattern with a zone: `load_for_pattern` of ICU4X 2.2 takes a
+                // locale's names of places for those every locale shares, and leaves what is
+                // loaded as it is. It does so with cities too, which no zone style here writes
+                if builder.zone_style.is_some() {
+                    names
+                        .load_time_zone_location_names(&Data)
+                        .map_err(Failure::data)?;
+                }
                 Some(Box::new(names))
             }
             _ => None,
