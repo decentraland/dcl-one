@@ -9151,8 +9151,9 @@ the sweep, and is listed in the wallet's purchases, as any authorization.
 Step `0157_credits_closed_block_time` adds the column of the sweep's bound,
 NULL until the next published fold: no pledge expires before it. The object
 pass creates `credits.superseded_purchase_shares`, empty. A build that knows
-neither keeps working: it raises the share without a record, and its folds
-leave the bound where it was. When it starts a replay the bound stays too, and
+neither keeps working: it raises the share without a record, its folds settle a
+use mined before a raise at the raised share, for good, and they leave the bound
+where it was. When it starts a replay the bound stays too, and
 counts for nothing until a fold is published again.
 Step `0099_credits_publication_fee_line` widens the two `CHECK`s of an applied
 database; it changes no row.
@@ -9183,7 +9184,9 @@ Facts and their writers:
   then reads the block's header before it stores the use, and a pass that
   cannot read it stores nothing. A use stored without a time gets it before it
   settles, when its credit has a row here; each pass and the reconcile look
-  for those from this table through `usages_salt_idx`. Each settlement reads
+  for those from this table through `usages_salt_idx`, and check the endpoint's
+  chain before they read a header. A reconcile that cannot read one settles
+  nothing and reports why (`creditUsageError`). Each settlement reads
   the table by its primary key. Only a publication signed with headroom writes
   it. It has no foreign key, whose creation would lock `authorizations` behind
   the index cursor, against the expiry sweep's order; no authorization is

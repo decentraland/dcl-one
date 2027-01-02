@@ -2457,38 +2457,138 @@ async fn a_log_without_a_time_gets_the_one_of_its_block_before_it_settles() {
     }
 }
 
+/// [`untimed_use`] stored, and the operator's reconcile over it: a wallet
+/// whose balance has no ledger row stands beside it.
+async fn untimed_reconcile(pool: &PgPool) -> (String, SharedState, SharedChain) {
+    let (pledge, index, chain) = untimed_use(pool, true).await;
+    let contract = index.settings.contract.clone().unwrap();
+    folded_through_block_1000(pool, &contract).await;
+    sqlx::query("UPDATE credits.usage_index_cursor SET last_block = 1990")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO credits.wallets (address, available) VALUES ($1, 1)")
+        .bind(scratch_wallet().address)
+        .execute(pool)
+        .await
+        .unwrap();
+    let mut settings = Settings::parse(RawSettings {
+        writes_enabled: true,
+        admin_token: Some("s3cret".into()),
+        ..RawSettings::default()
+    })
+    .unwrap();
+    settings.usage = index.settings.clone();
+    let state = State::with_sources(
+        pool.clone(),
+        Outbound::for_tests(),
+        settings,
+        Arc::new(super::tests::FakeMarket::default()),
+        None,
+    );
+    (pledge, Arc::new(state), chain)
+}
+
+async fn reconcile(state: &SharedState) -> Value {
+    let bearer = (
+        "authorization".parse::<axum::http::HeaderName>().unwrap(),
+        "Bearer s3cret".parse().unwrap(),
+    );
+    let (status, _, report) = send(
+        &app(state.clone()),
+        "GET",
+        "/credits/admin/reconcile",
+        HeaderMap::from_iter([bearer]),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    report
+}
+
 /// The reconcile settles what it finds too, so it reads the missing times.
 #[tokio::test]
 async fn the_reconcile_reads_the_time_of_a_use_stored_without_one() {
     let Some(db) = OwnDatabase::create("usage_untimed_report").await else {
         return;
     };
-    let (pledge, index, _chain) = untimed_use(&db.pool, true).await;
-    let contract = index.settings.contract.clone().unwrap();
-    folded_through_block_1000(&db.pool, &contract).await;
-    sqlx::query("UPDATE credits.usage_index_cursor SET last_block = 1990")
-        .execute(&db.pool)
-        .await
-        .unwrap();
-    let mut settings = Settings::parse(RawSettings {
-        writes_enabled: true,
-        ..RawSettings::default()
-    })
-    .unwrap();
-    settings.usage = index.settings.clone();
-    let state = State::with_sources(
-        db.pool.clone(),
-        Outbound::for_tests(),
-        settings,
-        Arc::new(super::tests::FakeMarket::default()),
-        None,
+    let (pledge, state, _chain) = untimed_reconcile(&db.pool).await;
+    let report = reconcile(&state).await;
+    assert_eq!(
+        report["creditUsagesReconciled"].as_array().unwrap().len(),
+        1
     );
-    let report = state.reconcile_report().await.unwrap();
-    assert_eq!(report.credit_usages_reconciled.len(), 1);
+    assert_eq!(report["creditUsageError"], json!(null), "{report}");
     let [(_, debited, _)] = &settled_rows(&db.pool, &pledge).await[..] else {
         panic!("one settlement");
     };
     assert_eq!(debited.parse::<f64>(), Ok(91.0));
+    db.drop().await;
+}
+
+/// When that time cannot be read, or the endpoint serves another chain, whose
+/// time is not the use's, the report says so beside the ledger's checks. It
+/// settles nothing, and the next one does.
+#[tokio::test]
+async fn a_reconcile_without_the_time_of_a_use_reports_why_and_settles_nothing() {
+    for (chain_id, no_blocks, why) in [(137, true, "returned null"), (1, false, "serves chain 1")] {
+        let Some(db) = OwnDatabase::create("usage_untimed_refused").await else {
+            return;
+        };
+        let (pledge, state, chain) = untimed_reconcile(&db.pool).await;
+        let answers = |id, missing| {
+            let mut chain = chain.lock().unwrap();
+            (chain.chain_id, chain.no_blocks) = (id, missing);
+        };
+        answers(chain_id, no_blocks);
+        let report = reconcile(&state).await;
+        let error = report["creditUsageError"].as_str().unwrap_or_default();
+        assert!(error.contains(why), "{report}");
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(
+            report["ledgerBalanceMismatches"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(report["creditUsagesReconciled"], json!([]), "{report}");
+        assert!(settled_rows(&db.pool, &pledge).await.is_empty());
+        let timed: i64 = sqlx::query_scalar("SELECT count(block_time) FROM credits.usages")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(timed, 0);
+
+        answers(137, false);
+        reconcile(&state).await;
+        let [(_, debited, _)] = &settled_rows(&db.pool, &pledge).await[..] else {
+            panic!("one settlement");
+        };
+        assert_eq!(debited.parse::<f64>(), Ok(91.0));
+        db.drop().await;
+    }
+}
+
+/// The endpoint's chain is asked in every pass, not once per process.
+#[tokio::test]
+async fn an_endpoint_that_changes_chain_is_refused_by_a_running_index() {
+    let Some(db) = OwnDatabase::create("usage_chain").await else {
+        return;
+    };
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let (index, chain) = stub_index(&db.pool, 137, &contract, Vec::new()).await;
+    assert!(index.run_pass(None, true).await.unwrap().published);
+    {
+        let mut chain = chain.lock().unwrap();
+        (chain.chain_id, chain.finalized, chain.head) = (1, 2_990, 3_000);
+    }
+    let refused = index.run_pass(None, true).await.map_err(|e| e.to_string());
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.contains("serves chain 1")),
+        "{refused:?}"
+    );
+    let cursor = super::usage::cursor(&db.pool, 137).await.unwrap().unwrap();
+    assert_eq!(cursor.last_block, 1_990);
     db.drop().await;
 }
 

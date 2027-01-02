@@ -11,7 +11,9 @@
 //! retried and every pledge still unpaid is listed (`consumed: false`);
 //! `creditUsageIndex` says `unavailable` (not configured), `not_ready` or
 //! `ready`, and `writes_disabled` when `OPS_WRITES_ENABLED` is off (the
-//! fold debits the ledger, so it does not run).
+//! fold debits the ledger, so it does not run). Nor does it run while a use
+//! stored without the time that prices it cannot get it from the chain:
+//! `creditUsageError` says why, and the ledger checks are still reported.
 
 use serde::Serialize;
 use sqlx::Row;
@@ -68,6 +70,9 @@ pub struct ReconcileReport {
     /// `unavailable` | `not_ready` | `ready` | `writes_disabled` (the CreditUsed index).
     #[serde(rename = "creditUsageIndex")]
     pub credit_usage_index: &'static str,
+    /// Why no CreditUsed log was settled, when the chain could not be read.
+    #[serde(rename = "creditUsageError", skip_serializing_if = "Option::is_none")]
+    pub credit_usage_error: Option<String>,
 }
 
 const RECONCILE_LIMIT: i64 = 500;
@@ -115,6 +120,7 @@ impl Credits {
             purchase_grant_mismatches,
             credit_usages_reconciled: Vec::new(),
             credit_usage_index: "unavailable",
+            credit_usage_error: None,
         })
     }
 

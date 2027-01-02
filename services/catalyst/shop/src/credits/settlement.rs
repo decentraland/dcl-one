@@ -496,7 +496,7 @@ impl ChainGate {
     }
 }
 
-fn redact(message: &str) -> String {
+pub(super) fn redact(message: &str) -> String {
     let mut out = String::new();
     for word in message.split_whitespace() {
         if !out.is_empty() {

@@ -877,7 +877,6 @@ pub struct UsageIndex {
     span: AtomicU64,
     ceiling: AtomicU64,
     replay_requested: AtomicBool,
-    chain_checked: AtomicBool,
     /// The NAME executor the registry pairs with this index's manager
     /// (lowercase), whose `Executed` logs the index reads with the manager's
     /// whenever the registry lists it, whether routes are on or not: a route
@@ -908,7 +907,6 @@ impl UsageIndex {
             span: AtomicU64::new(INITIAL_SPAN),
             ceiling: AtomicU64::new(MAX_SPAN),
             replay_requested: AtomicBool::new(false),
-            chain_checked: AtomicBool::new(false),
             name_executors,
         }
     }
@@ -1007,6 +1005,18 @@ impl UsageIndex {
         Ok((usages, executions, reached, used + asked))
     }
 
+    /// Refuses an endpoint of another chain. Asked by every pass and before a
+    /// stored use gets its time: one URL can come to serve another chain.
+    async fn check_chain(&self, rpc: &Rpc<'_>) -> anyhow::Result<()> {
+        let chain = chain_id(rpc).await.context("eth_chainId")?;
+        anyhow::ensure!(
+            chain == self.settings.chain_id,
+            "RPC_ENDPOINT_POLYGON serves chain {chain} but COLLECTIONS_CHAIN_ID is {}: refusing to index another chain's logs",
+            self.settings.chain_id
+        );
+        Ok(())
+    }
+
     /// Gives the uses stored without a time that are not settled yet the one
     /// of their block, if their credit's share was raised: only then does the
     /// time price them. Returns the requests it took.
@@ -1014,7 +1024,7 @@ impl UsageIndex {
         &self,
         contract: &str,
         ctx: Option<&JobContext>,
-    ) -> Result<usize, IndexError> {
+    ) -> anyhow::Result<usize> {
         let Some(url) = self.settings.rpc_url.as_deref() else {
             return Ok(0);
         };
@@ -1032,7 +1042,9 @@ impl UsageIndex {
         if blocks.is_empty() {
             return Ok(0);
         }
-        let (times, asked) = block_times(&Rpc::at(&self.http, url), blocks.into_iter()).await?;
+        let rpc = Rpc::at(&self.http, url);
+        self.check_chain(&rpc).await?;
+        let (times, asked) = block_times(&rpc, blocks.into_iter()).await?;
         let (blocks, times): (Vec<i64>, Vec<NaiveDateTime>) = times.into_iter().unzip();
         let mut tx = self.pool.begin().await?;
         sqlx::query(
@@ -1218,16 +1230,7 @@ impl UsageIndex {
             );
         };
         let rpc = Rpc::at(&self.http, rpc_url);
-        if !self.chain_checked.load(Ordering::Relaxed) {
-            let chain = chain_id(&rpc).await.context("eth_chainId")?;
-            if chain != settings.chain_id {
-                bail!(
-                    "RPC_ENDPOINT_POLYGON serves chain {chain} but COLLECTIONS_CHAIN_ID is {}: refusing to index another chain's logs",
-                    settings.chain_id
-                );
-            }
-            self.chain_checked.store(true, Ordering::Relaxed);
-        }
+        self.check_chain(&rpc).await?;
         // The replay counts as done only once its rewind is durable: a failed
         // write leaves it requested, and the next pass tries again.
         let replay = settings
