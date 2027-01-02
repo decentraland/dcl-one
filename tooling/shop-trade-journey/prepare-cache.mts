@@ -139,14 +139,17 @@ async function prepare() {
       owner = "0x" + reply.result.slice(-40).toLowerCase();
     if (r.method === "eth_getBlockByNumber" && r.params[1]) matchBlock(rows[1]![1], reply.result);
     rows.push([r, reply.result]);
+    if (settings && rows.length === 2 && rows.some(row => !previous.some(old => isDeepStrictEqual(old, row)))) {
+      stage("read 2, the chain and the block (not as saved)");
+      throw Error();
+    }
   }
   if (settings) {
     const problem = settingsProblem(rows);
     stage("contracts (" + problem + ")");
     if (problem) throw Error();
     stage("cache recheck (cache changed)");
-    if (source !== readFileSync(join(folder, "sepolia.json"), "utf8") ||
-        rows.slice(0, 2).some(([r, value]) => !previous.some(([q, old]) => isDeepStrictEqual([q, old], [r, value])))) throw Error();
+    if (source !== readFileSync(join(folder, "sepolia.json"), "utf8")) throw Error();
     rows = [...previous, ...rows.slice(2)];
   }
   stage("write");
@@ -162,5 +165,5 @@ async function prepare() {
 prepare().catch(() => {
   console.error(failure);
   process.exitCode = 1;
-  keep();
+  try { keep(); } catch { console.error("The refused answers could not be saved"); }
 });

@@ -11,6 +11,7 @@ import { saveRecord, type StepTools } from "./evidence.mts";
 import { inbox, listenToBell } from "./notifications.mts";
 import { renderReport, type RunRecord, type StepRecord } from "./report.mts";
 import { nothingElse, opensBell, panelOf, watchBell, type Context, type Person, type Step } from "./scenarios.mts";
+import { untilReload } from "./shop.mts";
 import { throughSite } from "./stack-email.mts";
 import type { Store } from "./stack-gateway.mts";
 import { asksPermission, isOffer, planFor, tradeCases, type TradeId } from "./stack-plan.mts";
@@ -182,6 +183,8 @@ function scopeOf(id: TradeId) {
   return "Simulated on local forks with disposable accounts and the Marketplace switch on. Setup issued one token to " + seller.toUpperCase() +
     ", funded " + buyer.toUpperCase() + " with 1 MANA and enabled " + (end === "revoked" ? "A's three permissions." : permitted ? "both permissions." : "no permission.");
 }
+/** What UC-21a says when a permission was off but its row still showed as on. Its own words name the rows, so the report has a fixed one. */
+const staleNote = "A permission that was already off stayed on the page as on until a reload.";
 const limits = "Index publication is forced. Royalty, transfer and rental notifications are outside this run.";
 
 export function tradeReport(id: TradeId, commit: string, c: Context, title: string, steps: Step[], evidence: TradeEvidence) {
@@ -247,6 +250,7 @@ export function tradeReport(id: TradeId, commit: string, c: Context, title: stri
             note(message) {
               // Only local, fixed descriptions enter the report.
               if (fixed.has(message)) row.notes.push(message);
+              else if (tradeCases[id].end === "revoked" && message.startsWith(untilReload)) row.notes.push(staleNote);
             },
             async wait(_what, probe, ms) {
               const end = Date.now() + ms;

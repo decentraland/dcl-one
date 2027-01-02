@@ -134,7 +134,7 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " only serves this lan
     trade(salt, caller, outsider, units), trade(salt, caller, asset, units + 1n)]) deny(market, hash(other, 9));
 });
 
-test("only the case with two trades starts one block lower, to stay inside the saved block hashes", () => {
+test("only the cases with two trades or three relayed calls start one block lower, to stay inside the saved block hashes", () => {
   assert.deepEqual(Object.entries(tradeCases).map(([id, { trades, end }]) => [id, setupBlocks(trades, end === "revoked")]), [["UC-07b", 68], ["UC-11b", 68], ["UC-13a", 68],
     ["UC-14a", 67], ["UC-15a", 68], ["UC-16a", 68], ["UC-17a", 68], ["UC-18a", 68], ["UC-20a", 68], ["UC-21a", 67]]);
   assert.equal(setupBlocks(), 68);

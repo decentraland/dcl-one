@@ -15,7 +15,7 @@ import { fundsOf } from "./funding.mts";
 import { allowsMarketplace, canBuy, cantBuy, holds, noGas, offered, onSale, listedByOwner, otherThan, sale, sellPermission } from "./given.mts";
 import { aboutNow, accepted, CHAIN_MS, givenBy, holdsOffer, INDEXED_MS, listedAt, lower, noOffersLeft, notForSale, notified, offerNotice, ownedAfter, PAGE_MS, topBar, turnOff, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
-import { acceptOffer, appears, buyButton, buyTokenWithMana, cancelOffer, choosesToPayFee, confirmCancelling, finishCancelling, finishListing, finishRemoving, finishSending, itemUrl, listingWarning, listToken, makeOffer, offersOn, ownerAction, removeListing, reviewListing, sendTo, resales, text, tokenRecord, tokenUrl, type ItemRow, type ResaleRow, type Token } from "./shop.mts";
+import { acceptOffer, appears, buyButton, buyTokenWithMana, cancelOffer, choosesToPayFee, confirmCancelling, finishCancelling, finishListing, finishRemoving, finishSending, itemUrl, listingWarning, listToken, makeOffer, offersOn, ownerAction, removeListing, reviewListing, sendTo, resales, text, tokenRecord, tokenUrl, untilReload, type ItemRow, type ResaleRow, type Token } from "./shop.mts";
 import { fakeRelay, seesAllowance, seesApproval, seesOwner, stage, watchMana } from "./stage.mts";
 import { lastOf, listsUntil, onlyOf, previewListing, showStaged, stagedTrade, type Staged } from "./staged.mts";
 import { accepts, cancels, either, inAnyOrder, letsSell, letsSpendMana, MARKETPLACE, payment, relayedOffer, signs, stopsMana, STORE, transfers, whenRelayIsDown } from "./stops.mts";
@@ -1674,7 +1674,7 @@ const SETTINGS = variants("UC-21", "See and turn off permissions", [
         asks: inAnyOrder(...offs(c)),
         async run(s) {
           const { told, stuck } = await turnOff(c, s, c.a);
-          if (stuck.length) s.note(`Until a reload, the page went on showing as on: ${stuck.join("; ")}`);
+          if (stuck.length) s.note(untilReload + stuck.join("; "));
           return told;
         },
       },

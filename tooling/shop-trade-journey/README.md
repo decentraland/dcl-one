@@ -1074,8 +1074,10 @@ UC-21a stores no trade either, and publishes the indexes once, after its last ca
 three permissions, for the Store and the marketplace to spend its MANA and for the marketplace to move its items,
 so A's nonce is 3. The guard accepts only their removal, in the order that the page lists them, and no token or MANA movement.
 Settings also asks Sepolia about LAND, Estates and NAMEs. The `uc-01h-reads.mts sepolia --settings` list and
-`prepare-cache.mts sepolia "$CACHE" --settings` save the 18 public reads that this needs. If a check fails, the answers
-stay in `refused-settings.json`, which no run loads.
+`prepare-cache.mts sepolia "$CACHE" --settings` save the 18 public reads that this needs. If a check fails, or any read after the
+first does, the answers stay in `refused-settings.json`, which no run loads. While that file is there, `--settings` stops at
+`earlier refused answers` and asks for nothing, because the reads are made only once. Move it out of the cache directory only after
+reading it and deciding that the reads may be made again.
 
 The transfer page asks a public Ethereum node whether the recipient is a contract there. The
 browser sends that one address to the local Sepolia fork, and the report counts those requests.

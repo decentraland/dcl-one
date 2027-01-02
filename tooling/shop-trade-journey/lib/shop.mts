@@ -513,6 +513,9 @@ const PERMISSION_READS = ["0xdd62ed3e", "0xe985e9c5"];
  * chain has on, since the page lists each as it learns of it. `stuck`: the ones the page still offered to turn off once it
  * was done with them, which a reload takes away.
  */
+/** How a case starts its note of the permissions that were off and still showed as on. A local report looks for it. */
+export const untilReload = "Until a reload, the page went on showing as on: ";
+
 export async function turnOffPermissions(page: Page, sites: string, count: number, tools: StepTools): Promise<{ off: string[]; stuck: string[] }> {
   await page.goto(`${sites}/shop/settings`);
   const rows = page.getByTestId("authorization");
