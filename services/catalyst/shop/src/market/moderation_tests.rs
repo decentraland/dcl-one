@@ -151,11 +151,16 @@ const WITHOUT_CHECK: &[(&str, &str, usize, &str)] = &[
         6,
         "one listing by id, the maker's own, and one checked by its own clause",
     ),
-    ("rentals/index.rs", "signatures.rentals", 4, "the fold"),
+    (
+        "rentals/index.rs",
+        "signatures.rentals",
+        5,
+        "the fold and its lock",
+    ),
     (
         "rentals/status.rs",
         "signatures.rentals",
-        7,
+        6,
         "one listing's status",
     ),
 ];

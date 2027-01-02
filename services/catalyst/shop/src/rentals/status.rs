@@ -288,6 +288,12 @@ async fn cancel_batch(
         return Ok(None);
     }
     if !custody_cancels.is_empty() {
+        let listings: Vec<Uuid> = land_cancels
+            .iter()
+            .chain(&custody_cancels)
+            .map(|(id, _)| *id)
+            .collect();
+        index::lock_listings(&mut tx, &listings).await?;
         let current = index::lock_cursor(&mut tx, chain).await?;
         if current.as_ref().is_some_and(|cursor| {
             Some(cursor) == rentals_cursor.as_ref()
@@ -302,13 +308,17 @@ async fn cancel_batch(
     let membership = head_time.map(|time| (folded, time));
     let written = cancel_on(&mut tx, &land_cancels, membership, now.naive_utc()).await?;
     // Rotate undecidable custody behind other work. Delete only revisions
-    // consumed here, in the transaction that records their decisions.
+    // consumed here, in the transaction that records their decisions. A row
+    // another transaction holds stays queued: a window holds those of its
+    // events while it waits for a cursor locked here.
     sqlx::query(
-        "WITH batch AS (SELECT * FROM unnest($1::uuid[],$2::uuid[]) b(id,rev)),
+        "WITH batch AS (SELECT q.listing_id AS id FROM signatures.rental_recheck q
+          JOIN unnest($1::uuid[],$2::uuid[]) b(id,rev) ON q.listing_id=b.id AND q.revision=b.rev
+          FOR UPDATE OF q SKIP LOCKED),
         deferred AS (UPDATE signatures.rental_recheck q SET queued_at=clock_timestamp()
-          FROM batch b WHERE q.listing_id=b.id AND q.revision=b.rev AND b.id=ANY($3))
+          FROM batch b WHERE q.listing_id=b.id AND b.id=ANY($3))
         DELETE FROM signatures.rental_recheck q USING batch b
-        WHERE q.listing_id=b.id AND q.revision=b.rev AND NOT (b.id=ANY($3))",
+        WHERE q.listing_id=b.id AND NOT (b.id=ANY($3))",
     )
     .bind(ids)
     .bind(revisions)
@@ -331,10 +341,13 @@ pub enum SyncOutcome {
 
 /// The refresh route's status sync of one listing: its own Rentals logs
 /// first (while the rentals index is published), then, if it is still
-/// open, expiry and the asset row the route has just read (`nft`; `None`
-/// when the reader found no such token, which decides nothing). The asset
-/// must have newer LAND evidence than the stored asset time to establish
-/// a transfer, custody change or dissolved estate.
+/// open and not left to the index's fold, expiry and the asset row the route
+/// has just read (`nft`; `None` when the reader found no such token, which
+/// decides nothing). The asset must have newer LAND evidence than the stored
+/// asset time to establish a transfer, custody change or dissolved estate.
+///
+/// Anybody can ask for it, so it locks the two publication rows only for a
+/// write ([`index::fold_listing`]).
 pub async fn sync_listing(
     pool: &PgPool,
     id: Uuid,
@@ -370,46 +383,16 @@ pub async fn sync_listing(
                 || nft.is_some_and(|asset| asset.land_cursor_updated_at.is_some())
         });
     if let Some(chain) = chain {
-        let Some(written) = index::fold_listing(pool, chain, &venue, id, now).await? else {
-            return Ok(SyncOutcome::RentalsUnavailable);
+        let written = match index::fold_listing(pool, chain, &venue, id, now).await? {
+            index::Refold::Unavailable => return Ok(SyncOutcome::RentalsUnavailable),
+            index::Refold::LeftToTheFold => return Ok(SyncOutcome::Applied),
+            index::Refold::Written(written) => written,
         };
         // The fold commits before the independent LAND checks below, which
         // can return early. Only the served chain's listings feed the map.
         if written > 0 && chain.id() == crate::market::catalog::served_chains().0 {
             crate::jobs::hint(pool, crate::shared::notifications::wake::MAP_INPUTS);
         }
-    }
-    let mut tx = pool.begin().await?;
-    if let Some(expected) = nft.and_then(|n| n.land_cursor_updated_at) {
-        let Some(chain) = chain else {
-            return Ok(SyncOutcome::LandUnavailable);
-        };
-        if !land_publication_matches(&mut tx, chain.land(), expected).await? {
-            return Ok(SyncOutcome::LandUnavailable);
-        }
-    }
-    let rentals_cursor = if let Some(chain) = chain {
-        let Some(cursor) = index::lock_cursor(&mut tx, chain).await? else {
-            tx.rollback().await?;
-            return Ok(SyncOutcome::RentalsUnavailable);
-        };
-        if crate::market::chain_walk::fresh_fold_on(&cursor, chain.id(), now).is_none() {
-            tx.rollback().await?;
-            return Ok(SyncOutcome::RentalsUnavailable);
-        }
-        Some(cursor)
-    } else {
-        None
-    };
-    let still_open: bool =
-        sqlx::query_scalar("SELECT status = 'open' FROM signatures.rentals WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .unwrap_or(false);
-    if !still_open {
-        tx.rollback().await?;
-        return Ok(SyncOutcome::Applied);
     }
     let lessor: String = row.get("lessor");
     // Compare published source versions independently from legacy metadata timestamps.
@@ -424,33 +407,6 @@ pub async fn sync_listing(
     let transfer = current
         .filter(|n| n.transferred_at > created_at || n.owner_address.eq_ignore_ascii_case(&venue));
     let owner = transfer.map(|n| n.owner_address.as_str());
-    let custody: Option<String> = match transfer {
-        Some(n) if n.owner_address.eq_ignore_ascii_case(&venue) => {
-            if let (Some(chain), Some(cursor)) = (chain, rentals_cursor.as_ref()) {
-                let evidence = index::rent_evidence_at(
-                    &mut tx,
-                    chain,
-                    &venue,
-                    row.get("contract_address"),
-                    row.get("token_id"),
-                    cursor.folded_block,
-                )
-                .await?;
-                match evidence.coverage(n.transfer_block, Some(n.metadata_block), n.transferred_at)
-                {
-                    index::RentCoverage::Pending => None,
-                    index::RentCoverage::NoCoveringRent => Some(String::new()),
-                    index::RentCoverage::Covered => evidence.signer,
-                }
-            } else {
-                // Non-walking chains have no local custody evidence. A token
-                // at the Rentals venue stays unknown and cannot be cancelled.
-                None
-            }
-        }
-        _ => None,
-    };
-
     let dissolved = nft.is_some_and(|n| {
         n.category == "estate"
             && n.estate_size == Some(0)
@@ -458,31 +414,98 @@ pub async fn sync_listing(
             && n.membership_block >= row.get::<i64, _>("membership_block")
             && n.membership_checked_at.is_some_and(|at| at > created_at)
     });
-    let written = if let Some(reason) = cancel_reason(
-        row.get("expired"),
-        dissolved,
-        owner,
-        &lessor,
-        &venue,
-        custody.as_deref(),
-    ) {
-        cancel_on(
+    let land_revision = nft.and_then(|n| n.land_cursor_updated_at);
+    for _ in 0..index::REFRESH_TRIES {
+        let mut tx = pool.begin().await?;
+        if let Some(expected) = land_revision {
+            let Some(chain) = chain else {
+                return Ok(SyncOutcome::LandUnavailable);
+            };
+            let current = land_publication(&mut tx, chain.land()).await?;
+            if current.is_none_or(|cursor| cursor.updated_at != expected) {
+                return Ok(SyncOutcome::LandUnavailable);
+            }
+        }
+        let rentals_cursor = match chain {
+            Some(chain) => index::cursor(&mut tx, chain).await?.filter(|cursor| {
+                crate::market::chain_walk::fresh_fold_on(cursor, chain.id(), now).is_some()
+            }),
+            None => None,
+        };
+        if chain.is_some() && rentals_cursor.is_none() {
+            return Ok(SyncOutcome::RentalsUnavailable);
+        }
+        let custody: Option<String> = match transfer {
+            Some(n) if n.owner_address.eq_ignore_ascii_case(&venue) => {
+                if let (Some(chain), Some(cursor)) = (chain, rentals_cursor.as_ref()) {
+                    let evidence = index::rent_evidence_at(
+                        &mut tx,
+                        chain,
+                        &venue,
+                        row.get("contract_address"),
+                        row.get("token_id"),
+                        cursor.folded_block,
+                    )
+                    .await?;
+                    match evidence.coverage(
+                        n.transfer_block,
+                        Some(n.metadata_block),
+                        n.transferred_at,
+                    ) {
+                        index::RentCoverage::Pending => None,
+                        index::RentCoverage::NoCoveringRent => Some(String::new()),
+                        index::RentCoverage::Covered => evidence.signer,
+                    }
+                } else {
+                    // Non-walking chains have no local custody evidence. A token
+                    // at the Rentals venue stays unknown and cannot be cancelled.
+                    None
+                }
+            }
+            _ => None,
+        };
+        let Some(reason) = cancel_reason(
+            row.get("expired"),
+            dissolved,
+            owner,
+            &lessor,
+            &venue,
+            custody.as_deref(),
+        ) else {
+            return Ok(SyncOutcome::Applied);
+        };
+        // Only an open listing is written, whatever changed since it was read.
+        let written = cancel_on(
             &mut tx,
             &[(id, reason)],
             nft.and_then(|n| Some((n.membership_block, n.membership_checked_at?))),
             now.naive_utc(),
         )
-        .await?
-    } else {
-        0
-    };
-    tx.commit().await?;
-    if written > 0 {
+        .await?;
+        if written == 0 {
+            return Ok(SyncOutcome::Applied);
+        }
+        // Both publications must still be the ones that decided this.
+        if let (Some(expected), Some(chain)) = (land_revision, chain)
+            && !land_publication_matches(&mut tx, chain.land(), expected).await?
+        {
+            return Ok(SyncOutcome::LandUnavailable);
+        }
+        if let Some(chain) = chain
+            && index::lock_cursor(&mut tx, chain).await? != rentals_cursor
+        {
+            tx.rollback().await?;
+            continue;
+        }
+        tx.commit().await?;
         crate::jobs::hint(pool, crate::shared::notifications::wake::MAP_INPUTS);
+        return Ok(SyncOutcome::Applied);
     }
-    Ok(SyncOutcome::Applied)
+    Ok(SyncOutcome::RentalsUnavailable)
 }
 
+/// Locks the LAND publication row and compares it with the one the caller
+/// read its asset from.
 pub(super) async fn land_publication_matches(
     conn: &mut PgConnection,
     land: LandNetwork,
@@ -498,15 +521,19 @@ async fn lock_land_publication(
     conn: &mut PgConnection,
     land: LandNetwork,
 ) -> Result<Option<crate::land_authz::indexer::Cursor>, sqlx::Error> {
+    sqlx::query("SELECT network FROM land_authz.index_cursor WHERE network=$1 FOR SHARE")
+        .bind(land.network)
+        .execute(&mut *conn)
+        .await?;
+    land_publication(conn, land).await
+}
+
+/// The published LAND cursor, not locked.
+pub(super) async fn land_publication(
+    conn: &mut PgConnection,
+    land: LandNetwork,
+) -> Result<Option<crate::land_authz::indexer::Cursor>, sqlx::Error> {
     use crate::land_authz::indexer::{cursor_observed, observation_ready};
-    let locked =
-        sqlx::query("SELECT network FROM land_authz.index_cursor WHERE network=$1 FOR SHARE")
-            .bind(land.network)
-            .fetch_optional(&mut *conn)
-            .await?;
-    if locked.is_none() {
-        return Ok(None);
-    }
     Ok(cursor_observed(&mut *conn, land.network)
         .await?
         .filter(|observation| {
@@ -1289,6 +1316,268 @@ mod tests {
         .expect("PATCH waits for the observed LAND cursor lock");
     }
 
+    /// The parcel goes to the Rentals contract an hour from now, with no rent.
+    async fn move_into_custody(pool: &PgPool, token: i32) {
+        sqlx::query(
+            "INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log) VALUES ($1, $2, $3, 5, 0)",
+        )
+        .bind(LAND_MAINNET.land_registry)
+        .bind(token)
+        .bind(RENTALS)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) VALUES (5, 0, $1, $2, 'transfer', $3, $4)",
+        )
+        .bind(Utc::now().timestamp() + 3600)
+        .bind(LAND_MAINNET.land_registry)
+        .bind(token)
+        .bind(RENTALS)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// A parcel nobody moved, read from the LAND publication `revision`.
+    fn parcel(owner: &str, revision: NaiveDateTime) -> LandNft {
+        LandNft {
+            nft_id: "test".into(),
+            category: "parcel".into(),
+            owner_address: owner.into(),
+            search_text: String::new(),
+            distance_to_plaza: None,
+            adjacent_to_road: None,
+            estate_size: None,
+            created_at: 1,
+            updated_at: Utc::now().timestamp() + 3600,
+            transferred_at: 1,
+            transfer_block: Some(5),
+            membership_block: 0,
+            metadata_block: 5,
+            membership_checked_at: None,
+            land_cursor_updated_at: Some(revision),
+        }
+    }
+
+    /// The lessor raises the asset's nonce, which closes its listings.
+    async fn raise_asset_nonce(pool: &PgPool, token: u8) {
+        let log = index::tests::asset_index_log(
+            LESSOR,
+            LAND_REGISTRY_MAINNET,
+            alloy_primitives::U256::from(token),
+            1,
+            50,
+            0,
+        );
+        let raise = index::decode_log(&log, 1_700_000_000).unwrap().unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        index::insert_events(&mut conn, index::RentalsChain::Mainnet, &[raise])
+            .await
+            .unwrap();
+    }
+
+    /// Anybody can ask for a refresh. One that writes nothing must not wait
+    /// for a publication row, or hold one that a walk waits for.
+    #[tokio::test]
+    async fn a_refresh_that_writes_nothing_locks_no_publication() {
+        let Some(db) = OwnedDatabase::new("rental_refresh_no_locks", Schema::Full, 4).await else {
+            return;
+        };
+        let pool = &db.pool;
+        publish_rentals_index(pool).await;
+        let revision = publish_land_index(pool, 5).await;
+        let unchanged = listing(pool, LAND_REGISTRY_MAINNET, "36", 36).await;
+        // The log lacks its rent, and the asset has another open listing.
+        let refused = listing(pool, LAND_REGISTRY_MAINNET, "37", 37).await;
+        sqlx::query("UPDATE signatures.rentals SET status='executed',started_at=timezone('UTC',now()) WHERE id=$1")
+            .bind(refused)
+            .execute(pool)
+            .await
+            .unwrap();
+        listing(pool, LAND_REGISTRY_MAINNET, "37", 38).await;
+        let closed = listing(pool, LAND_REGISTRY_MAINNET, "39", 39).await;
+        sqlx::query("UPDATE signatures.rentals SET status='cancelled',cancel_reason='transferred' WHERE id=$1")
+            .bind(closed)
+            .execute(pool)
+            .await
+            .unwrap();
+
+        let mut walks = pool.begin().await.unwrap();
+        for table in ["shop.chain_cursor", "land_authz.index_cursor"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT 1 FROM {table} FOR UPDATE"
+            )))
+            .execute(&mut *walks)
+            .await
+            .unwrap();
+        }
+        let moved = LandNft {
+            transferred_at: Utc::now().timestamp() + 3600,
+            ..parcel(OTHER, revision)
+        };
+        for (id, nft, status) in [
+            (unchanged, parcel(LESSOR, revision), "open"),
+            (refused, parcel(LESSOR, revision), "executed"),
+            (closed, moved, "cancelled"),
+        ] {
+            let refresh = sync_listing(pool, id, Some(&nft), Utc::now());
+            let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), refresh)
+                .await
+                .unwrap_or_else(|_| panic!("the {status} listing waits for a walk"));
+            assert_eq!(outcome.unwrap(), SyncOutcome::Applied);
+            assert_eq!(state_of(pool, id).await.0, status);
+        }
+        walks.rollback().await.unwrap();
+        db.drop().await;
+    }
+
+    /// The fold writes a window's verdicts before it is published. A refresh in
+    /// between must not put back what the published events alone say, and still
+    /// corrects a listing that the window does not touch.
+    #[tokio::test]
+    async fn a_refresh_leaves_the_verdicts_of_an_unpublished_window() {
+        let Some(db) = OwnedDatabase::new("rental_unpublished", Schema::Full, 4).await else {
+            return;
+        };
+        let pool = &db.pool;
+        publish_rentals_index(pool).await;
+        let revision = publish_land_index(pool, 5).await;
+        // Published through block 50. (kind, block, listing signature)
+        let earlier = ("rented", 40, 200);
+        let claimed = |token| vec![earlier, ("rented", 45, token), ("claimed", 60, 0)];
+        for (token, events, stored, expired, expected) in [
+            // Rented in the window.
+            (
+                50,
+                vec![earlier, ("rented", 60, 50)],
+                "executed",
+                false,
+                "executed",
+            ),
+            // Claimed in the window, which is not folded yet. No ordinary fold
+            // would correct an expiry written here.
+            (51, claimed(51), "open", false, "open"),
+            (52, claimed(52), "open", true, "open"),
+            // An event of the window that changes nothing.
+            (
+                53,
+                vec![("rented", 45, 53), ("rented", 60, 201)],
+                "open",
+                false,
+                "executed",
+            ),
+        ] {
+            let id = listing(pool, LAND_REGISTRY_MAINNET, &token.to_string(), token).await;
+            for (kind, block, n) in events {
+                let signature = (kind == "rented").then(|| format!("0x{}", hex::encode([n; 65])));
+                sqlx::query(
+                    "INSERT INTO shop.rental_event(network,block_number,log_index,block_time,rentals_address,kind,contract_address,token_id,signer,tenant,rental_days,price_per_day,signature,tx_hash) \
+                     VALUES ('ethereum',$1,$2,1700000000,$3,$4,$5,$2,$6,$7,1,1,$8,'0x01')",
+                )
+                .bind(block)
+                .bind(i32::from(token))
+                .bind(RENTALS)
+                .bind(kind)
+                .bind(LAND_REGISTRY_MAINNET)
+                .bind(LESSOR)
+                .bind(OTHER)
+                .bind(signature)
+                .execute(pool)
+                .await
+                .unwrap();
+            }
+            sqlx::query(
+                "UPDATE signatures.rentals SET status=$2::signatures.rental_status WHERE id=$1",
+            )
+            .bind(id)
+            .bind(stored)
+            .execute(pool)
+            .await
+            .unwrap();
+            if expired {
+                expire(pool, id).await;
+            }
+            let outcome = sync_listing(pool, id, Some(&parcel(LESSOR, revision)), Utc::now())
+                .await
+                .unwrap();
+            assert_eq!(outcome, SyncOutcome::Applied, "{token}");
+            assert_eq!(state_of(pool, id).await.0, expected, "{token}");
+        }
+        db.drop().await;
+    }
+
+    /// The fold updates its listings, then locks the cursor. A refresh or a
+    /// status pass that closes the same listing must not lock them the other
+    /// way round.
+    #[tokio::test]
+    async fn closing_a_listing_does_not_deadlock_with_the_fold_that_closes_it() {
+        let Some(db) = OwnedDatabase::new("rental_close_order", Schema::Full, 4).await else {
+            return;
+        };
+        let pool = &db.pool;
+        publish_rentals_index(pool).await;
+        let revision = publish_land_index(pool, 5).await;
+        raise_asset_nonce(pool, 40).await;
+        move_into_custody(pool, 42).await;
+        for (token, writer) in [
+            (40, "the nonce"),
+            (41, "the transfer"),
+            (42, "the status pass"),
+        ] {
+            let id = listing(pool, LAND_REGISTRY_MAINNET, &token.to_string(), token).await;
+            let mut fold = pool.begin().await.unwrap();
+            let pid: i32 = sqlx::query_scalar(
+                "UPDATE signatures.rentals SET status='cancelled',cancel_reason='nonce' WHERE id=$1 RETURNING pg_backend_pid()",
+            )
+            .bind(id)
+            .fetch_one(&mut *fold)
+            .await
+            .unwrap();
+            let nft = LandNft {
+                transferred_at: Utc::now().timestamp() + 3600,
+                ..parcel(if token == 41 { OTHER } else { LESSOR }, revision)
+            };
+            let closing = pool.clone();
+            let close = tokio::spawn(async move {
+                if token == 42 {
+                    cancel_moved(&closing, LAND_MAINNET, true, Utc::now())
+                        .await
+                        .map(|_| ())
+                } else {
+                    sync_listing(&closing, id, Some(&nft), Utc::now())
+                        .await
+                        .map(|_| ())
+                }
+            });
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))",
+                )
+                .bind(pid)
+                .fetch_one(pool)
+                .await
+                .unwrap()
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{writer} waits for the listing"));
+            sqlx::query("SELECT 1 FROM shop.chain_cursor WHERE indexer='rentals' FOR UPDATE")
+                .execute(&mut *fold)
+                .await
+                .unwrap_or_else(|e| panic!("the fold against {writer}: {e}"));
+            fold.commit().await.unwrap();
+            close
+                .await
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{writer}: {e}"));
+            assert_eq!(state_of(pool, id).await, cancelled(index::CANCEL_NONCE));
+        }
+        db.drop().await;
+    }
+
     #[tokio::test]
     async fn refresh_revalidates_the_rentals_cursor_before_folding_events() {
         let Some(db) = OwnedDatabase::new("rental_refresh_cursor_rewind", Schema::Full, 4).await
@@ -1364,6 +1653,42 @@ mod tests {
         db.drop().await;
     }
 
+    /// A pass that publishes while a refresh writes costs the refresh another
+    /// try, and not its answer.
+    #[tokio::test]
+    async fn a_refresh_decides_again_when_the_cursor_moved_and_is_still_published() {
+        let Some(db) = OwnedDatabase::new("rental_refresh_retry", Schema::Full, 4).await else {
+            return;
+        };
+        let pool = &db.pool;
+        publish_rentals_index(pool).await;
+        raise_asset_nonce(pool, 34).await;
+        for (token, reason) in [(34, index::CANCEL_NONCE), (35, REASON_EXPIRED)] {
+            let id = listing(pool, LAND_REGISTRY_MAINNET, &token.to_string(), token).await;
+            if reason == REASON_EXPIRED {
+                expire(pool, id).await;
+            }
+            let mut pass = pool.begin().await.unwrap();
+            sqlx::query("SELECT 1 FROM shop.chain_cursor WHERE indexer='rentals' FOR UPDATE")
+                .execute(&mut *pass)
+                .await
+                .unwrap();
+            let refreshed = pool.clone();
+            let refresh =
+                tokio::spawn(async move { sync_listing(&refreshed, id, None, Utc::now()).await });
+            wait_for_cursor_lock(pool).await;
+            sqlx::query("UPDATE shop.chain_cursor SET last_block=last_block+1,folded_block=folded_block+1 WHERE indexer='rentals'")
+                .execute(&mut *pass)
+                .await
+                .unwrap();
+            pass.commit().await.unwrap();
+            let outcome = refresh.await.unwrap().unwrap();
+            assert_eq!(outcome, SyncOutcome::Applied, "{reason}");
+            assert_eq!(state_of(pool, id).await, cancelled(reason));
+        }
+        db.drop().await;
+    }
+
     #[tokio::test]
     async fn status_pass_discards_cancellation_after_a_rentals_rewind() {
         let Some(db) = OwnedDatabase::new("rental_status_cursor_rewind", Schema::Full, 4).await
@@ -1373,33 +1698,8 @@ mod tests {
         let pool = &db.pool;
         let id = listing(pool, LAND_REGISTRY_MAINNET, "34", 34).await;
         publish_rentals_index(pool).await;
-        sqlx::query(
-            "INSERT INTO land_authz.index_cursor (network, land_registry, estate_registry, last_block, folded_block, folded_at, full_replay_started) \
-             VALUES ($1, $2, $3, 5, 5, timezone('UTC', now()), true)",
-        )
-        .bind(LAND_MAINNET.network)
-        .bind(LAND_MAINNET.land_registry)
-        .bind(LAND_MAINNET.estate_registry)
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log) VALUES ($1, 34, $2, 5, 0)",
-        )
-        .bind(LAND_MAINNET.land_registry)
-        .bind(RENTALS)
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) VALUES (5, 0, $1, $2, 'transfer', 34, $3)",
-        )
-        .bind(Utc::now().timestamp() + 3600)
-        .bind(LAND_MAINNET.land_registry)
-        .bind(RENTALS)
-        .execute(pool)
-        .await
-        .unwrap();
+        publish_land_index(pool, 5).await;
+        move_into_custody(pool, 34).await;
 
         let mut lock = pool.begin().await.unwrap();
         sqlx::query(
@@ -1441,38 +1741,9 @@ mod tests {
         let pool = &db.pool;
         let id = listing(pool, LAND_REGISTRY_MAINNET, "35", 35).await;
         publish_rentals_index(pool).await;
-        sqlx::query(
-            "INSERT INTO land_authz.index_cursor (network, land_registry, estate_registry, last_block, folded_block, folded_at, full_replay_started) \
-             VALUES ($1, $2, $3, 5, 5, timezone('UTC', now()), true)",
-        )
-        .bind(LAND_MAINNET.network)
-        .bind(LAND_MAINNET.land_registry)
-        .bind(LAND_MAINNET.estate_registry)
-        .execute(pool)
-        .await
-        .unwrap();
-        let land_cursor_updated_at: chrono::NaiveDateTime =
-            sqlx::query_scalar("SELECT updated_at FROM land_authz.index_cursor WHERE network=$1")
-                .bind(LAND_MAINNET.network)
-                .fetch_one(pool)
-                .await
-                .unwrap();
         let nft = LandNft {
-            nft_id: "test".into(),
-            category: "parcel".into(),
-            owner_address: OTHER.into(),
-            search_text: String::new(),
-            distance_to_plaza: None,
-            adjacent_to_road: None,
-            estate_size: None,
-            created_at: 1,
-            updated_at: Utc::now().timestamp() + 3600,
             transferred_at: Utc::now().timestamp() + 3600,
-            transfer_block: Some(5),
-            membership_block: 0,
-            metadata_block: 5,
-            membership_checked_at: None,
-            land_cursor_updated_at: Some(land_cursor_updated_at),
+            ..parcel(OTHER, publish_land_index(pool, 5).await)
         };
 
         let mut lock = pool.begin().await.unwrap();
@@ -1660,20 +1931,22 @@ mod tests {
         db.drop().await;
     }
 
-    /// Publishes the land-authz index at `block`, or moves it there.
-    async fn publish_land_index(pool: &PgPool, block: i64) {
-        sqlx::query(
+    /// Publishes the land-authz index at `block`, or moves it there. Returns
+    /// the publication's revision, as the asset reader observes it.
+    async fn publish_land_index(pool: &PgPool, block: i64) -> NaiveDateTime {
+        sqlx::query_scalar(
             "INSERT INTO land_authz.index_cursor (network, land_registry, estate_registry, last_block, folded_block, folded_at, full_replay_started) \
              VALUES ($1, $2, $3, $4, $4, timezone('UTC', now()), true) \
-             ON CONFLICT (network) DO UPDATE SET last_block = $4, folded_block = $4, folded_at = EXCLUDED.folded_at",
+             ON CONFLICT (network) DO UPDATE SET last_block = $4, folded_block = $4, folded_at = EXCLUDED.folded_at \
+             RETURNING updated_at",
         )
         .bind(LAND_MAINNET.network)
         .bind(LAND_REGISTRY_MAINNET)
         .bind(ESTATE_REGISTRY_MAINNET)
         .bind(block)
-        .execute(pool)
+        .fetch_one(pool)
         .await
-        .unwrap();
+        .unwrap()
     }
 
     /// Custody evidence: a token in the Rentals contract stays unknown
@@ -1970,6 +2243,118 @@ mod tests {
         assert_eq!(written, 1);
         assert_eq!(state_of(pool, id).await, ("executed".into(), None));
         drop(conn);
+        db.drop().await;
+    }
+
+    /// A window holds the check rows of its events' listings while it waits
+    /// for the cursor that the status pass holds.
+    #[tokio::test]
+    async fn the_status_pass_does_not_wait_for_a_window_that_waits_for_it() {
+        let Some(db) = OwnedDatabase::new("rental_recheck_order", Schema::Full, 4).await else {
+            return;
+        };
+        let pool = &db.pool;
+        publish_rentals_index(pool).await;
+        publish_land_index(pool, 5).await;
+        move_into_custody(pool, 43).await;
+        let closing = listing(pool, LAND_REGISTRY_MAINNET, "43", 43).await;
+        let indexed = listing(pool, LAND_REGISTRY_MAINNET, "44", 44).await;
+        let queued = async || -> Vec<Uuid> {
+            sqlx::query_scalar("SELECT listing_id FROM signatures.rental_recheck")
+                .fetch_all(pool)
+                .await
+                .unwrap()
+        };
+        assert_eq!(queued().await.len(), 2);
+
+        let mut window = pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *window)
+            .await
+            .unwrap();
+        let event = index::decode_log(
+            &index::tests::asset_index_log(
+                OTHER,
+                LAND_REGISTRY_MAINNET,
+                alloy_primitives::U256::from(44u8),
+                0,
+                60,
+                0,
+            ),
+            1_700_000_000,
+        )
+        .unwrap()
+        .unwrap();
+        index::insert_events(&mut window, index::RentalsChain::Mainnet, &[event])
+            .await
+            .unwrap();
+        let passing = pool.clone();
+        let pass =
+            tokio::spawn(
+                async move { cancel_moved(&passing, LAND_MAINNET, true, Utc::now()).await },
+            );
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !pass.is_finished()
+                && !sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))",
+                )
+                .bind(pid)
+                .fetch_one(pool)
+                .await
+                .unwrap()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the pass ends or waits for the window");
+        sqlx::query("SELECT 1 FROM shop.chain_cursor WHERE indexer='rentals' FOR UPDATE")
+            .execute(&mut *window)
+            .await
+            .expect("the window gets its cursor");
+        window.commit().await.unwrap();
+        assert_eq!(pass.await.unwrap().unwrap(), Some(1));
+        assert_eq!(state_of(pool, closing).await, cancelled("transferred"));
+        assert_eq!(queued().await, [indexed], "checked again after its event");
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_refresh_closes_an_expired_listing_whose_rent_is_gone() {
+        let Some(db) = OwnedDatabase::new("rental_refresh_rent_gone", Schema::Full, 2).await else {
+            return;
+        };
+        let pool = &db.pool;
+        let id = listing(pool, LAND_REGISTRY_MAINNET, "36", 36).await;
+        publish_rentals_index(pool).await;
+        // An event of the asset that spends no nonce, so the log has a say.
+        let event = index::decode_log(
+            &index::tests::asset_index_log(
+                LESSOR,
+                LAND_REGISTRY_MAINNET,
+                alloy_primitives::U256::from(36u8),
+                0,
+                40,
+                0,
+            ),
+            1_700_000_000,
+        )
+        .unwrap()
+        .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        index::insert_events(&mut conn, index::RentalsChain::Mainnet, &[event])
+            .await
+            .unwrap();
+        drop(conn);
+        sqlx::query("UPDATE signatures.rentals SET status = 'executed' WHERE id = $1")
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+        expire(pool, id).await;
+
+        sync_listing(pool, id, None, Utc::now()).await.unwrap();
+        assert_eq!(state_of(pool, id).await, cancelled("expired"));
         db.drop().await;
     }
 }

@@ -10169,6 +10169,16 @@ establish a third-party transfer or dissolution from published LAND alone.
 Only a transfer verdict based on venue custody requires the Rentals publication.
 Writes hold shared locks on the observed cursor rows until commit, so a concurrent
 rewind or ordinary cursor update waits for the write transaction.
+A PATCH that changes nothing reads both cursors without a lock: overlapping
+shared locks would hold the walks back for as long as they keep coming. One
+that writes, like the status job, takes its listing and asset rows first and the
+Rentals cursor after them, in the order of the Rentals fold. If a publication
+moved meanwhile, the PATCH decides again, at most three times.
+A fold commits a window's verdicts before it publishes that window. A PATCH in
+between decides from the published events alone, so it writes a rent or nonce
+verdict only when every stored event gives the same one. When the later events
+change that verdict, the PATCH leaves the listing to the fold, and does not
+close it for expiry or a transfer either.
 
 Nodes that do not walk the NFT index read listing assets
 from the configured marketplace subgraph. The subgraph reports transfer time
@@ -10189,7 +10199,9 @@ by chain and queue time through `rental_recheck_due`. An empty batch skips
 the ownership joins. A pending key probes published LAND ownership, the
 latest transfer, estate membership and any indexed custody evidence. The
 consumer rotates incomplete evidence beyond the current pass cutoff. It acknowledges
-only consumed revisions in the same transaction as its guarded updates.
+only consumed revisions in the same transaction as its guarded updates, and leaves
+queued a row that another transaction holds: a window keeps the rows of its events
+locked while it waits for a cursor that the batch holds.
 A two-second budget bounds the additional work on the LAND pass. Subsequent
 passes retry after timeouts or publication changes. A pass first drops up to
 1,024 obsolete queue entries. A change to the Rentals cursor defers custody

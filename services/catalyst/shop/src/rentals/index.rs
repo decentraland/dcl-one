@@ -592,7 +592,7 @@ async fn reopen(
     }
     let ids: Vec<uuid::Uuid> = opening.iter().map(|v| v.id).collect();
     // A stale offer must not block restoration of a valid one after a rewind.
-    sqlx::query(
+    let expired = sqlx::query(
         "UPDATE signatures.rentals r SET status='cancelled',cancel_reason='expired',
                  updated_at=greatest(r.updated_at,r.expiration)
                  FROM signatures.rentals x WHERE x.id=ANY($1)
@@ -602,8 +602,9 @@ async fn reopen(
     .bind(&ids)
     .bind(now)
     .execute(&mut *conn)
-    .await?;
-    Ok(sqlx::query(
+    .await?
+    .rows_affected();
+    let reopened = sqlx::query(
         "UPDATE signatures.rentals r SET status = 'open', cancel_reason = NULL, updated_at = $2 \
          FROM (SELECT DISTINCT ON (x.contract_address, x.token_id) x.id \
                FROM signatures.rentals x \
@@ -618,7 +619,8 @@ async fn reopen(
     .bind(now)
     .execute(&mut *conn)
     .await?
-    .rows_affected())
+    .rows_affected();
+    Ok(expired + reopened)
 }
 
 /// Whether the venue's log holds an event past `since`. With `since >= 0`
@@ -715,36 +717,104 @@ pub(super) async fn fold(
     Ok(written)
 }
 
-/// The fold of one listing (the refresh route) over every indexed event of
+/// How often a refresh decides again when the Rentals publication moved while
+/// it was writing.
+pub(super) const REFRESH_TRIES: usize = 3;
+
+/// What [`fold_listing`] did with its listing.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Refold {
+    /// The index is not published, or it moved on every try.
+    Unavailable,
+    /// Events of a window not published yet change the verdict, which is then
+    /// the next fold's to write. Nothing else may close the listing first.
+    LeftToTheFold,
+    Written(u64),
+}
+
+/// The fold of one listing (the refresh route) over every published event of
 /// `venue`, as an incremental fold sees it: only an `open` or `executed`
-/// listing moves. Run only while the index is [`ready`].
+/// listing moves.
+///
+/// Anybody can ask for a refresh, and overlapping shared locks on the cursor
+/// hold the walk back for as long as they keep coming. So only a refresh that
+/// writes locks it, after the listing, in the fold's order.
 pub(super) async fn fold_listing(
     pool: &PgPool,
     chain: RentalsChain,
     venue: &str,
     listing: uuid::Uuid,
     now: DateTime<Utc>,
-) -> Result<Option<u64>, sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    plan_for_values(&mut tx).await?;
-    let cursor = lock_cursor(&mut tx, chain).await?;
-    let Some(published) = cursor
-        .filter(|cursor| chain_walk::fresh_fold_on(cursor, chain.id(), now).is_some())
-        .and_then(|cursor| cursor.folded_block)
-    else {
+) -> Result<Refold, sqlx::Error> {
+    for _ in 0..REFRESH_TRIES {
+        let mut tx = pool.begin().await?;
+        plan_for_values(&mut tx).await?;
+        let cursor = cursor(&mut tx, chain).await?;
+        let Some(published) = cursor
+            .as_ref()
+            .filter(|cursor| chain_walk::fresh_fold_on(cursor, chain.id(), now).is_some())
+            .and_then(|cursor| cursor.folded_block)
+        else {
+            return Ok(Refold::Unavailable);
+        };
+        let bounds = Some((listing, published));
+        if changed_verdicts(&mut tx, chain, venue, 0, bounds)
+            .await?
+            .is_empty()
+        {
+            return Ok(Refold::Written(0));
+        }
+        lock_listings(&mut tx, &[listing]).await?;
+        // Again, now that nobody else can move the listing.
+        let verdicts = changed_verdicts(&mut tx, chain, venue, 0, bounds).await?;
+        // The fold writes a window's verdicts before it is published. Where
+        // that window changes this one, the listing is the fold's to write.
+        let latest = Some((listing, i64::MAX));
+        if verdicts != changed_verdicts(&mut tx, chain, venue, 0, latest).await? {
+            return Ok(Refold::LeftToTheFold);
+        }
+        let written = apply_verdicts(&mut tx, &verdicts, now.naive_utc()).await?;
+        if written == 0 {
+            return Ok(Refold::Written(0));
+        }
+        // A rewind cannot withdraw the evidence between this check and the commit.
+        if lock_cursor(&mut tx, chain).await? == cursor {
+            tx.commit().await?;
+            return Ok(Refold::Written(written));
+        }
         tx.rollback().await?;
-        return Ok(None);
-    };
-    // Keep the publication row locked while deriving and writing the verdict.
-    // A rewind cannot withdraw this evidence between the read and commit.
-    let verdicts = changed_verdicts(&mut tx, chain, venue, 0, Some((listing, published))).await?;
-    let written = apply_verdicts(&mut tx, &verdicts, now.naive_utc()).await?;
-    tx.commit().await?;
-    Ok(Some(written))
+    }
+    Ok(Refold::Unavailable)
+}
+
+/// Locks the listings' assets and rows, in the order a cancellation writes
+/// them. A transaction that also takes [`lock_cursor`] takes these first, as
+/// the fold does, or the two can deadlock.
+pub(super) async fn lock_listings(
+    conn: &mut PgConnection,
+    listings: &[uuid::Uuid],
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "SELECT 1 FROM signatures.rental_assets a JOIN signatures.rentals r USING (contract_address, token_id) \
+         WHERE r.id = ANY($1) ORDER BY a.contract_address, a.token_id, r.id FOR UPDATE OF a, r",
+    )
+    .bind(listings)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// The Rentals publication row, not locked.
+pub(super) async fn cursor(
+    conn: &mut PgConnection,
+    chain: RentalsChain,
+) -> Result<Option<chain_walk::Cursor>, sqlx::Error> {
+    chain_walk::cursor(conn, chain.indexer(), ChainNet::Ethereum).await
 }
 
 /// Lock and read the Rentals publication row for a decision that writes from
 /// its event log. Keep the lock until the caller commits the dependent write.
+/// Take it only to write, and after the listings ([`lock_listings`]).
 pub(super) async fn lock_cursor(
     conn: &mut PgConnection,
     chain: RentalsChain,
@@ -2547,7 +2617,7 @@ pub(crate) mod tests {
         let refreshed =
             fold_listing(&pool, RentalsChain::Mainnet, &venue, listing, Utc::now()).await;
         assert!(
-            matches!(refreshed, Ok(Some(1))),
+            matches!(refreshed, Ok(Refold::Written(1))),
             "the one-listing fold: {refreshed:?}"
         );
         assert_eq!(status_of(&pool, listing).await.0, "cancelled");
