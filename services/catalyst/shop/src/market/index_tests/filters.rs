@@ -105,6 +105,27 @@ async fn every_index_declares_the_contracts_and_topics_it_asks_for() {
         declared.sort();
         assert_eq!(asked, declared, "{} {}", index.indexer(), index.chain_id());
         assert!(!declared.is_empty());
+
+        // Asked from its declared block on, and not before where it waits.
+        let asked_at = async |block: u64, read: &chain_walk::FixedRead| {
+            index
+                .groups(&db.pool, block, block, (block, 2_000_000_000))
+                .await
+                .unwrap()
+                .iter()
+                .any(|g| {
+                    g.topics == read.topics && g.addresses.iter().any(|a| named(a) == read.contract)
+                })
+        };
+        let first = index.start_block();
+        for read in index.fixed_reads() {
+            let what = format!("{} {} {read:?}", index.indexer(), index.chain_id());
+            assert!(read.from >= first, "{what}");
+            assert!(asked_at(read.from, &read).await, "{what}");
+            if !asked_at(first, &read).await {
+                assert!(!asked_at(read.from - 1, &read).await, "{what}");
+            }
+        }
     }
     db.drop().await;
 }
@@ -357,6 +378,70 @@ async fn a_rebuild_from_an_earlier_block_names_its_start() {
     assert!(pass(&st, &url, &index).await.rebuilt);
     assert!(publish(&st, &url, &index).await.published);
     let current = chain_walk::filter_id(&index);
-    assert_eq!(row().await, (late - 10, true, current, false, 1));
+    assert_eq!(row().await, (late - 10, true, current.clone(), false, 1));
+
+    // A row that has read nothing, from before the chain was bound: there is
+    // no history to prove.
+    sqlx::query(
+        "UPDATE shop.chain_cursor SET start_block = $1, last_block = $1 - 1, last_block_hash = NULL, \
+             chain_id = NULL, filter = 'another', fold_through = NULL, \
+             folded_block = NULL, folded_at = NULL",
+    )
+    .bind(late)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    request("- *Rebuild*. Request it as above.").await;
+    assert!(pass(&st, &url, &index).await.rebuilt);
+    assert!(publish(&st, &url, &index).await.published);
+    assert_eq!(row().await, (late - 10, true, current, false, 2));
+    db.drop().await;
+}
+
+/// The name a repair writes also moves the start, so a recovery that goes
+/// back to the start still covers the index.
+#[tokio::test]
+async fn a_repaired_index_publishes_after_a_recovery_to_its_start() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let index = ManaTransfersIndex {
+        net: ChainNet::Matic,
+    };
+    let chain = FakeChain::new(1_000, vec![], 10_000, 100);
+    let url = serve(chain.clone()).await;
+    let st = state_over(db.pool.clone(), &url, index_settings(100, 100), false);
+    assert!(publish(&st, &url, &index).await.published);
+    let first = i64::try_from(index.start_block()).unwrap();
+    sqlx::query("UPDATE shop.chain_cursor SET start_block = $1, filter = 'another'")
+        .bind(first + 10)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let write = documented("- *Repair*.", &index)
+        .replace("<new name>", &chain_walk::filter_id(&index))
+        .replace("<old name>", "another");
+    let named = sqlx::query(sqlx::AssertSqlSafe(write))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(named.rows_affected(), 1);
+
+    // No point to go back to.
+    sqlx::query("DELETE FROM shop.chain_checkpoint")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    chain.fork(40, 0xee, vec![]);
+    assert_eq!(
+        pass(&st, &url, &index).await.reorg_rewound_to,
+        Some(first - 1)
+    );
+    assert!(publish(&st, &url, &index).await.published);
+    let full: bool = sqlx::query_scalar("SELECT full_history FROM shop.chain_cursor")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(full);
     db.drop().await;
 }

@@ -2916,21 +2916,31 @@ pub(crate) async fn recover(
     .context("rewinding the cursor from the checkpoint it was read at")?;
     // With no point kept the cursor has read nothing, as at a claim. The name
     // also covers where the index starts, so a later start keeps its own.
+    let mut full_history = cur.full_history;
     if found.is_none() {
-        sqlx::query(
+        full_history = sqlx::query_scalar(
             "UPDATE shop.chain_cursor SET full_history = start_block <= $3, \
                  filter = CASE WHEN start_block <= $3 THEN $4 ELSE filter END \
-             WHERE indexer = $1 AND network = $2",
+             WHERE indexer = $1 AND network = $2 RETURNING full_history",
         )
         .bind(name)
         .bind(net.db_name())
         .bind(casts::to_i64(ix.start_block())?)
         .bind(filter_id(ix))
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
     }
     owner.check(&mut tx).await?;
     tx.commit().await?;
+    if cur.full_history && !full_history {
+        tracing::error!(
+            indexer = name,
+            network = net.db_name(),
+            start = cur.start_block,
+            first = ix.start_block(),
+            "marketplace index: read again from a start after the index's first block; it publishes nothing until a rebuild names that block (DATABASE.md, \"A changed filter\")"
+        );
+    }
     tracing::warn!(
         indexer = name,
         network = net.db_name(),

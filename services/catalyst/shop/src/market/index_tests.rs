@@ -17839,7 +17839,13 @@ mod recovery {
         };
         assert!(job().await.unwrap().published);
         chain.fork(40, 0xee, vec![]);
+        let logs = crate::market::tests::support::Logs::capture();
         assert_eq!(job().await.unwrap().reorg_rewound_to, Some(9));
+        let logged = logs.take();
+        assert!(
+            logged.contains("ERROR") && logged.contains("it publishes nothing until a rebuild"),
+            "{logged}"
+        );
         assert!(!job().await.unwrap().published);
         let row: (i64, bool, String) =
             sqlx::query_as("SELECT last_block, full_history, filter FROM shop.chain_cursor")

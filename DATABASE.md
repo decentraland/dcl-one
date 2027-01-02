@@ -11795,8 +11795,14 @@ pass claims the projection again and acts.
   checkpoint hash is not the source's at that height. Then the cursor stays
   in quarantine with the reason, and nothing is deleted, not even the
   notification producers' positions. A source that does not answer decides
-  nothing. A database for another chain begins empty. To start at another
-  block, name it in the request, as *A changed filter* shows:
+  nothing. A database for another chain begins empty.
+
+  A rebuild deletes the history before it reads it again, so every node behind
+  the RPC endpoint must still serve the logs from the start block on. Check
+  that before the request.
+
+  This request keeps the start block. To start at an earlier one, use the
+  statement under *A changed filter* instead.
 
   ```sql
   UPDATE shop.chain_cursor SET rebuild_requested_at = timezone('UTC', now()),
@@ -11812,17 +11818,19 @@ pass claims the projection again and acts.
   `full_history`: whether the cursor starts no later than the first block of
   the running index. Step
   `0153_shop_chain_cursor_filter` named the histories that existed before the
-  column. Nothing else writes it. When the index asks for others, or a
+  column. The step cannot tell a history whose own repair was unfinished: it
+  named that one too. Nothing else writes it. When the index asks for others, or a
   history has no name, `CatalystIndexFilterChanged` fires and the index goes
   on walking and serving, but the blocks it had already read can lack logs.
   The release that changes a filter says which of these applies:
   - *Rebuild*. Request it as above. It writes the name. But a contract older
     than the others also moves the block where the walk starts. The request
     above is then refused, which stops the index, and a cursor that has read
-    nothing walks but never publishes. Name the new start in the request:
+    nothing walks but never publishes. Name the earlier start in the request:
 
     ```sql
     UPDATE shop.chain_cursor SET start_block = <start block>,
+           last_block = CASE WHEN last_block < start_block THEN <start block> - 1 ELSE last_block END,
            rebuild_requested_at = timezone('UTC', now()),
            folded_block = NULL, folded_at = NULL, owner_generation = owner_generation + 1
      WHERE indexer = '<indexer>' AND network = '<network>';
@@ -11830,20 +11838,32 @@ pass claims the projection again and acts.
 
     `<start block>` is the first block of the index in that release, or the
     node's `MARKETPLACE_INDEX_START_BLOCK_ETHEREUM` or `_MATIC`. A refused request
-    names it in `quarantine_reason`. This statement also replaces that request.
+    names it in `quarantine_reason`. This statement also replaces that request:
+    after a refusal, send it again with that block. Do not use *Revalidate*,
+    which keeps the refused start. Do not name a later start either, because
+    the rows before it stay.
   - *Repair*. A repair that reads the missing logs does not write the name.
-    The release writes it, as below, once its repairs cover the whole
-    difference: every added contract and topic, over every block already read.
+    The release writes it once its repairs cover the whole difference: every
+    added contract and topic, from the first block of the index in that release
+    to the last block already read. That first block can be earlier than the
+    cursor's start, so the write moves the start too. With a late start, a
+    reorg recovery that goes back to it would stop the publication:
+
+    ```sql
+    UPDATE shop.chain_cursor SET filter = '<new name>', start_block = LEAST(start_block, <start block>)
+     WHERE indexer = '<indexer>' AND network = '<network>' AND filter = '<old name>';
+    ```
+
   - *Only fewer contracts or topics*. The history lacks nothing. Write the
-    name, as below, with no rebuild.
+    name with no rebuild:
+
+    ```sql
+    UPDATE shop.chain_cursor SET filter = '<new name>'
+     WHERE indexer = '<indexer>' AND network = '<network>' AND filter = '<old name>';
+    ```
 
   The error in the log of the index gives both names, `stored` and `filter`.
-  Naming the old one keeps the write from covering another change:
-
-  ```sql
-  UPDATE shop.chain_cursor SET filter = '<new name>'
-   WHERE indexer = '<indexer>' AND network = '<network>' AND filter = '<old name>';
-  ```
+  Naming the old one keeps the write from covering another change.
 
   A history has no name when a binary from before the column created its row
   after the step, or when the step could not tell how it was read: no chain
