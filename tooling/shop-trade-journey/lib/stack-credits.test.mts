@@ -204,6 +204,28 @@ test("a credit that differs in anything is refused, and leaves nothing to use", 
   }
 });
 
+test("the signed margin and the Credits taken follow the node's own rules", async () => {
+  const shop = new URL("../../../services/catalyst/", import.meta.url), source = (file: string) => readFileSync(new URL(file, shop), "utf8");
+  const only = (file: string, pattern: RegExp) => {
+    const found = [...source(file).matchAll(pattern)];
+    assert.equal(found.length, 1, String(pattern));
+    return found[0][1];
+  };
+  assert.equal(only("shop/src/credits/batch.rs", /^pub const DEFAULT_ORACLE_BUFFER_BPS: u32 = (\d+);$/gm), "200");
+  assert.equal(only("shop/src/credits/batch.rs", /^pub const DEFAULT_CAP_HEADROOM_PCT: u32 = (\d+);$/gm), "100");
+  const perCredit = Number(only("shop/src/types.rs", /^    pub const CENTS_PER_CREDIT: i64 = (\d+);$/gm));
+  const rate = Number(only("examples/shop_local.rs", /VALUES \('local-fixture',(0\.\d+)\)/g));
+  // The node rounds each item up to whole cents and then to whole Credits, and only then adds them. Its 2% is not in it.
+  const taken = (prices: number[]) => prices.reduce((sum, mana) => sum + Math.ceil(Math.ceil(mana * rate * 100) / perCredit), 0);
+  assert.deepEqual([taken([1]), taken([1, 1])], [3, 6]);
+  for (const ids of [["0"], ["0", "1"]]) {
+    const answer = await answerFor(ids), total = one * BigInt(ids.length);
+    assert.equal(answer.usdCents, taken(ids.map(() => 1)) * perCredit);
+    assert.equal(answer.credit.amount, String(total * 10_200n / 10_000n));
+    await desk(ids).issue(ask(ids), answer);
+  }
+});
+
 const word = (n: bigint) => toHex(n, { size: 32 }), zero = "0x0000000000000000000000000000000000000000";
 const inner = (salt: Hex, lasts = 86400) => encodeFunctionData({ abi: CALLS, functionName: "useCredits", args: [{ credits: [], creditsSignatures: [], customExternalCallSignature: "0x",
   maxUncreditedValue: 0n, maxCreditedValue: 0n, externalCall: { target: collection, selector: "0x00000000", data: "0x", expiresAt: BigInt(Math.floor(Date.now() / 1000) + lasts), salt } }] });

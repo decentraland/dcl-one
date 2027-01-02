@@ -58,7 +58,8 @@ export function creditSlotsProblem(rows: [Read, unknown][]) {
   if (last === hour && limit - credited < 2n * one) return "under 2 MANA is left of its hourly limit";
 }
 
-/** What A pays for each item: 1 MANA is 25 cents at the local rate, and the node rounds each line up to whole Credits of 10 cents. */
+/** What A pays for each item: 1 MANA is 25 cents at the local rate, and the node rounds each item up to whole Credits of 10 cents.
+ * So two items cost 6 Credits, where 2 MANA at once would be 5. The 2% below is not in it. */
 const centsEach = 30;
 /** The node signs 2% over the price (`DEFAULT_ORACLE_BUFFER_BPS`). The contract takes only the price. */
 const signedEach = one * 102n / 100n;
