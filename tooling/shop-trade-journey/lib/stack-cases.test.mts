@@ -16,7 +16,7 @@ import { signedHeaders } from "./signed.mts";
 import { acceptance, bought, cancellation, direct, effect, handed, permission, revocation, traded } from "./stack-accept.mts";
 import { gateway } from "./stack-gateway.mts";
 import { walletDeadline, walletDraft, type TradePost } from "./stack-intent.mts";
-import { Lifetime } from "./stack-life.mts";
+import { failedAt, Lifetime } from "./stack-life.mts";
 import { isOffer, planFor, signsTrade, tradeCases, type TradeId } from "./stack-plan.mts";
 import { inspectRelay, terms, writeGate } from "./stack-send.mts";
 import { creditHash, creditTopup, oneCredit } from "./stack-credits.mts";
@@ -584,6 +584,19 @@ test("a payment with Credits never starts without a page, nor without its credit
       verify: async () => {}, read: async () => assert.fail("read"), send: async () => assert.fail("send"),
       trade: { id, actors: { a, b }, creator: a.address, deadline: 0, tickets: [], passes: [], credit, bind: () => assert.fail("bind"),
         headers: async () => assert.fail("headers"), tick: async () => assert.fail("tick") } }); }), /refused/);
+});
+
+test("the first refusal says once which check it was, and never a value", async t => {
+  await lane(t, "UC-02a", "manager pays more");
+  // The lane collects what the guard says.
+  const { calls } = (console.error as unknown as { mock: { calls: { arguments: [string, string[]] }[] } }).mock;
+  assert.equal(calls.length, 1);
+  const [phase, at] = calls[0].arguments;
+  assert.equal(phase, "Refused while reserved");
+  assert.ok(at.some(x => x.startsWith("stack-send.mts:")) && at.every(x => /^[a-z-]+\.mts:\d+:\d+$/.test(x)), String(at));
+  const secret = Error("0x" + "ab".repeat(32) + " /tmp/run/private.mts:1:2");
+  assert.ok(failedAt(secret)[0].startsWith("stack-cases.test.mts:") && !/private|0x/.test(String(failedAt(secret))));
+  assert.deepEqual([failedAt("text"), failedAt(undefined)], [[], []]);
 });
 
 test("the gateway takes only the three exact writes of a payment with Credits", async t => {

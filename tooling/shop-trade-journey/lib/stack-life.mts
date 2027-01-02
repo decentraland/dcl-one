@@ -101,6 +101,12 @@ export class ReadFailure extends Error {
 }
 const readFailures = new Set(sources.flatMap(source => checks.map(check => new ReadFailure(source, check).message)));
 
+/** Where a check failed: our own files and lines only, never a message or a value. */
+export function failedAt(error: unknown) {
+  const calls = error instanceof Error ? error.stack?.split("\n").filter(line => /^ {4}at /.test(line)) ?? [] : [];
+  return calls.flatMap(line => /\/([\w.-]+\.mts:\d+:\d+)\)?$/.exec(line)?.[1] ?? []).slice(0, 6);
+}
+
 export function localFailure(error: unknown) {
   // Never print page text, wallet details or a raw exception.
   if (error instanceof ReadFailure && readFailures.has(error.message)) return error.message;

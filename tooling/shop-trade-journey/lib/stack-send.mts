@@ -17,7 +17,7 @@ import type { Issued } from "./credits.mts";
 import { royalties } from "./stack-store.mts";
 import { admission, readStored, tradePath, validIdentity, walletDraft, type TradePost, type TradeStatus } from "./stack-intent.mts";
 import { isTrade, itemsOf, planFor, signsTrade, storeStep, tradeCases, type End, type TradeId } from "./stack-plan.mts";
-import type { Lifetime } from "./stack-life.mts";
+import { failedAt, type Lifetime } from "./stack-life.mts";
 import type { Rpc } from "./stack-store.mts";
 
 export const relayPath = "/transactions-api/v1/transactions";
@@ -296,7 +296,12 @@ export async function writeGate(life: Lifetime, lane: Lane) {
   let sig: Hex, posted: unknown, confirmed: Hex | undefined;
   const costs: Awaited<ReturnType<typeof reconcile>>[] = [];
   const close = () => { if (server.listening) server.close(); };
-  const refuse = () => { phase = "refused"; close(); };
+  // The first refusal says where it was: the page only sees that its request failed.
+  const refuse = (error?: unknown) => {
+    if (error && phase !== "refused") console.error("Refused while " + phase, failedAt(error));
+    phase = "refused";
+    close();
+  };
   const live = (state: string) => check(!life.closing && phase === state);
   const server = createServer({ requestTimeout: 5000 }, async (req, res) => {
     res.setHeader("connection", "close");
@@ -333,8 +338,8 @@ export async function writeGate(life: Lifetime, lane: Lane) {
       confirmed = tx.hash;
       phase = "mined";
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: call.id, result: tx.hash }));
-    } catch {
-      refuse();
+    } catch (error) {
+      refuse(error);
       res.writeHead(403).end();
     }
   });
@@ -558,18 +563,18 @@ export async function writeGate(life: Lifetime, lane: Lane) {
           live(last ? "done" : i % 2 ? "between" : "checking trade");
           index = i + 1;
           return result.value;
-        } catch { refuse(); throw Error("Local trade request refused"); }
+        } catch (error) { refuse(error); throw Error("Local trade request refused"); }
       };
     },
     async ask(port: number, params: unknown[]) {
       try {
         check(lane.buying && Array.isArray(params));
         return await sign(port, params);
-      } catch (error) { refuse(); throw error; }
+      } catch (error) { refuse(error); throw error; }
     },
     async reply(body: unknown, api: number) {
       try { check(lane.buying); await accept(body, api); }
-      catch (error) { refuse(); throw error; }
+      catch (error) { refuse(error); throw error; }
     },
     async verifyTrade() {
       live("done");
@@ -590,7 +595,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
         check(trade?.credit);
         await trade.credit.issue(asked, answer);
         live("ready");
-      } catch (error) { refuse(); throw error; }
+      } catch (error) { refuse(error); throw error; }
     },
     /** The page tells the Shop, once, which payment used its credit. */
     submitted(body: unknown) {
@@ -599,14 +604,14 @@ export async function writeGate(life: Lifetime, lane: Lane) {
         check(deal?.credit && !reported);
         reported = true;
         same(body, { salts: [deal.credit.salt], txHash: confirmed });
-      } catch (error) { refuse(); throw error; }
+      } catch (error) { refuse(error); throw error; }
     },
     admitTrade(body: unknown, headers: Record<string, unknown>) {
       try {
         live("storing");
         check(order);
         return order.take(body, headers);
-      } catch (error) { refuse(); throw error; }
+      } catch (error) { refuse(error); throw error; }
     },
     admit(body: unknown) {
       try {
@@ -614,7 +619,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
         check(isDeepStrictEqual(body, posted));
         phase = "posted";
         return ticket;
-      } catch (error) { refuse(); throw error; }
+      } catch (error) { refuse(error); throw error; }
     },
     async run(port: number, api?: number) {
       try {
@@ -630,7 +635,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
         }
         await lane.verify();
         return this.complete();
-      } catch (error) { refuse(); throw error; }
+      } catch (error) { refuse(error); throw error; }
     },
   };
 }

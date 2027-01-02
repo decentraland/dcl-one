@@ -100,7 +100,7 @@ function proxy(req: IncomingMessage, res: ServerResponse, port: number, path: st
         const value = await body(reply);
         await gate.reply(value, port);
         res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
-      })().catch(() => { gate.refuse(); res.writeHead(403).end(); });
+      })().catch(error => { gate.refuse(error); res.writeHead(403).end(); });
       return;
     }
     const credit = post?.credit;
@@ -111,7 +111,7 @@ function proxy(req: IncomingMessage, res: ServerResponse, port: number, path: st
         const value = await body(reply);
         await credit.credit(post.data, value);
         res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
-      })().catch(() => { credit.refuse(); res.writeHead(403).end(); });
+      })().catch(error => { credit.refuse(error); res.writeHead(403).end(); });
       return;
     }
     if (headers.location && (post || !/^\/[^/\\]/.test(headers.location))) return void res.writeHead(403).end();
@@ -179,8 +179,8 @@ export async function gateway(life: Lifetime, root: string, reads: number, api: 
           throw Error();
         const data = await body(req, 8192);
         return proxy(req, res, api, tradePath, { data, ticket: gate.admitTrade(data, req.headers) });
-      } catch {
-        gate.refuse();
+      } catch (error) {
+        gate.refuse(error);
         return void res.writeHead(403).end();
       }
     }
@@ -219,8 +219,8 @@ export async function gateway(life: Lifetime, root: string, reads: number, api: 
             req.method !== "POST" || url !== relayPath) throw Error();
         const data = await body(req);
         return proxy(req, res, api, relayPath, { data, ticket: gate.admit(data), browser: browser ? gate : undefined });
-      } catch {
-        gate.refuse();
+      } catch (error) {
+        gate.refuse(error);
         return void res.writeHead(403).end();
       }
     }
@@ -240,8 +240,8 @@ export async function gateway(life: Lifetime, root: string, reads: number, api: 
         if (card && !isDeepStrictEqual(data, { credits: creditTopup })) throw Error();
         if (path === creditPaths.submitted) gate.submitted(data);
         return proxy(req, res, api, path, { data, credit: path === creditPaths.batch ? gate : undefined }, true);
-      } catch {
-        gate.refuse();
+      } catch (error) {
+        gate.refuse(error);
         return void res.writeHead(403).end();
       }
     }
