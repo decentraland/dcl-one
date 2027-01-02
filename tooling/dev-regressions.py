@@ -613,16 +613,33 @@ def external_shard(environ):
     return index == int(chosen), f"{int(chosen)}/{total}"
 
 
-def mandatory_inventory():
-    # Both other Linux jobs still verify the entire inventory. On the first
-    # job these four test libraries otherwise link just before the timed tests.
+def duplicate_inventory():
+    # Keep two independent name checks per target. The ordinary shard plan
+    # still builds and runs its assigned tests even if their checks move.
     if (os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
-            and os.environ.get("RUNNER_OS") == "Linux" and os.environ.get("CATALYST_TEST_SHARD") == "1/3"
-            and os.environ.get(EXTERNAL_SHARD) == "1"):
-        duplicate = {("catalyst_jobs", "lib"), ("catalyst_worlds", "lib"),
-                     ("catalyst_storage", "lib"), ("catalyst_config", "lib")}
-        return {target: names for target, names in MANDATORY_ARCHIPELAGO.items() if target not in duplicate}
-    return MANDATORY_ARCHIPELAGO
+            and os.environ.get("RUNNER_OS") == "Linux" and os.environ.get(EXTERNAL_SHARD) == "1"):
+        shard = os.environ.get("CATALYST_TEST_SHARD")
+        if shard == "1/3":
+            return {("catalyst_jobs", "lib"), ("catalyst_worlds", "lib"),
+                    ("catalyst_storage", "lib"), ("catalyst_config", "lib")}
+        if shard == "2/3":
+            return {("node_2", "test"), ("sockets_1", "test"), ("sockets_2", "test"),
+                    ("retry_keeps_the_record_until_written", "test")}
+    return set()
+
+
+def mandatory_inventory():
+    duplicate = duplicate_inventory()
+    return {target: names for target, names in MANDATORY_ARCHIPELAGO.items() if target not in duplicate}
+
+
+def regression_inventory(manifest):
+    duplicate = duplicate_inventory()
+    required = manifest["catalyst"].copy()
+    if os.name != "nt":
+        for target, names in manifest["unix"].items():
+            required[target] = required[target] + names
+    return {target: names for target, names in required.items() if (target, "test") not in duplicate}
 
 
 def external_targets():
@@ -786,10 +803,7 @@ def main():
     validate_runtime_script((ROOT / "tooling/dev-test.sh").read_text())
     validate_test_script((ROOT / "tooling/catalyst-test.sh").read_text())
     validate_invocation(run(["make", "--no-print-directory", "-n", "catalyst-test"]), os.environ)
-    required = manifest["catalyst"]
-    if os.name != "nt":
-        for target, names in manifest["unix"].items():
-            required[target] += names
+    required = regression_inventory(manifest)
     # Match the runtime selection so Cargo reuses the same feature graph and binaries.
     targets = regression_targets(required)
     verify_targets(required, targets)
