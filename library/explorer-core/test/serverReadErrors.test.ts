@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { serviceUrl } from '@hud-host'
 import { fetchCrowd, fetchDestinationsById, fetchWhereabouts } from '../features/lobby/lobbyApi'
 import { fixMapPublicReads } from '../features/map/mapApi'
-import { checkRealm } from '../lib/realmCheck'
+import { checkRealm, realmAboutUrl } from '../lib/realmCheck'
 
 // A refused read releases its body: an unread stream holds the connection until it is collected.
 function refused(status: number): { response: Response; cancel: ReturnType<typeof vi.fn> } {
@@ -141,5 +141,12 @@ describe('lobby reads shared with the map', () => {
     vi.stubGlobal('fetch', read)
     await expect(checkRealm(world)).resolves.toBe('unreachable')
     expect(String((read.mock.calls[0] as unknown[])[0])).toBe(`${world}/about`)
+  })
+
+  it('asks the worlds server for a world name of either kind', () => {
+    const worlds = `${serviceUrl('worldsServer')}/world`
+    expect(realmAboutUrl('boedo.dcl.eth')).toBe(`${worlds}/boedo.dcl.eth/about`)
+    expect(realmAboutUrl('Name.ETH')).toBe(`${worlds}/name.eth/about`)
+    expect(realmAboutUrl('https://realm.example/')).toBe('https://realm.example/about')
   })
 })

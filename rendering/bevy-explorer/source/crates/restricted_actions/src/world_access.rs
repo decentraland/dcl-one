@@ -2,7 +2,7 @@
 //! (`ipfs::world_access`).
 
 use bevy::{prelude::*, tasks::IoTaskPool};
-use common::{sets::SceneSets, util::TaskCompat};
+use common::{sets::SceneSets, trusted_realm::is_world_name, util::TaskCompat};
 use ipfs::{
     world_access::{world_entry, WorldEntry},
     IpfsResource,
@@ -19,18 +19,6 @@ impl Plugin for WorldAccessPlugin {
             answer_world_access.in_set(SceneSets::RestrictedActions),
         );
     }
-}
-
-/// A world name (`name.dcl.eth`, `name.eth`, in any case) is one path segment of the worlds
-/// server's routes: non-empty labels of letters, digits and `-`, ending in `.eth`.
-pub(crate) fn is_world_name(world: &str) -> bool {
-    world.to_ascii_lowercase().ends_with(".eth")
-        && world.split('.').all(|label| {
-            !label.is_empty()
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
 }
 
 fn verdict(entry: Result<WorldEntry, String>) -> WorldAccessVerdict {
@@ -76,28 +64,6 @@ fn answer_world_access(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_a_single_path_segment_is_a_world_name() {
-        for world in ["boedo.dcl.eth", "name.eth", "a-b.dcl.eth", "Boedo.DCL.ETH"] {
-            assert!(is_world_name(world), "{world}");
-        }
-        for world in [
-            "",
-            "..",
-            ".hidden",
-            ".eth",
-            "a..eth",
-            "boedo",
-            "a/b.eth",
-            "a?b.eth",
-            "a#b.eth",
-            "a%2fb.eth",
-            "a b.eth",
-        ] {
-            assert!(!is_world_name(world), "{world}");
-        }
-    }
 
     #[test]
     fn each_entry_has_its_verdict() {

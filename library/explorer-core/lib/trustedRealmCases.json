@@ -2,8 +2,11 @@
   "note": "The start-up realms the Explorer enters without asking, as one table: lib/trustedRealm.ts and the engine's common::trusted_realm both run every row. The catalyst server list is not part of it.",
   "cases": [
     {"realm": "boedo.dcl.eth", "baseDomain": "decentraland.org", "customBaseDomain": false, "services": [], "trusted": true, "why": "a world name resolves on the deployment's worlds server"},
-    {"realm": "http://evil.example/boedo.dcl.eth", "baseDomain": "decentraland.org", "customBaseDomain": false, "services": [], "trusted": true, "why": "the engine sends this to the worlds server as a name too"},
-    {"realm": "https://evil.example/boedo.dcl.eth", "baseDomain": "decentraland.org", "customBaseDomain": false, "services": [], "trusted": false, "why": "an https url is never a name"},
+    {"realm": "name.eth", "baseDomain": "decentraland.org", "customBaseDomain": false, "services": [], "trusted": true, "why": "an ENS name is a world name too"},
+    {"realm": "sub.name.eth", "baseDomain": "decentraland.org", "customBaseDomain": false, "services": [], "trusted": true, "why": "an ENS name with a sub-label"},
+    {"realm": "Boedo.DCL.ETH", "baseDomain": "decentraland.org", "customBaseDomain": false, "services": [], "trusted": true, "why": "a world name in any case"},
+    {"realm": "http://evil.example/boedo.dcl.eth", "baseDomain": "decentraland.org", "customBaseDomain": false, "services": [], "trusted": false, "why": "a url is never a name"},
+    {"realm": "https://evil.example/boedo.dcl.eth", "baseDomain": "decentraland.org", "customBaseDomain": false, "services": [], "trusted": false, "why": "an https url is never a name either"},
     {"realm": "main", "baseDomain": "decentraland.org", "customBaseDomain": false, "services": [], "trusted": true, "why": "not a url: no server is named"},
     {"realm": "exports/my-scene", "baseDomain": "decentraland.org", "customBaseDomain": false, "services": [], "trusted": true, "why": "a relative path names no server"},
     {"realm": "//evil.example/realm", "baseDomain": "decentraland.org", "customBaseDomain": false, "services": [], "trusted": false, "why": "a scheme-relative url names a host"},

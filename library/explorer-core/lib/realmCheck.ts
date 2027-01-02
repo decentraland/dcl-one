@@ -10,7 +10,7 @@ export type RealmCheck = 'ok' | 'not-found' | 'unreachable'
 const TIMEOUT_MS = 4000
 
 export function realmAboutUrl(realm: string): string {
-  const base = isWorldName(realm) ? `${serviceUrl('worldsServer')}/world/${realm}` : realm
+  const base = isWorldName(realm) ? `${serviceUrl('worldsServer')}/world/${realm.toLowerCase()}` : realm
   return `${base.replace(/\/+$/, '')}/about`
 }
 

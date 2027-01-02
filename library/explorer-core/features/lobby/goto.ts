@@ -3,6 +3,8 @@
 // Anything else is taken verbatim as a world name. The lobby cannot travel to a spawn point, so
 // isDestination refuses the forms that name one.
 
+import { isWorldName as isFullWorldName } from '../../lib/trustedRealm'
+
 export interface GotoTarget {
   world: string | null
   parcel: { x: number; y: number } | null
@@ -46,10 +48,8 @@ export function parseGotoTarget(text: string): GotoTarget {
 }
 
 export const WORLD_SUFFIX = '.dcl.eth'
-// name.dcl.eth (a NAME: letters and digits) or an ENS name.eth, the names worldName keeps
-const WORLD = /^(?:[A-Za-z0-9]+\.dcl|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\.eth$/i
-// a world a realm already is: any ENS name, subdomains included (a.name.eth), which Go to does not take
-const REALM_WORLD = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+eth$/i
+const DCL_SUFFIX = /\.dcl\.eth$/i
+// a NAME, with its suffix or without
 const WORLD_SHORT_NAME = /^[A-Za-z0-9]+$/
 
 /** Genesis City's terrain, as `[minX, minY, maxX, maxY]` inclusive: the rectangle around the city's
@@ -59,9 +59,10 @@ const GENESIS_TERRAIN = [-152, -152, 165, 160] as const
 /** The worlds server's bound on a deployment's parcels. */
 const WORLD_PARCEL_LIMIT = 150
 
-/** A world's name as `worldName` completes it: `name`, `name.dcl.eth` or an ENS `name.eth`. */
+/** A name to go to, as `worldName` completes it: a NAME (`name`, `name.dcl.eth`), which is letters and
+ *  digits, or an ENS name (`name.eth`, `sub.name.eth`). */
 export function isWorldName(name: string): boolean {
-  return WORLD.test(name) || WORLD_SHORT_NAME.test(name)
+  return WORLD_SHORT_NAME.test(name.replace(DCL_SUFFIX, '')) || (isFullWorldName(name) && !DCL_SUFFIX.test(name))
 }
 
 /** The world a realm is, lowercased, from the realm's own name (`name.dcl.eth`) or its address on
@@ -70,7 +71,7 @@ export function isWorldName(name: string): boolean {
  *  any query. */
 export function worldOfRealm(realm: string): string | null {
   const name = /^[^?#]*\/world\/([^/?#]+)\/?(?:[?#]|$)/.exec(realm)?.[1] ?? realm
-  return REALM_WORLD.test(name) ? name.toLowerCase() : null
+  return isFullWorldName(name) ? name.toLowerCase() : null
 }
 
 /** The address first: a worlds server may give a world's realm a name that is not the world's. */
