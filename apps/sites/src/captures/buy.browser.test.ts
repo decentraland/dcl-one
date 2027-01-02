@@ -77,6 +77,18 @@ const run = (out: string, views?: readonly string[], { viewports = "desktop,mobi
     { target, log: () => undefined, search },
   );
 
+// The complete walk already draws these flows desktop first. Compare its images
+// with a fresh browser. A focused or shuffled test still makes both walks itself.
+type Manifest = Awaited<ReturnType<typeof run>>;
+let matrix: Manifest | undefined;
+const fingerprints = (entries: Manifest["captures"]) => entries.map((entry) => `${entry.file} ${entry.sha256}`);
+const desktopFirst = async (out: string, views: readonly string[]) =>
+  fingerprints(
+    matrix
+      ? matrix.captures.filter((entry) => entry.flow && views.includes(entry.flow))
+      : (await run(out, views)).captures,
+  );
+
 describe("the Shop's buy flows", () => {
   it(
     "should state the shared layer order before the first stylesheet the page links",
@@ -125,6 +137,7 @@ describe("the Shop's buy flows", () => {
       const ends = manifest.captures.filter((entry, index, all) => all[index + 1]?.flow !== entry.flow);
       expect(ends).toHaveLength(FLOWS.length * 2);
       for (const end of ends) expect(end.effects, `${end.viewport} ${end.flow}`).toBeDefined();
+      matrix = manifest;
     },
     RUN_TIMEOUT,
   );
@@ -148,10 +161,9 @@ describe("the Shop's buy flows", () => {
     "should draw a Polygon and an Ethereum flow the same when walked again from a fresh page",
     async () => {
       const views = ["shop/buy/polygon-web2-credits", "shop/buy/ethereum-web3"];
-      const drawn = async (out: string) => (await run(out, views)).captures.map((entry) => `${entry.file} ${entry.sha256}`);
-      const first = await drawn("first");
+      const first = await desktopFirst("first", views);
       expect(first.length).toBeGreaterThan(views.length * 2);
-      expect(await drawn("second")).toEqual(first);
+      expect(fingerprints((await run("second", views)).captures)).toEqual(first);
     },
     RUN_TIMEOUT,
   );
@@ -162,12 +174,11 @@ describe("the Shop's buy flows", () => {
       // The cart's flow taps and clicks Add, Checkout and Buy. A phone's tap leaves its control pressed for a moment,
       // and a phone before a desktop left touch input on for it; either one changed the images from run to run.
       const views = ["shop/buy/polygon-cart"];
-      const drawn = async (out: string, viewports: string) =>
-        (await run(out, views, { viewports })).captures.map((entry) => `${entry.file} ${entry.sha256}`).sort();
-      const first = await drawn("desktop-first", "desktop,mobile");
+      const first = (await desktopFirst("desktop-first", views)).sort();
       expect(first.some((entry) => entry.startsWith("desktop/"))).toBe(true);
       expect(first.some((entry) => entry.startsWith("mobile/"))).toBe(true);
-      expect(await drawn("mobile-first", "mobile,desktop")).toEqual(first);
+      const second = await run("mobile-first", views, { viewports: "mobile,desktop" });
+      expect(fingerprints(second.captures).sort()).toEqual(first);
     },
     RUN_TIMEOUT,
   );
