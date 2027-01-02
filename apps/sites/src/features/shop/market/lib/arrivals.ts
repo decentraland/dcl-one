@@ -19,7 +19,7 @@ import { tokenKey } from "../store/cancelledOffers";
 import { ITEMS_PAGE_SIZE } from "@shop/discovery/lib/itemsGrid";
 import { decodeTokenId } from "@shop/detail/lib/token-id";
 import { mintedTokens, type ChainReader } from "@web-core/shop-rpc";
-import { confirmMinted, CONFIRMED_FOR_MS, forgetPurchases, forgetRented, forgetSent, leftHere, purchasesArrived, rentedStands, sentStands, updatePurchase, usePurchases, useRented, useSent, type ItemLook, type Purchase, type RentedHere } from "./confirmed-sales";
+import { confirmMinted, CONFIRMED_FOR_MS, forgetPurchases, forgetRented, forgetSent, leftHere, purchasesArrived, rentedStands, sentStands, updatePurchase, usePurchases, useRentals, useRented, useSent, type ItemLook, type Purchase, type RentedHere } from "./confirmed-sales";
 
 const FIRST_READ_MS = 3_000;
 const LAST_READ_MS = 30_000;
@@ -326,6 +326,40 @@ export function useRentedHere(read: NftResult | null, account: string | null, re
     };
   }, [rented, arrived]);
   return useMemo(() => (read && rented?.standing === "done" && !arrived ? asRented(read, rented) : read), [read, rented, arrived]);
+}
+
+/**
+ * Whether `account` rented a LAND here that `listed`, those its list says it rents now, doesn't have yet (null: not read). The
+ * list is read again (`reread`) more and more apart until it has it, or the rental isn't waited for any more. A hidden page asks
+ * for nothing.
+ */
+export function useRentalsArriving(account: string, listed: readonly Token[] | null, reread: () => Promise<unknown>): boolean {
+  const all = useRentals();
+  const [, waitedOut] = useReducer((n: number) => n + 1, 0);
+  const waited = listed ? all.filter((r) => sameAddress(r.account, account) && Date.now() < r.until && !listed.some((land) => tokenKey(land) === tokenKey(r))) : [];
+  const asked = waited.map((r) => `${tokenKey(r)}@${r.until}`).join();
+  const until = Math.max(0, ...waited.map((r) => r.until));
+  const latest = useRef(reread);
+  latest.current = reread;
+  useEffect(() => {
+    if (asked === "") return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const next = (wait: number) => {
+      timer = setTimeout(async () => {
+        if (Date.now() >= until) return waitedOut();
+        if (document.hidden) return next(FIRST_READ_MS);
+        await said(latest.current());
+        if (live) next(Math.min(wait * 2, LAST_READ_MS, Math.max(until - Date.now(), 0)));
+      }, wait);
+    };
+    next(FIRST_READ_MS);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [asked, until]);
+  return asked !== "";
 }
 
 const boughtToken = (account: string, token: Token) => ({

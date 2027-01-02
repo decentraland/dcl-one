@@ -23,7 +23,7 @@ import { BoughtNotice } from "../../components/BoughtNotice";
 import { formatDate, LoadFailure } from "../../components/kit";
 import { usePagedList } from "../../components/usePagedList";
 import { tokenKey } from "../../store/cancelledOffers";
-import { withBought, type Bought, type Left } from "../../lib/arrivals";
+import { useRentalsArriving, withBought, type Bought, type Left } from "../../lib/arrivals";
 import gridPager from "../../../discovery/components/GridPager.module.css";
 
 /** What a tenant can do with its LAND: the rent page's own list. */
@@ -101,13 +101,17 @@ function Rented({ address }: { address: string }) {
   const query = useQuery({
     queryKey: myLandKey(address, "rented"),
     queryFn: ({ signal }) => fetchRentedLand(address, { client: shopClient(), signal, sleep: defaultSleep }),
+    // The LAND's page stops waiting for a rental once it has it: one kept from before would say here that there is none.
+    staleTime: 0,
   });
   const cards = useMemo(() => {
     const shown = (rows: RentedLand[]) => rows.map((land) => card(land, address));
     return query.data && { active: shown(query.data.active), ended: shown(query.data.ended) };
   }, [query.data, address]);
+  const arriving = useRentalsArriving(address, query.data?.active ?? null, () => query.refetch());
   if (query.isError && !cards) return <LoadFailure error={query.error} what="The LAND you rented" onRetry={() => void query.refetch()} />;
-  if (!cards) return <ShopInventorySkeleton label="Loading the LAND you rented…" />;
+  // One rented here that the list doesn't have yet: it isn't empty.
+  if (!cards || (arriving && cards.active.length + cards.ended.length === 0)) return <ShopInventorySkeleton label="Loading the LAND you rented…" />;
   return <ShopRentedLands active={cards.active} ended={cards.ended} steps={STEPS} browse={browse} linkComponent={ChromeLink} />;
 }
 
