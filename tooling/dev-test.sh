@@ -35,7 +35,7 @@ for suite in "${suites[@]}"; do
       export RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"
       cd "$FOUNDATION_DEV_ROOT"
       python3 -m unittest discover -s tooling/tests -p 'test_catalyst_test_resources.py'
-      python3 -m unittest discover -s tooling/tests -p 'test_dev_regressions.py'
+      python3 tooling/run-unittest-parallel.py -j 2 -s tooling/tests -p 'test_dev_regressions.py' -p 'test_catalyst_binary_runner.py'
       python3 -m unittest discover -s tooling/tests -p 'test_archipelago_fixtures.py'
       python3 tooling/archipelago-fixtures.py check
       python3 -m unittest discover -s tooling/tests -p 'test_enet_provenance.py'

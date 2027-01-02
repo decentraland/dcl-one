@@ -68,6 +68,7 @@ class DevCiTest(unittest.TestCase):
                      'tooling/dev-test.sh', 'tooling/dev-ci.py', 'tooling/enet-provenance.py',
                      'tooling/catalyst-test.sh', 'tooling/catalyst-test-resources.sh', 'tooling/catalyst-test-targets.py',
                      'tooling/tests/test_catalyst_test_resources.py',
+                     'tooling/run-unittest-parallel.py', 'tooling/tests/test_catalyst_binary_runner.py',
                      'tooling/tests/test_dev_regressions.py', 'tooling/tests/test_enet_provenance.py',
                      '.github/workflows/development.yml'):
             with self.subTest(path=path):
@@ -284,6 +285,7 @@ class DevCiTest(unittest.TestCase):
                      'apps/dcl-scene-cli/Cargo.toml', '.cargo/config.toml', 'flake.nix', 'flake.lock', 'Makefile',
                      'infra/dev/shell-hook.sh', 'infra/packages/tools.nix', 'tooling/dev.py', 'tooling/dev-test.sh',
                      'tooling/dev-regressions.json', 'tooling/catalyst-test.sh', 'tooling/ci_paths.py',
+                     'tooling/run-unittest-parallel.py', 'tooling/tests/test_catalyst_binary_runner.py',
                      'tooling/tests/test_dev_regressions.py', '.github/workflows/development.yml'):
             with self.subTest(path=path):
                 self.assertTrue(self.rust(path))

@@ -284,7 +284,7 @@ class DevTest(unittest.TestCase):
                          ['up --postgres-only', 'wait --postgres-only --timeout 3600', 'env',
                           'nats:--version',
                           "python:-m unittest discover -s tooling/tests -p test_catalyst_test_resources.py",
-                          "python:-m unittest discover -s tooling/tests -p test_dev_regressions.py",
+                          "python:tooling/run-unittest-parallel.py -j 2 -s tooling/tests -p test_dev_regressions.py -p test_catalyst_binary_runner.py",
                           "python:-m unittest discover -s tooling/tests -p test_archipelago_fixtures.py",
                           'python:tooling/archipelago-fixtures.py check',
                           "python:-m unittest discover -s tooling/tests -p test_enet_provenance.py",

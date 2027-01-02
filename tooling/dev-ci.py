@@ -26,6 +26,7 @@ WORKFLOW = 'development.yml'
 # and what changes how it builds (manifests, lockfiles, build scripts, toolchains, cargo config).
 MACOS = ('tooling/dev*', 'tooling/catalyst-test*', 'tooling/tests/test_catalyst_test_resources.py',
          'tooling/enet-provenance.py', 'tooling/tests/test_dev_regressions.py',
+         'tooling/run-unittest-parallel.py', 'tooling/tests/test_catalyst_binary_runner.py',
          'tooling/archipelago-fixtures.py', 'tooling/tests/test_archipelago_fixtures.py',
          'tooling/tests/test_enet_provenance.py', '**/Cargo.toml', '**/Cargo.lock', '**/build.rs',
          '**/rust-toolchain*', 'services/catalyst/.cargo/**', 'library/vendor/rusty_enet/**')
@@ -51,6 +52,7 @@ RUST_INPUTS = ('services/catalyst/**', 'apps/dcl-scene-cli/Cargo.toml', 'library
                'tooling/dev*', 'tooling/catalyst-test*', 'tooling/ci-local.py', 'tooling/ci_paths.py',
                'tooling/archipelago-fixtures.py', 'tooling/enet-provenance.py',
                'tooling/tests/test_catalyst_test_resources.py', 'tooling/tests/test_dev_regressions.py',
+               'tooling/run-unittest-parallel.py', 'tooling/tests/test_catalyst_binary_runner.py',
                'tooling/tests/test_archipelago_fixtures.py', 'tooling/tests/test_enet_provenance.py',
                '.github/workflows/development.yml')
 # Not listed: the engine workspace's manifests, which the ENet pin check reads. The engine's Test Suite
