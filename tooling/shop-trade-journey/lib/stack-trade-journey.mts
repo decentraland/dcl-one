@@ -168,7 +168,7 @@ function actNote(id: TradeId) {
   if (end === "given") return "The local relay paid for one mined transfer. After forced index publication B owns the token. No MANA moved.";
   if (end === "bought") return "The local relay paid for one mined purchase. After forced index publication A owns one new copy of each item. A paid 2 MANA.";
   if (end === "credited") return "The local relay paid for one mined purchase with Credits. After forced index publication A owns one new copy of each item. " +
-    "The Credits contract paid 1 MANA for each, and A paid 3 Credits for each and no MANA. The node rounds each item up to whole Credits, and its 2% margin isn't charged.";
+    "The Credits contract paid 1 MANA for each, and A paid no MANA. A paid 3 Credits for each item, rounded up.";
   if (end === "revoked") return "The local relay paid for three mined calls, one for each permission that A had given. A has none left. No MANA or token moved.";
   if (end === "cancelled") return "The local relay paid for one mined cancellation. After forced index publication the trade was cancelled. No MANA or token moved.";
   if (!permitted) return "The local relay paid for one mined permission. Then the Shop stored one signed trade, open after forced index publication. No MANA or token moved.";
