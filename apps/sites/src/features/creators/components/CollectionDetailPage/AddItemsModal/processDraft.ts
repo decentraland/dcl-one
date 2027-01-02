@@ -105,7 +105,7 @@ export async function processDraftFile(
     const rarity = sanitizeRarity(loaded.wearable.rarity)
     if (rarity) patch.rarity = rarity
     patch.description = sanitizeItemDescription(loaded.wearable.description ?? '')
-    patch.utility = (loaded.wearable.utility ?? '').trim()
+    patch.utility = sanitizeItemDescription(loaded.wearable.utility ?? '')
     patch.tags = loaded.wearable.data.tags ?? []
     patch.blockVrmExport = loaded.wearable.data.blockVrmExport ?? false
     const { useVertexColor } = loaded.wearable.data
@@ -116,7 +116,7 @@ export async function processDraftFile(
     const rarity = sanitizeRarity(loaded.emote.rarity)
     if (rarity) patch.rarity = rarity
     patch.description = sanitizeItemDescription(loaded.emote.description ?? '')
-    patch.utility = (loaded.emote.utility ?? '').trim()
+    patch.utility = sanitizeItemDescription(loaded.emote.utility ?? '')
     patch.tags = loaded.emote.tags ?? []
     const playMode = sanitizePlayMode(loaded.emote.play_mode)
     if (playMode) patch.playMode = playMode

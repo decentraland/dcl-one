@@ -74,6 +74,17 @@ export function sameSpringBoneParams(a: SpringBoneParamsByHash, b: SpringBonePar
   })
 }
 
+/** The params on a new read of their item: a model takes the read params, unless the creator changed them. */
+export function rebaseSpringBoneParams(
+  params: SpringBoneParamsByHash,
+  from: SpringBoneParamsByHash,
+  to: SpringBoneParamsByHash
+): SpringBoneParamsByHash {
+  const isEdited = (hash: string) =>
+    hash in params && hash in from && !sameSpringBoneParams({ [hash]: params[hash] }, { [hash]: from[hash] })
+  return Object.fromEntries(Object.keys(to).map(hash => [hash, isEdited(hash) ? params[hash] : to[hash]]))
+}
+
 export function getSpringBones(bones: BoneNode[]): BoneNode[] {
   return bones.filter(bone => bone.type === 'spring')
 }

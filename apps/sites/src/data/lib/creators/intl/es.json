@@ -917,6 +917,7 @@
       "invalid_description": "Las descripciones pueden tener hasta 64 caracteres y no pueden incluir \":\".",
       "utility": "Utilidad",
       "utility_hint": "Una descripción corta de lo que hace este ítem en el mundo, visible para los coleccionistas.",
+      "invalid_utility": "La utilidad puede tener hasta 64 caracteres y no puede incluir \":\".",
       "category": "Categoría",
       "rarity": "Rareza"
     },
