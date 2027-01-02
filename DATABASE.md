@@ -11606,9 +11606,12 @@ its rows in, and says what the walk's later events mean for it:
 - a history bounds its rows by `folded_block`;
 - what a payment acts on (a trade's open verdict, a legacy order) is withheld
   while the log holds a later event that could change it. An open verdict that
-  waits for a refold (`folded_block = -1`) is withheld too;
-- an ownership check or a display reads the folded rows, which can be as old as
-  the publication.
+  waits for a refold (`folded_block = -1`) is withheld too, and so is a trade
+  with no verdict row, or a V3 one folded before its digest was stored;
+- an item ownership check reads the folded owners and the transfers past the
+  fold. A token that has one does not count, and a wallet that only such a
+  transfer gives a token gets the unavailable envelope until the next fold;
+- a display reads the folded rows, which can be as old as the publication.
 
 Jobs that can wait for a later attempt, and the LAND map's build, use the
 strict rule instead, which adds `folded_block = last_block` (`is_ready`,

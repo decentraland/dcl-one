@@ -11074,11 +11074,15 @@ async fn a_quoted_trade_keeps_its_verdict_until_an_unfolded_event_touches_it() {
                 crate::mana::facts::trade_verdict(&pool, ChainNet::Matic, 137, &id)
                     .await
                     .unwrap();
-            assert_eq!(ready, verdict.is_some());
-            verdict.map(|(status, _)| status)
+            (verdict.map(|(status, _)| status), ready)
         }
     };
-    assert_eq!(verdict(sold.0.clone()).await, None, "nothing published");
+    assert_eq!(
+        verdict(sold.0.clone()).await,
+        (None, false),
+        "nothing published"
+    );
+    let status = |said: &str| (Some(said.to_owned()), true);
     trade_events::tests::publish_cursors(&db.pool).await;
     sqlx::query(
         "UPDATE shop.chain_cursor SET last_block = last_block + 500 WHERE indexer = 'trade_events'",
@@ -11086,8 +11090,8 @@ async fn a_quoted_trade_keeps_its_verdict_until_an_unfolded_event_touches_it() {
     .execute(&db.pool)
     .await
     .unwrap();
-    assert_eq!(verdict(open.0.clone()).await.as_deref(), Some("open"));
-    assert_eq!(verdict(sold.0.clone()).await.as_deref(), Some("sold"));
+    assert_eq!(verdict(open.0.clone()).await, status("open"));
+    assert_eq!(verdict(sold.0.clone()).await, status("sold"));
     // One event past the fold at a time: the open trade's verdict stands only
     // when it is not its own cancellation or a raise of an index it was
     // signed with.
@@ -11108,11 +11112,11 @@ async fn a_quoted_trade_keeps_its_verdict_until_an_unfolded_event_touches_it() {
             .await
             .unwrap();
         assert_eq!(
-            verdict(open.0.clone()).await.as_deref(),
-            stands.then_some("open"),
+            verdict(open.0.clone()).await,
+            (stands.then(|| "open".to_owned()), true),
             "{kind} by {caller}"
         );
-        assert_eq!(verdict(sold.0.clone()).await.as_deref(), Some("sold"));
+        assert_eq!(verdict(sold.0.clone()).await, status("sold"));
         sqlx::query("DELETE FROM shop.trade_event")
             .execute(&db.pool)
             .await
@@ -11121,59 +11125,73 @@ async fn a_quoted_trade_keeps_its_verdict_until_an_unfolded_event_touches_it() {
     db.drop().await;
 }
 
-/// An open verdict that waits for a refold is withheld: its cancellation may
-/// already be in the log. A closed one stays closed, and a trade with no
-/// verdict yet reads open.
+/// A trade whose cancellation may already be in the log has no verdict: one
+/// that waits for a fold, and a V3 one that was folded without its digest. A
+/// closed verdict stays closed.
 #[tokio::test]
-async fn a_quoted_trade_waiting_for_a_refold_has_no_open_verdict() {
+async fn a_quoted_trade_waiting_for_a_fold_has_no_open_verdict() {
     let Some(db) = ScratchDb::create().await else {
         return;
     };
-    let market = trade_events::marketplaces(ChainNet::Matic)[2].0;
-    let (id, _) = seed_trade(
-        &db.pool,
-        "public_nft_order",
-        ALICE,
-        market,
-        1,
-        0,
-        (3, "0x00000000000000000000000000000000000000c1", "1"),
-        (1, ZERO, "1"),
-    )
-    .await;
     trade_events::tests::publish_cursors(&db.pool).await;
-    for (row, expected) in [
-        (None, Some("open")),
-        (Some(("open", 0, false)), Some("open")),
-        (Some(("open", 0, true)), Some("unverifiable")),
-        (Some(("open", -1, false)), None),
-        (Some(("open", -1, true)), None),
-        (Some(("sold", -1, false)), Some("sold")),
-        (Some(("cancelled", -1, false)), Some("cancelled")),
-    ] {
-        sqlx::raw_sql("DELETE FROM shop.trade_chain_state")
-            .execute(&db.pool)
-            .await
-            .unwrap();
-        if let Some((status, block, failed)) = row {
-            sqlx::query(
-                "INSERT INTO shop.trade_chain_state (trade_id, network, status, folded_block, digest_failed_at) \
-                 VALUES ($1::uuid, 'matic', $2, $3, CASE WHEN $4 THEN timezone('UTC', now()) END)",
-            )
-            .bind(&id)
-            .bind(status)
-            .bind(block)
-            .bind(failed)
-            .execute(&db.pool)
-            .await
-            .unwrap();
-        }
-        let (verdict, ready) =
-            crate::mana::facts::trade_verdict(&db.pool, ChainNet::Matic, 137, &id)
+    const DIGEST: Option<&str> = Some("0xd1");
+    let v3 = [
+        (None, None),
+        (Some(("open", 0, None, false)), None),
+        (Some(("open", 0, DIGEST, false)), Some("open")),
+        (Some(("open", 0, None, true)), Some("unverifiable")),
+        (Some(("open", -1, DIGEST, false)), None),
+        (Some(("open", -1, None, true)), None),
+        (Some(("sold", -1, None, false)), Some("sold")),
+        (Some(("cancelled", -1, None, false)), Some("cancelled")),
+    ];
+    let v1 = [
+        (None, None),
+        (Some(("open", 0, None, false)), Some("open")),
+        (Some(("open", -1, None, false)), None),
+    ];
+    for (venue, rows) in [(2, &v3[..]), (0, &v1[..])] {
+        let (id, _) = seed_trade(
+            &db.pool,
+            "public_nft_order",
+            ALICE,
+            trade_events::marketplaces(ChainNet::Matic)[venue].0,
+            1,
+            0,
+            (3, "0x00000000000000000000000000000000000000c1", "1"),
+            (1, ZERO, "1"),
+        )
+        .await;
+        for (row, expected) in rows {
+            sqlx::raw_sql("DELETE FROM shop.trade_chain_state")
+                .execute(&db.pool)
                 .await
                 .unwrap();
-        assert_eq!(ready, expected.is_some(), "{row:?}");
-        assert_eq!(verdict.map(|v| v.0).as_deref(), expected, "{row:?}");
+            if let Some((status, block, digest, failed)) = row {
+                sqlx::query(
+                    "INSERT INTO shop.trade_chain_state (trade_id, network, status, folded_block, digest, digest_failed_at) \
+                     VALUES ($1::uuid, 'matic', $2, $3, $4, CASE WHEN $5 THEN timezone('UTC', now()) END)",
+                )
+                .bind(&id)
+                .bind(*status)
+                .bind(*block)
+                .bind(*digest)
+                .bind(*failed)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            }
+            let (verdict, ready) =
+                crate::mana::facts::trade_verdict(&db.pool, ChainNet::Matic, 137, &id)
+                    .await
+                    .unwrap();
+            let verdict = verdict.map(|v| v.0);
+            assert_eq!(
+                (verdict.as_deref(), ready),
+                (*expected, true),
+                "{venue} {row:?}"
+            );
+        }
     }
     db.drop().await;
 }

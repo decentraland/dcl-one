@@ -546,7 +546,7 @@ async fn rebuilt_digest(
 
 /// The V3 marketplace contracts of `chain_id`, in lower case: the trades whose
 /// digest the step establishes.
-fn v3_contracts(chain_id: i64) -> Vec<String> {
+pub(crate) fn v3_contracts(chain_id: i64) -> Vec<String> {
     deployments(chain_id)
         .iter()
         .filter(|(_, _, v3)| *v3)

@@ -55,7 +55,8 @@ pub enum Listing {
         venue: Address,
         hashed_signature: String,
         /// The trade-events verdict (`open` | `sold` | `cancelled`) and its
-        /// executions, when the index is published; None when it is not.
+        /// executions; None when the index is not published (`index_ready`),
+        /// or when the trade waits for a fold.
         verdict: Option<(String, i32)>,
         index_ready: bool,
         /// The creator's live coupon a primary sale settles with, in full,
@@ -426,13 +427,14 @@ pub async fn load_trade(
         .map_err(|e| ResolveError::TradeShape(id.to_string(), e.to_string()))
 }
 
-/// The trade-events verdict of a stored trade, when its network is published
-/// on `chain_id` (the settlement book's chain). A closed verdict stands: a
-/// trade signed ahead of an index can read `cancelled` until the raise it
-/// waits for is folded. An open one that waits for a refold is withheld, and
-/// so is one that an unfolded event could change
-/// ([`trade_events::listable_on_chain_sql`]). A trade with no verdict row
-/// reads open once every event is folded.
+/// The trade-events verdict of a stored trade, and whether its network is
+/// published on `chain_id` (the settlement book's chain). A closed verdict
+/// stands: a trade signed ahead of an index can read `cancelled` until the
+/// raise it waits for is folded. An open one is withheld while an unfolded
+/// event could change it ([`trade_events::listable_on_chain_sql`]), or while
+/// it waits for a refold. So is a trade with no verdict row, or a V3 one
+/// folded without its digest: its cancellation may already be folded, and the
+/// next fold settles both.
 pub async fn trade_verdict(
     pool: &PgPool,
     net: ChainNet,
@@ -441,15 +443,17 @@ pub async fn trade_verdict(
 ) -> Result<(Option<(String, i32)>, bool), sqlx::Error> {
     // A V3 trade whose cancellation digest could not be established reads
     // `unverifiable`: its cancellation would go unseen.
-    let row: Option<(String, i32)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT CASE WHEN s.trade_id IS NULL THEN 'open' \
-                     WHEN s.status = 'open' AND s.digest_failed_at IS NOT NULL THEN 'unverifiable' \
+    let row: Option<(Option<String>, i32)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT CASE WHEN s.status = 'open' AND s.digest_failed_at IS NOT NULL THEN 'unverifiable' \
                      ELSE s.status END, COALESCE(s.executions, 0) \
          FROM shop.chain_cursor c \
          LEFT JOIN shop.trade_chain_state s ON s.trade_id = $1::uuid \
-         WHERE c.indexer = '{indexer}' AND c.network = $2 AND {published} \
-           AND (s.status <> 'open' OR (COALESCE(s.folded_block, 0) >= 0 AND {caught_up}) \
-                OR EXISTS (SELECT 1 FROM shop.trades t WHERE t.id = $1::uuid AND {listable}))",
+           AND (s.status <> 'open' \
+                OR (s.folded_block >= 0 AND {caught_up} \
+                    AND (s.digest IS NOT NULL OR s.digest_failed_at IS NOT NULL \
+                         OR NOT EXISTS (SELECT FROM shop.trades t WHERE t.id = $1::uuid AND lower(t.contract) = ANY($4)))) \
+                OR EXISTS (SELECT FROM shop.trades t WHERE t.id = $1::uuid AND {listable})) \
+         WHERE c.indexer = '{indexer}' AND c.network = $2 AND {published}",
         indexer = chain_walk::INDEXER_TRADE_EVENTS,
         published = published_sql_on("c", "$3", chain_id, chain_id),
         caught_up = trade_events::caught_up_sql("c"),
@@ -458,10 +462,12 @@ pub async fn trade_verdict(
     .bind(trade_id)
     .bind(net.db_name())
     .bind(chrono::Utc::now().naive_utc())
+    .bind(trade_events::v3_contracts(chain_id))
     .fetch_optional(pool)
     .await?;
     let published = row.is_some();
-    Ok((row, published))
+    let verdict = row.and_then(|(status, executions)| Some((status?, executions)));
+    Ok((verdict, published))
 }
 
 /// The legacy order of a token, when the nft index is published and holds no

@@ -125,6 +125,10 @@ pub fn trade_verdict_check(verdict: Option<&(String, i32)>, uses: u64, index_rea
             ),
             other => Check::fail("chainVerdict", other.to_string()),
         },
+        None if index_ready => Check::unknown(
+            "chainVerdict",
+            "the trade-events index has not settled this trade yet; its next fold does",
+        ),
         _ => Check::unknown("chainVerdict", "the trade-events index is not published"),
     }
 }
@@ -629,7 +633,15 @@ mod tests {
             trade_verdict_check(Some(&("open".into(), 0)), 1, false).ok,
             None
         );
-        assert_eq!(trade_verdict_check(None, 1, true).ok, None);
+        let waiting = trade_verdict_check(None, 1, true);
+        let unpublished = trade_verdict_check(None, 1, false);
+        assert_eq!((waiting.ok, unpublished.ok), (None, None));
+        assert!(waiting.detail.contains("this trade"), "{}", waiting.detail);
+        assert!(
+            unpublished.detail.contains("index is not published"),
+            "{}",
+            unpublished.detail
+        );
         assert!(executable(&[Check::pass("a", ""), Check::unknown("b", "")]));
         assert!(!executable(&[Check::pass("a", ""), Check::fail("b", "")]));
     }
