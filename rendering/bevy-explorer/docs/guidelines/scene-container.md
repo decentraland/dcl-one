@@ -195,6 +195,14 @@ wherever it is installed and started from. `build-headless.py` and the desktop w
 it so. A build without the feature, a developer's and the scene tests', looks for the files
 under the working directory and beside the executable.
 
+The sidecar compiles the two modules when its first scene starts, once for each process. A
+server that starts a process for each scene pays for that every time, so the headless image runs
+`dcl_deno_ipc --precompile-runtime` when it is built, which leaves the compiled modules beside
+the executable. The sidecar loads those, and compiles as before where there are none (the
+packages) or where the host cannot run them. They use the CPU features `PRECOMPILED_FEATURES`
+names in `crates/dcl_wasmtime` and no other the building machine has. The command loads what it
+wrote, so that machine needs those features too: x86-64-v3 for an x86-64 image.
+
 ## Debugging a scene's JavaScript
 
 Run scenes outside the container:

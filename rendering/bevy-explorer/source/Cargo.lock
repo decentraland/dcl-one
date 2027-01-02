@@ -4766,6 +4766,7 @@ dependencies = [
  "reqwest",
  "serde_json",
  "system_bridge",
+ "target-lexicon",
  "tokio",
  "tokio-tungstenite",
  "wasmtime",
