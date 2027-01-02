@@ -79,7 +79,7 @@ export function revocation(order: Terms, step: ReturnType<typeof planFor>[number
   return { data, typed: envelope(t, asset, data, false), asked: envelope(t, asset, data, true), account: t.account, target: contracts(t)[asset],
     cap: step.cap, packed: step.packed, check: async (input: Hex) => { check(input === data); } };
 }
-export type Call = ReturnType<typeof permission> | Awaited<ReturnType<typeof tradeCall>>;
+export type Call = Awaited<ReturnType<typeof import("./stack-credits.mts").creditCall>> | ReturnType<typeof permission> | Awaited<ReturnType<typeof tradeCall>>;
 
 export function settlement(collector: Hex, fee: bigint, royalty: bigint, recipient: Hex) {
   return { collector, fee, royalty, payee: recipient, share: one * royalty / 1_000_000n };
@@ -167,7 +167,7 @@ export function effect(logs: Log[], t: Terms, action: string, call: Call) {
 }
 
 export type BoundOrder = { key: Hex; tradeId: Hex };
-export type Kept = { bound: BoundOrder; status: Exclude<End, "given" | "bought" | "revoked"> };
+export type Kept = { bound: BoundOrder; status: Exclude<End, "given" | "bought" | "revoked" | "credited"> };
 
 export function reader(read: Rpc) {
   return async (to: Hex, declaration: string, ...args: Hex[]) => {
@@ -229,6 +229,8 @@ export async function tradeState(read: Rpc, t: Terms, relay: Hex, creator: Hex, 
   const caller = step.action === "accept" || step.action === "resale" ? t.other : t.account;
   const sold = sent && end === "sold", given = sent && end === "given";
   check(Number.isSafeInteger(sent) && sent >= 0 && sent <= planFor(t.id).filter(part => !signsTrade(part.action)).length);
+  // A payment with Credits has its own state, in stack-credits.mts.
+  check(end !== "credited");
   if (end === "revoked") return permissionState(read, t, relay, creator, sent);
   if (end === "bought") return cartState(read, t, relay, creator, sent);
   const before = String(await read("eth_blockNumber", []));

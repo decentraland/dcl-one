@@ -1,3 +1,4 @@
+import { AMOY_CREDITS_MANAGER } from "./lib/contracts.mts";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -43,7 +44,7 @@ export function buildEnvironment(cwd: string, revision: string, inherited = proc
     throw Error("Use a Sites checkout without untracked environment files");
   const clean = Object.fromEntries(Object.entries(inherited).filter(([name]) => !/^VITE_/i.test(name)));
   return { ...clean, VITE_CREATORS_ENV: "dev", VITE_SHOP_CHAIN_ID: "80002",
-    VITE_SHOP_ETHEREUM_CHAIN_ID: "11155111", SHOP_LOCAL_REVISION: revision };
+    VITE_SHOP_ETHEREUM_CHAIN_ID: "11155111", VITE_SHOP_CREDITS_MANAGER: AMOY_CREDITS_MANAGER, SHOP_LOCAL_REVISION: revision };
 }
 
 if (import.meta.main) {

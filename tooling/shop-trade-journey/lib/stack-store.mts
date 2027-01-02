@@ -34,9 +34,10 @@ export function item(creator: Hex, items: 1 | 2 = 1) {
 /**
  * `permitted`: setup also lets the marketplace move the seller's items and spend the buyer's MANA. `trades`: how many the case
  * stores. `cart`: nobody holds a copy yet, and setup lets the Store spend the buyer's MANA. `gives`: the seller starts with all three of
- * its permissions: the Store and the marketplace may spend its MANA, and the marketplace may move its items.
+ * its permissions: the Store and the marketplace may spend its MANA, and the marketplace may move its items. `credits`: nobody holds a copy
+ * yet, and the buyer has no MANA and gave no permission.
  */
-export type Holders = { seller: Hex; buyer: Hex; permitted: boolean; trades?: 0 | 1 | 2; cart?: boolean; gives?: boolean };
+export type Holders = { seller: Hex; buyer: Hex; permitted: boolean; trades?: 0 | 1 | 2; cart?: boolean; gives?: boolean; credits?: boolean };
 /**
  * The blocks that setup mines after its first two, whatever a trade adds to its four transactions.
  * Each new block reads one more slot of the system contract that keeps past block hashes (EIP-2935), and the saved
@@ -61,7 +62,7 @@ export function recipe(creator: Hex, curator: Hex, chair: Hex, trade?: Holders, 
     tx(creator, collection, call("setMinters(address[],bool[])", [store], [true])),
     ...(trade?.cart ? [
       tx(trade.buyer, AMOY_MANA, call("approve(address,uint256)", store, maxUint256)),
-    ] : trade ? [
+    ] : trade && !trade.credits ? [
       tx(creator, collection, call("issueTokens(address[],uint256[])", [trade.seller], [0n])),
     ] : []),
     ...(trade?.gives ? [
@@ -131,7 +132,7 @@ export function tradeSlots(id: TradeId, { seller, buyer }: Pick<Holders, "seller
   allow(AMOY_MANA, mapping(market, mapping(buyer, 1)));
   // The buyer's own permission is a relayed call on the token, which reads and raises its nonce there.
   if (bid && !permitted) allow(AMOY_MANA, mapping(buyer, 10));
-  if (tradeCases[id].end === "bought") {
+  if (tradeCases[id].end === "bought" || tradeCases[id].end === "credited") {
     // Before setup the buyer had allowed the Store nothing, and had signed nothing for it.
     allow(AMOY_MANA, mapping(store, mapping(buyer, 1)));
     allow(store, mapping(buyer, 2));
@@ -289,12 +290,12 @@ export async function provision(read: Rpc, change: Rpc, creator: Hex, curator: H
     const [, stock, sold, price, payee] = decodeAbiParameters(
       parseAbiParameters("string,uint256,uint256,uint256,address,string,string"),
       await read("eth_call", [{ to: collection, data: call("items(uint256)", BigInt(id)) }, "latest"]) as Hex);
-    if (!stock || sold !== (trade && !trade.cart && !id ? 1n : 0n) || price !== 10n ** 18n || BigInt(payee) !== BigInt(creator))
+    if (!stock || sold !== (trade && !trade.cart && !trade.credits && !id ? 1n : 0n) || price !== 10n ** 18n || BigInt(payee) !== BigInt(creator))
       throw Error("Wrong Store stock, price or beneficiary");
   }
-  if (trade?.cart) {
+  if (trade?.cart || trade?.credits) {
     if (await view(collection, "balanceOf(address)", trade.buyer) !== 0n ||
-        await view(AMOY_MANA, "allowance(address,address)", trade.buyer, store) !== maxUint256)
+        await view(AMOY_MANA, "allowance(address,address)", trade.buyer, store) !== (trade.cart ? maxUint256 : 0n))
       throw Error("Unexpected cart fixture");
   } else if (trade && (await view(collection, "ownerOf(uint256)", 1n) !== BigInt(trade.seller) ||
       await view(collection, "balanceOf(address)", trade.seller) !== 1n ||

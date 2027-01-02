@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,6 +19,8 @@ import { walletDeadline, walletDraft, type TradePost } from "./stack-intent.mts"
 import { Lifetime } from "./stack-life.mts";
 import { isOffer, planFor, signsTrade, tradeCases, type TradeId } from "./stack-plan.mts";
 import { inspectRelay, terms, writeGate } from "./stack-send.mts";
+import { creditHash, creditTopup, oneCredit } from "./stack-credits.mts";
+import { issued } from "./credits.mts";
 import { item, royalties, store, tradeSlots } from "./stack-store.mts";
 
 const fresh = () => privateKeyToAccount(generatePrivateKey());
@@ -30,7 +33,7 @@ const events = {
   items: toEventSelector("ApprovalForAll(address,address,bool)"), mana: toEventSelector("Approval(address,address,uint256)"),
   cancelled: toEventSelector("SignatureCancelled(address,bytes32)"), transfer: toEventSelector("Transfer(address,address,uint256)"),
 };
-const ids = ["UC-13a", "UC-14a", "UC-15a", "UC-16a", "UC-17a", "UC-20a", "UC-07b", "UC-21a"] as const;
+const ids = ["UC-13a", "UC-14a", "UC-15a", "UC-16a", "UC-17a", "UC-20a", "UC-07b", "UC-21a", "UC-02a", "UC-07e"] as const;
 
 for (const id of ["UC-13a", "UC-16a"] as const) test(id + " relays only its one exact permission", async () => {
   const signer = fresh(), other = fresh(), relay = fresh(), collection = fresh().address;
@@ -122,9 +125,10 @@ const zero = "0x0000000000000000000000000000000000000000";
 const second = ("0x" + "0".repeat(9) + "1" + "0".repeat(53) + "1") as Hex;
 const moves = {
   given: (collection: Hex, from: Hex, to: Hex) => [{ address: collection, topics: [events.transfer, pad(from), pad(to), word(1n)], data: "0x" as Hex }],
-  bought(collection: Hex, buyer: Hex, payee: Hex, collector: Hex) {
-    const paid = (to: Hex, amount: bigint) => ({ address: mana as Hex, topics: [events.transfer, pad(buyer), pad(to)], data: word(amount) });
+  bought(collection: Hex, buyer: Hex, payee: Hex, collector: Hex, from = buyer, items = 2) {
+    const paid = (to: Hex, amount: bigint) => ({ address: mana as Hex, topics: [events.transfer, pad(from), pad(to)], data: word(amount) });
     const copy = (token: Hex) => ({ address: collection, topics: [events.transfer, pad(zero), pad(buyer), token], data: "0x" as Hex });
+    if (items === 1) return [paid(payee, 975_000_000_000_000_000n), copy(word(1n)), paid(collector, 25_000_000_000_000_000n)];
     return [paid(payee, 975_000_000_000_000_000n), copy(word(1n)), paid(payee, 975_000_000_000_000_000n), copy(second), paid(collector, 50_000_000_000_000_000n)];
   },
 };
@@ -219,12 +223,32 @@ test("UC-21a relays only its three turn-offs, in the page's order, and each one 
   assert.throws(() => revocation({ ...order, id: "UC-20a" }, plan[0]));
 });
 
-const faults = ["none", "no page", "chain says open", "chain says sold", "Shop says open", "nothing granted", "relay sends another call", "wrong person", "another request", "step after the end", "Store nonce moved"] as const;
+const manager = "0xb65fd692d15c30c3adcacdd5ccf80e1facecfc7c", creditIds: TradeId[] = ["UC-02a", "UC-07e"];
+const creditUsed = "0xa68d6ae15d7c3b8ca4d13dbccb4762b825753f5bbafab66b88d893af0c1b7179", creditsUsed = "0xbf0c0494baf6ed7e1481b0ec6d3ed75f70442f3ac8d509e54e80251640471373";
+const batchPath = "/shop-api/v1/credit-authorizations/batch", submittedPath = "/shop-api/v1/credit-authorizations/submitted";
+/** What the page asks A to sign: the payment with the credit it got. The page picks only the inner call's salt and expiry. */
+async function pageCredit(order: ReturnType<typeof terms>, credit: ReturnType<typeof issued>) {
+  const inner = encodeFunctionData({ abi: CALLS, functionName: "useCredits", args: [{ credits: [], creditsSignatures: [], customExternalCallSignature: "0x", maxUncreditedValue: 0n,
+    maxCreditedValue: 0n, externalCall: { target: order.collection, selector: "0x00000000", data: "0x", expiresAt: BigInt(now / 1000 + 86400), salt: word(5n) } }] });
+  const data = await exactCall(order, "credits", inner, credit);
+  return { data, target: manager as Hex, asked: envelope(order, "credits", data, true) };
+}
+/** One signed POST to the local gateway, and its status. An empty `from` is a request without an origin. */
+function askGateway(root: string, port: number, path: string, body: unknown, from: string, signed = true) {
+  return new Promise<number>((resolve, reject) => {
+    const req = httpsRequest({ host: "127.0.0.1", port, path, method: "POST", agent: false, ca: readFileSync(join(root, "cert")),
+      headers: { "content-type": "application/json", ...(signed && { "x-identity-auth-chain-0": "{}" }), ...(from && { origin: from }) } }, res => { res.resume(); res.on("end", () => resolve(res.statusCode!)); });
+    req.on("error", reject).end(JSON.stringify(body));
+  });
+}
+
+const faults = ["none", "no page", "chain says open", "chain says sold", "Shop says open", "nothing granted", "relay sends another call", "wrong person", "another request", "step after the end", "Store nonce moved", "no credit", "credit asked twice", "manager pays more", "another payment reported"] as const;
+const routeFaults = ["credits routes", "another amount", "card from the page", "no identity", "cancel"] as const;
 type Input = { who: "a" | "b"; input: Parameters<ReturnType<Awaited<ReturnType<typeof writeGate>>["page"]>>[1] };
-const people = () => ({ keys: { a: generatePrivateKey(), b: generatePrivateKey() }, relay: fresh(), creator: fresh().address, collector: fresh().address });
+const people = () => ({ desk: fresh(), keys: { a: generatePrivateKey(), b: generatePrivateKey() }, relay: fresh(), creator: fresh().address, collector: fresh().address });
 
 /** One whole run of a case. `script` sends these inputs instead of the page's own. Returns what the guard was sent and did. */
-async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = "none", { keys, relay, creator, collector } = people(), script?: Input[]) {
+async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] | typeof routeFaults[number] = "none", { desk, keys, relay, creator, collector } = people(), script?: Input[]) {
   t.mock.timers.reset();
   t.mock.reset();
   t.mock.timers.enable({ apis: ["Date"], now });
@@ -236,8 +260,8 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = 
   let recording = true;
   const inputs: Input[] = [], trace: string[] = [], asked: unknown[] = [];
   const actors = { a: privateKeyToAccount(keys.a), b: privateKeyToAccount(keys.b) };
-  const { collection } = item(creator, id === "UC-07b" ? 2 : 1), cart = end === "bought", given = end === "given", turnsOff = end === "revoked", sends = turnsOff ? 3 : 1, gas = turnsOff ? 70_000n : 90_000n;
-  const payer = holder === "a" ? "b" : "a", maker = offer || cart ? payer : holder, page = fault !== "no page";
+  const { collection } = item(creator, id === "UC-07b" || id === "UC-07e" ? 2 : 1), credited = end === "credited", copies = id === "UC-02a" ? 1n : 2n, cart = end === "bought", given = end === "given", turnsOff = end === "revoked", sends = turnsOff ? 3 : 1, gas = turnsOff ? 70_000n : 90_000n;
+  const payer = holder === "a" ? "b" : "a", maker = offer || cart || credited ? payer : holder, page = fault !== "no page";
   const sells = end === "sold", taker = maker === "a" ? "b" : "a", sender = actors[sells ? taker : maker];
   for (const who of ["a", "b"] as const) {
     const sign = actors[who].signTypedData;
@@ -248,6 +272,18 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = 
     });
   }
   const signer = actors[maker], owner = actors[holder].address, spender = actors[payer].address;
+  const lines = ["0", "1"].slice(0, Number(copies));
+  const credit = credited ? oneCredit({ account: spender, signer: desk.address, items: lines.map(x => collection + ":" + x) }) : undefined;
+  const asksCredit = { items: lines.map(itemId => ({ contractAddress: collection, itemId })) };
+  let posts: string[] = [];
+  /** What the node signs: 2% over the price, for five minutes. */
+  const signsCredit = async () => {
+    const value = copies * 1_020_000_000_000_000_000n, expires = now / 1000 + 300, salt = word(77n), amount = String(value);
+    return { credit: { id: salt, amount, availableAmount: amount, expiresAt: expires, contract: manager,
+      signature: await desk.signMessage({ message: { raw: creditHash(spender, { value, expires: BigInt(expires), salt }) } }) },
+    maxCreditedValue: amount, usdCents: 30 * lines.length, oracleRate: "25",
+    lines: lines.map(itemId => ({ usdCents: 30, tradeId: null, contractAddress: collection, itemId, name: null })) };
+  };
   const slots = tradeSlots(id, { seller: owner, buyer: spender }, creator);
 
   // A small chain that applies only the relayed call it receives.
@@ -273,9 +309,9 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = 
     const open = (used: Map<string, Hex>) => { assert.ok([...used.values()].includes(key), "a key outside the signer and digest"); return stopped.has(key); };
     const values: Record<string, () => bigint> = {
       "signerSignatureIndex(address)": () => 0n, "contractSignatureIndex()": () => 3n, "getNonce(address)": () => fault === "Store nonce moved" && to.toLowerCase() === store.toLowerCase() && sent ? 1n : nonce(to, who),
-      "ownerOf(uint256)": () => BigInt(cart || ((sells || (given && fault !== "nothing granted")) && sent) ? spender : owner),
-      "balanceOf(address)": () => turnsOff ? to === collection ? 1n : who === owner.slice(2).toLowerCase() ? 0n : one : to === collection ? BigInt(2 * sent) : sells && sent ? 0n : cart ? 2n * one * BigInt(!sent || fault === "nothing granted") : one,
-      "isApprovedForAll(address,address)": () => BigInt(granted.items), "allowance(address,address)": () => turnsOff ? allowed.get(data.slice(98).toLowerCase())! : cart ? maxUint256 - 2n * one * BigInt(sent) : granted.mana - (sells && sent ? one : 0n),
+      "ownerOf(uint256)": () => BigInt(cart || credited || ((sells || (given && fault !== "nothing granted")) && sent) ? spender : owner),
+      "balanceOf(address)": () => credited ? (to === collection ? copies * BigInt(sent) : who === manager.slice(2) ? 5n * one - BigInt(sent) * (copies * one + BigInt(fault === "manager pays more")) : 0n) : turnsOff ? to === collection ? 1n : who === owner.slice(2).toLowerCase() ? 0n : one : to === collection ? BigInt(2 * sent) : sells && sent ? 0n : cart ? 2n * one * BigInt(!sent || fault === "nothing granted") : one,
+      "isApprovedForAll(address,address)": () => BigInt(granted.items), "allowance(address,address)": () => credited ? 0n : turnsOff ? allowed.get(data.slice(98).toLowerCase())! : cart ? maxUint256 - 2n * one * BigInt(sent) : granted.mana - (sells && sent ? one : 0n),
       "acceptedToken()": () => BigInt(mana), "feeOwner()": () => BigInt(collector), "fee()": () => 25000n,
       "cancelledSignatures(bytes32)": () => BigInt(open(known) && fault !== "chain says open"),
       "signatureUses(bytes32)": () => { const gone = open(known); return BigInt((sells && !!sent) || (gone && fault === "chain says sold")); },
@@ -294,7 +330,7 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = 
     let published = 0, ticks = 0;
     const gate = await writeGate(life, {
       browserTrade: page, root, buyer: actors.b, collection, relay: relay.address, verify: async () => {}, read, publication,
-      trade: { id, actors, creator, deadline: walletDeadline(), tickets, passes,
+      trade: { id, actors, creator, deadline: walletDeadline(), tickets, passes, credit,
         bind(...args) {
           const bound = slots.bind(...args);
           assert.equal(args[3], page && !offer ? keccak256(rows.at(-1)!.row.signature) : undefined);
@@ -324,6 +360,14 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = 
         else if (call.functionName === "setApprovalForAll") { granted.items = fault !== "nothing granted"; logs = log(events.items, pad(market), word(1n)); }
         else if (call.functionName === "approve") { granted.mana = fault === "nothing granted" ? 0n : one; logs = log(events.mana, pad(market), word(one)); }
         else if (call.functionName === "safeTransferFrom") logs = moves.given(collection, owner, spender);
+        else if ((call.functionName as string) === "useCredits") {
+          const used = (await signsCredit()).credit, two = (...x: bigint[]) => ("0x" + x.map(v => word(v).slice(2)).join("")) as Hex;
+          // The manager pays what the buyer would, and then says what it spent.
+          logs = [...moves.bought(collection, spender, creator, collector, manager as Hex, lines.length),
+            { address: manager, topics: [creditUsed, pad(spender), creditHash(spender, { value: BigInt(used.amount), expires: BigInt(used.expiresAt), salt: used.id })],
+              data: two(BigInt(used.amount), BigInt(used.expiresAt), BigInt(used.id), copies * one) },
+            { address: manager, topics: [creditsUsed, pad(spender)], data: two(copies * one, 0n) }];
+        }
         else if (call.functionName === "buy") logs = moves.bought(collection, spender, creator, collector);
         else if (sells) {
           assert.equal(call.functionName, "accept");
@@ -349,6 +393,11 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = 
         trace.push("store trade");
         rows.push({ row: { ...JSON.parse(body), contract: market, createdAt: now, id: crypto.randomUUID() } });
         return reply({ ok: true, data: rows.at(-1)!.row }, 201);
+      }
+      if (/^\/(?:credits|shop-api\/v1\/credit-auth)/.test(req.url!)) {
+        assert.ok(req.headers["x-identity-auth-chain-0"] && !req.headers["x-local-proof"]);
+        posts.push(req.url!);
+        return reply(req.url!.endsWith("/batch") ? await signsCredit() : { ok: true });
       }
       const found = rows.find(({ row }) => req.url === "/shop-api/v1/trades/" + row.id);
       if (found) {
@@ -382,11 +431,29 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = 
       if (!page) return gate.run(port, shop);
       const send = gate.page(port, shop, async state => { notices.push(state); });
       const submit = (who: "a" | "b", input: Input["input"]) => { if (recording) inputs.push(structuredClone({ who, input })); return send(who, input); };
+      const origin = "https://127.0.0.1:" + port, asks = (path: string, body: unknown, from: string | undefined = origin) => askGateway(root, port, path, body, from);
+      let paid: ReturnType<typeof issued> | undefined;
+      if ((routeFaults as readonly string[]).includes(fault)) {
+        const card = "/credits/topup/mock-card", ten = { credits: creditTopup };
+        const tries = fault === "credits routes" ? [asks(card, ten, ""), asks(batchPath, asksCredit), asks(submittedPath, {})]
+          : [fault === "another amount" ? asks(card, { credits: "11" }, "") : fault === "card from the page" ? asks(card, ten)
+            : fault === "no identity" ? askGateway(root, port, batchPath, asksCredit, origin, false) : asks("/shop-api/v1/credit-authorizations/cancel", {})];
+        for (const status of await Promise.all(tries)) assert.equal(status, 403);
+        assert.deepEqual([posts, sent], [[], 0]);
+        return [];
+      }
+      if (credited) {
+        // The guard takes the card's one amount from the case, and the one credit that the page asks for.
+        assert.equal(await asks("/credits/topup/mock-card", { credits: creditTopup }, ""), 200);
+        if (fault !== "no credit") assert.equal(await asks(batchPath, asksCredit), 200);
+        if (fault === "credit asked twice") assert.equal(await asks(batchPath, asksCredit), 403);
+        paid = issued(asksCredit, await signsCredit());
+      }
       if (script) {
         for (const { who, input } of script) await submit(who, input);
         return gate.complete();
       }
-      const order = { ...terms(signer.address, collection), other: actors[maker === "a" ? "b" : "a"].address, token: "1", marketIndex: 3, id, items: cart ? ["0", "1"] : ["0"] };
+      const order = { ...terms(signer.address, collection), other: actors[maker === "a" ? "b" : "a"].address, token: "1", marketIndex: 3, id, items: cart || credited ? lines : ["0"] };
       const { EIP712Domain } = envelope(order, "market", "0x", true).types;
       const who = fault === "wrong person" ? (maker === "a" ? "b" : "a") : maker;
       let first: { draft: ReturnType<typeof walletDraft>; post: TradePost } | undefined;
@@ -400,11 +467,19 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = 
           const headers = await signedHeaders(keys[maker], "POST", "/shop-api/v1/trades", now, { signer: "dcl:marketplace", intent: "dcl:create-trade" });
           await submit(who, { headers, body: post });
         } else {
-          const call = turnsOff ? revocation(order, part) : !trades ? await direct(order) : !first ? permission(order) : await (sells ? acceptance : cancellation)(order, first.draft, first.post);
+          const call = credited ? await pageCredit(order, paid!) : turnsOff ? revocation(order, part) : !trades ? await direct(order) : !first ? permission(order) : await (sells ? acceptance : cancellation)(order, first.draft, first.post);
           const who = (fault === "wrong person") === sells ? maker : taker;
           const asked = { ...call.asked, ...(fault === "another request" && { extra: 1 }) };
           const signature = await submit(who, { params: [sender.address, JSON.stringify(asked)] }) as Hex;
           await submit(who, { headers: {}, body: { transactionData: { from: sender.address, params: [call.target, relayData(sender.address, call.data, signature, part.packed)] } } });
+        }
+      }
+      if (credited) {
+        const report = (salt: Hex) => asks(submittedPath, { salts: [salt], txHash: gate.relay[0].hash });
+        if (fault === "another payment reported") { assert.equal(await report(word(78n)), 403); }
+        else if (fault === "none") {
+          assert.equal(await report(word(77n)), 200);
+          assert.deepEqual(posts, ["/credits/topup/mock-card", batchPath, submittedPath]);
         }
       }
       if (fault === "step after the end") await submit(who, { params: [] });
@@ -419,10 +494,11 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = 
       assert.equal(inputs.length, count);
       return;
     }
+    if ((routeFaults as readonly string[]).includes(fault)) return void await run();
     if (fault !== "none" && fault !== "no page") {
       await assert.rejects(run());
       assert.throws(() => gate.complete());
-      const early = ["relay sends another call", "wrong person", "another request"].includes(fault);
+      const early = ["relay sends another call", "wrong person", "another request", "no credit", "credit asked twice"].includes(fault);
       assert.equal(sent, early ? 0 : fault === "step after the end" ? sends : 1, "the fault, and nothing before it, stopped the run");
       if (fault === "wrong person" || fault === "another request") assert.equal(rows.length, 0);
       // Whatever went wrong, no further request gets through.
@@ -446,7 +522,9 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] = 
 }
 
 // A cancelled state needs a cancellation, and a permission can only be missing where setup didn't give it.
-const applies = (id: TradeId, fault: typeof faults[number]) => fault === "Store nonce moved" ? id === "UC-21a" : fault === "nothing granted" ? !tradeCases[id].permitted
+// A payment with Credits needs its page: without one there is no credit to sign with.
+const applies = (id: TradeId, fault: typeof faults[number]) => fault === "no page" ? !creditIds.includes(id) : fault === "Store nonce moved" ? id === "UC-21a" || creditIds.includes(id)
+  : ["no credit", "credit asked twice", "manager pays more", "another payment reported"].includes(fault) ? creditIds.includes(id) : creditIds.includes(id) && fault === "nothing granted" ? false : fault === "nothing granted" ? !tradeCases[id].permitted
   : !(fault.startsWith("chain says") || fault === "Shop says open") || planFor(id).some(s => s.action === "remove" || s.action === "withdraw");
 for (const id of ids) for (const fault of faults.filter(f => applies(id, f))) test(id + " through the gateway / " + fault, t => lane(t, id, fault).then(() => {}));
 
@@ -496,6 +574,22 @@ for (const id of Object.keys(tradeCases) as TradeId[]) test(id + " refuses a ste
     assert.equal(done.stored, steps.filter(part => signsTrade(part.action)).length);
     assert.equal(done.sent, steps.filter(part => !signsTrade(part.action)).length);
   }
+});
+
+test("a payment with Credits never starts without a page, nor without its credit's desk", async t => {
+  for (const id of creditIds) await assert.rejects(lane(t, id, "no page"));
+  const a = fresh(), b = fresh();
+  for (const [id, credit] of [["UC-02a", undefined], ["UC-07b", oneCredit({ account: a.address, signer: b.address, items: ["x"] })]] as const)
+    await assert.rejects(new Lifetime().run(async () => { await writeGate(new Lifetime(), { browserTrade: true, root: "/nowhere", buyer: b, collection: a.address, relay: fresh().address, publication: "last",
+      verify: async () => {}, read: async () => assert.fail("read"), send: async () => assert.fail("send"),
+      trade: { id, actors: { a, b }, creator: a.address, deadline: 0, tickets: [], passes: [], credit, bind: () => assert.fail("bind"),
+        headers: async () => assert.fail("headers"), tick: async () => assert.fail("tick") } }); }), /refused/);
+});
+
+test("the gateway takes only the three exact writes of a payment with Credits", async t => {
+  // In any other case none of them exists, and a refused one ends the run.
+  await lane(t, "UC-07b", "credits routes");
+  for (const wrong of ["another amount", "card from the page", "no identity", "cancel"] as const) await lane(t, "UC-02a", wrong);
 });
 
 test("a case with no declared steps gets no guard", async () => {

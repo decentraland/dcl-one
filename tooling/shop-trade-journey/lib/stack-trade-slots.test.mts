@@ -135,7 +135,7 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " only serves this lan
 });
 
 test("only the cases with two trades or three relayed calls start one block lower, to stay inside the saved block hashes", () => {
-  assert.deepEqual(Object.entries(tradeCases).map(([id, { trades, end }]) => [id, setupBlocks(trades, end === "revoked")]), [["UC-07b", 68], ["UC-11b", 68], ["UC-13a", 68],
+  assert.deepEqual(Object.entries(tradeCases).map(([id, { trades, end }]) => [id, setupBlocks(trades, end === "revoked")]), [["UC-02a", 68], ["UC-07b", 68], ["UC-07e", 68], ["UC-11b", 68], ["UC-13a", 68],
     ["UC-14a", 67], ["UC-15a", 68], ["UC-16a", 68], ["UC-17a", 68], ["UC-18a", 68], ["UC-20a", 68], ["UC-21a", 67]]);
   assert.equal(setupBlocks(), 68);
 });
@@ -163,9 +163,9 @@ test("only the case that gives the MANA permission reads the buyer's nonce on th
   }
 });
 
-test("only the cart reads what its buyer allowed the Store and signed for it, and no case without a trade binds an order", () => {
+test("only a purchase from the Store reads what its buyer allowed the Store and signed for it, and no case without a trade binds an order", () => {
   for (const id of Object.keys(tradeCases) as TradeId[]) {
-    const cart = id === "UC-07b", here = item(creator, cart ? 2 : 1).collection;
+    const cart = ["UC-07b", "UC-02a", "UC-07e"].includes(id), here = item(creator, id === "UC-07b" || id === "UC-07e" ? 2 : 1).collection;
     const slots = tradeSlots(id, { seller, buyer }, creator);
     const lookup = fixtureReads("amoy", [creator, buyer, seller, here], missing, undefined, true, true, undefined, slots);
     const read = (to: Hex, slot: Hex) => lookup("eth_getStorageAt", [to, slot, pin]);

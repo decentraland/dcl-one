@@ -842,8 +842,9 @@ node tooling/shop-trade-journey/local.mts UC-01h "$(git rev-parse HEAD)" "$CACHE
 
 `build-local.mts` compiles Sites and the Shop example, then saves the commit
 and a checksum of both outputs beside the example binary. It sets
-`VITE_CREATORS_ENV=dev`, `VITE_SHOP_CHAIN_ID=80002` and
-`VITE_SHOP_ETHEREUM_CHAIN_ID=11155111`. Inherited `VITE_*` settings are
+`VITE_CREATORS_ENV=dev`, `VITE_SHOP_CHAIN_ID=80002`,
+`VITE_SHOP_ETHEREUM_CHAIN_ID=11155111` and, in
+`VITE_SHOP_CREDITS_MANAGER`, dcl-one's own Credits contract on Amoy. Inherited `VITE_*` settings are
 ignored and untracked `.env*` files in `apps/sites` stop the build. The launcher
 refuses local edits, a different commit, a missing build record or changed
 outputs before it starts a fork. Rebuild after changing commits.

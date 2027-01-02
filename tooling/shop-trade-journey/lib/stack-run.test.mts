@@ -54,7 +54,8 @@ test("the local build ignores inherited Vite settings and refuses ignored enviro
   writeFileSync(join(dir, ".gitignore"), ".env*\n");
   const env = { PATH: "bin", VITE_SHOP_CHAIN_ID: "137", VITE_OTHER: "unexpected" };
   assert.deepEqual(buildEnvironment(dir, "test", env), { PATH: "bin", SHOP_LOCAL_REVISION: "test",
-    VITE_SHOP_CHAIN_ID: "80002", VITE_SHOP_ETHEREUM_CHAIN_ID: "11155111", VITE_CREATORS_ENV: "dev" });
+    VITE_SHOP_CHAIN_ID: "80002", VITE_SHOP_ETHEREUM_CHAIN_ID: "11155111", VITE_CREATORS_ENV: "dev",
+    VITE_SHOP_CREDITS_MANAGER: "0xb65fd692d15c30c3adcacdd5ccf80e1facecfc7c" });
   for (const name of [".env", ".env.production" + ".local", ".env.other"]) {
     writeFileSync(join(dir, name), "");
     assert.throws(() => buildEnvironment(dir, "test", env), /untracked/);

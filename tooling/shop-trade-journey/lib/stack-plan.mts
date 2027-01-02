@@ -14,6 +14,8 @@ const reprice = Object.freeze([step("a", "listing", 0n), step("a", "remove", can
 const removal = Object.freeze([step("a", "listing", 0n), step("a", "remove", cancelCap, true)]);
 const handover = Object.freeze([step("a", "transfer", transferCap)]);
 const cart = Object.freeze([step("a", "buy", cartCap)]);
+// Not measured yet: no run has paid with Credits on the fork.
+const creditItem = Object.freeze([step("a", "credits", 700_000n, true)]), creditCart = Object.freeze([step("a", "credits", 900_000n, true)]);
 const revocation = Object.freeze([step("a", "revoke-store", storeOffCap), step("a", "revoke-market", marketOffCap), step("a", "revoke-items", itemsOffCap)]);
 const withdrawal = Object.freeze([step("b", "offer", 0n), step("b", "withdraw", cancelCap, true)]);
 
@@ -21,12 +23,14 @@ const withdrawal = Object.freeze([step("b", "offer", 0n), step("b", "withdraw", 
 // published. `permitted`: setup gives both marketplace permissions, or neither. `seller` holds the token.
 // A case without a trade ends "given", with the token moved to the other person, "bought", with new copies
 // from the Store, or "revoked", with every permission that setup gave turned off.
-export type End = "open" | "sold" | "cancelled" | "given" | "bought" | "revoked";
+export type End = "open" | "sold" | "cancelled" | "given" | "bought" | "revoked" | "credited";
 function trade(seller: "a" | "b", permitted: boolean, trades: 0 | 1 | 2, publications: 1 | 2 | 3, end: End) {
   return Object.freeze({ seller, buyer: seller === "a" ? "b" as const : "a" as const, permitted, trades, publications, end });
 }
 export const tradeCases = Object.freeze({
+  "UC-02a": trade("b", false, 0, 1, "credited"),
   "UC-07b": trade("b", false, 0, 1, "bought"),
+  "UC-07e": trade("b", false, 0, 1, "credited"),
   "UC-11b": trade("a", true, 1, 2, "sold"),
   "UC-13a": trade("b", false, 1, 1, "open"),
   "UC-14a": trade("a", true, 2, 3, "open"),
@@ -48,7 +52,7 @@ export const signsTrade = (action: string) => action === "listing" || action ===
 /** Whether the case's page asks for a permission first. */
 export const asksPermission = (id: TradeId) => planFor(id).some(part => part.action === "permit-items" || part.action === "permit-mana");
 /** How many items the local collection has. The search needs a second one to leave out, and the cart needs two to pay for. */
-export const itemsOf = (id: string | undefined) => id === "UC-07b" || id === "UC-35a" ? 2 : 1;
+export const itemsOf = (id: string | undefined) => id === "UC-07b" || id === "UC-07e" || id === "UC-35a" ? 2 : 1;
 /** Whether the case's signed trade is an offer for the token, and not its listing. */
 export const isOffer = (id: TradeId) => planFor(id).some(part => part.action === "offer");
 
@@ -57,7 +61,9 @@ export function planFor(id: string) {
     case "--prove-relay":
     case "UC-01a":
     case "UC-01i": return purchase;
+    case "UC-02a": return creditItem;
     case "UC-07b": return cart;
+    case "UC-07e": return creditCart;
     case "UC-11b": return resale;
     case "UC-13a": return firstListing;
     case "UC-14a": return reprice;

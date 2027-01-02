@@ -12,6 +12,8 @@ import { emailSession, localClient, localLabel, serverLock } from "./lib/stack-e
 import { isTrade, saleFor, tradeCases } from "./lib/stack-plan.mts";
 import { storedNotices } from "./lib/stack-bells.mts";
 import { visit } from "./lib/stack-browser.mts";
+import { AMOY_CREDITS_MANAGER } from "./lib/contracts.mts";
+import { pins } from "./lib/stack-cache.mts";
 
 export type LocalSession = ReturnType<typeof emailSession>;
 
@@ -71,7 +73,9 @@ try {
           ...(client && name === "Sites" && { THIRDWEB_CLIENT_ID: client }),
           ...(name === "Shop" && (id === "UC-01h" || looking || buying || journey) && { LOCAL_PICTURE: "1" }),
           ...(gate && { WRITE_PORT: String(extra[0]), SPLIT_PORT: String(extra[1]), ...((buying || trade) && { PURCHASE: "1" }),
-            ...(trade && { TRADES: String(tradeCases[trade].trades), PUBLICATIONS: String(tradeCases[trade].publications), GATEWAY_PORT: String(gatewayPort) }) }) };
+            ...(trade && { TRADES: String(tradeCases[trade].trades), PUBLICATIONS: String(tradeCases[trade].publications), GATEWAY_PORT: String(gatewayPort),
+              // The index of Credits starts after the saved block, so it asks for no public history.
+              ...(tradeCases[trade].end === "credited" && { CREDITS_MANAGER: AMOY_CREDITS_MANAGER, CREDITS_FROM: String(pins.amoy.block + 1) }) }) }) };
       if (name === "Sites") requireFlags(childEnv);
       const child = spawn(...contained(port === undefined ? [] : [port, ...extra], args[0], ...args.slice(1)), {
         cwd: dir, env: childEnv, stdio: ["pipe", "pipe", "pipe"],

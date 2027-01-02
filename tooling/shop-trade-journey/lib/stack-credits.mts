@@ -2,7 +2,7 @@ import { encodeAbiParameters, isAddressEqual, keccak256, pad, recoverMessageAddr
 import { contracts, envelope, exactCall, one, same, type Terms } from "./amoy-intent.mts";
 import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
 import { issued, type Issued } from "./credits.mts";
-import { bought, firstCopy, reader } from "./stack-accept.mts";
+import { bought, firstCopy, reader, settlement } from "./stack-accept.mts";
 import { requireTrade } from "./stack-intent.mts";
 import { mapping, type Rpc } from "./stack-store.mts";
 import { hex, pins, type Read } from "./stack-cache.mts";
@@ -61,6 +61,10 @@ export function creditSlotsProblem(rows: [Read, unknown][]) {
 /** What A pays for each item: 1 MANA is 25 cents at the local rate, and the node rounds each item up to whole Credits of 10 cents.
  * So two items cost 6 Credits, where 2 MANA at once would be 5. The 2% below is not in it. */
 const centsEach = 30;
+/** What the local mock card gives A, once. Both cases cost less, and leave it some. */
+export const creditTopup = "10";
+/** The three writes of a payment with Credits, beside the relay's. */
+export const creditPaths = { card: "/credits/topup/mock-card", batch: "/shop-api/v1/credit-authorizations/batch", submitted: "/shop-api/v1/credit-authorizations/submitted" } as const;
 /** The node signs 2% over the price (`DEFAULT_ORACLE_BUFFER_BPS`). The contract takes only the price. */
 const signedEach = one * 102n / 100n;
 /** How long a credit lasts (`DEFAULT_TTL_SECONDS`). */
@@ -100,6 +104,7 @@ export function oneCredit({ account, signer, items }: { account: Hex; signer: He
       requireTrade(isAddressEqual(await recoverMessageAddress({ message: { raw: creditHash(account, credit) }, signature }), signer));
       kept = credit;
       phase = "issued";
+      return credit;
     },
     use(): Issued {
       move("issued");
@@ -159,7 +164,7 @@ export async function creditState(read: Rpc, t: Terms, relay: Hex, creator: Hex,
     requireTrade(BigInt(String(await read("eth_getTransactionCount", [relay, tag]))) === BigInt(sent));
   const height = String(await read("eth_blockNumber", []));
   requireTrade(height === before);
-  return { marketIndex: t.marketIndex, rates: { collector, fee, payee: creator, funds }, height: BigInt(height),
+  return { marketIndex: t.marketIndex, rates: { ...settlement(collector, fee, 0n, creator), funds }, height: BigInt(height),
     balance: BigInt(String(await read("eth_getBalance", [relay, "latest"]))) };
 }
 
