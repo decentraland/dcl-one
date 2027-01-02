@@ -384,6 +384,29 @@ describe("the LAND that B sells to an email account", () => {
     await assert.rejects(run(), /B's offer may still be open/);
     assert.match(notes.join(" "), /My offers and take it down by hand/);
   });
+  it("has B's offer accepted only once two blocks have passed since the offer started", async () => {
+    const times = [100, 112, 124, 136];
+    let newest = 0, waited = 0;
+    const getBlock = async ({ blockNumber }: { blockNumber?: bigint } = {}) => {
+      const at = Number(blockNumber ?? BigInt(newest));
+      return { number: BigInt(at), timestamp: BigInt(times[at]!) };
+    };
+    const b = { wallet: { signed: [{ contract: SEPOLIA.marketplace, message: { checks: { effective: "113" } } }] } };
+    const steps = emailAccept.steps({ gas: true, chain: { getBlock }, b, a: { wallet: {}, page: {} } } as unknown as Context);
+    const at = steps.findIndex((s) => s.name === "Two blocks have passed since B's offer started");
+    assert.match(steps[at - 1]!.name, /^B offers 1 MANA/);
+    assert.match(steps[at + 1]!.name, /^A accepts B's offer/);
+    const wait = async <T,>(_what: string, look: () => Promise<T | undefined>) => {
+      for (; newest < times.length; newest++, waited++) {
+        const found = await look();
+        if (found !== undefined) return found;
+      }
+      throw new Error("Timed out");
+    };
+    // The block of 124 is the first that takes it, and the one of 136 makes a node one block behind take it too.
+    assert.equal(await steps[at]!.run({ wait } as never), "The second one came 23 s after the offer's start time");
+    assert.equal(waited, 3);
+  });
   it("leaves no rental listing of B behind when the email account never rents it", async () => {
     for (const rented of [false, true]) {
       const { c, x, wallet, counts, calls } = onSepolia();
@@ -447,7 +470,7 @@ describe("the LAND that B sells to an email account", () => {
       assert.equal(await run(), 148 - 113);
       assert.equal(tries(), 5);
     }
-    for (const starts of [[], ["113", "114"], [undefined], ["0"], ["soon"]]) await assert.rejects(context(starts, [88, 200, 212]).run(), /one listing with a start time/);
+    for (const starts of [[], ["113", "114"], [undefined], ["0"], ["soon"]]) await assert.rejects(context(starts, [88, 200, 212]).run(), /one listing or offer with a start time/);
   });
   it("is bought with a permission of exactly its price, which goes first only if it is missing", async (t) => {
     t.mock.method(globalThis, "fetch", async (url: string) => Response.json(String(url).includes("/bids?") ? { data: { results: [] } } : { data: [{ nft: { tokenId: "7", owner: SIGNER } }], total: 1 }));

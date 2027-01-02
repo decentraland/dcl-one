@@ -6,6 +6,7 @@ import { SEPOLIA_LAND, SEPOLIA_MASKS } from "./contracts.mts";
 import { Waiting, type StepTools } from "./evidence.mts";
 import { loopbackAnvil } from "./funding.mts";
 import { SEPOLIA } from "./places.mts";
+import { pressNow } from "./presses.mts";
 import { maskAddresses } from "./report.mts";
 import { PAGE_MS, type Context, type Person, type Scenario } from "./scenarios.mts";
 import { buyButton, priceIn, landReadTo, shopApi, tokenUrl, type Token } from "./shop.mts";
@@ -78,12 +79,12 @@ export async function tryOldPurchase(x: Person, s: StepTools, repriced: boolean,
     if (wallet.wanted.length !== start) return;
     if (id === approve) s.permission();
     pressed.add(id);
-    await button.click({ timeout: 5000 });
+    await (land ? pressNow(button, { timeout: 5000 }) : button.click({ timeout: 5000 }));
   };
   try {
     if (wearable && land) {
       await land("wearable-buy");
-      await buyButton(page).click({ timeout: 5000 });
+      await pressNow(buyButton(page), { timeout: 5000 });
     } else if (land) await press("land-buy");
     const until = Date.now() + PAGE_MS;
     while (Date.now() < until) {
