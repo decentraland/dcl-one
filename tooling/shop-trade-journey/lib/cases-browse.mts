@@ -9,7 +9,7 @@ import { Waiting, type StepTools } from "./evidence.mts";
 
 type NftRow = { nft: { name: string; contractAddress: string; tokenId: string; itemId?: string | null; owner: string } };
 /** What is on sale and the lists show: they leave out the emotes for two. */
-const LISTED = "isOnSale=true&first=200&includeSocialEmotes=false";
+export const LISTED = "isOnSale=true&first=200&includeSocialEmotes=false";
 const looks = { a: "looks around" };
 const anyone = { roles: looks, signedOut: ["a" as const] };
 const opens = (x: Person, c: Context, path: string) => x.page.goto(`${c.sites}/shop/${path}`);

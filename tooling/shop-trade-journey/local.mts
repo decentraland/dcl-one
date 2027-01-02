@@ -25,7 +25,8 @@ try {
     const journey = id === "UC-11b" || id === "UC-18a" ? id : undefined;
     const trade = journey ?? (id === "--prove-11b" ? "UC-11b" : id === "--prove-18a" ? "UC-18a" : undefined);
     const proof = id === "--prove-relay" || buying || !!trade;
-    if ((!proof && id !== "UC-01h") || !exclusions || process.argv.length !== 6) throw Error();
+    const looking = id === "UC-35a";
+    if ((!proof && !looking && id !== "UC-01h") || !exclusions || process.argv.length !== 6) throw Error();
     stage = "platform";
     if (process.platform === "linux") await checkWall().catch(error => { console.error(error.message); throw error; });
     else profile();
@@ -64,7 +65,7 @@ try {
       const childEnv = { ...env, SHOP_LOCAL_REVISION: revision, PORT: "0", HOST: "127.0.0.1", READ_PORT: String(port ?? ""),
           ...(name === "Sites" && { FEATURE_FLAGS_URL: flagsSource }),
           ...(client && name === "Sites" && { THIRDWEB_CLIENT_ID: client }),
-          ...(name === "Shop" && (id === "UC-01h" || buying || journey) && { LOCAL_PICTURE: "1" }),
+          ...(name === "Shop" && (id === "UC-01h" || looking || buying || journey) && { LOCAL_PICTURE: "1" }),
           ...(gate && { WRITE_PORT: String(extra[0]), SPLIT_PORT: String(extra[1]), ...((buying || trade) && { PURCHASE: "1" }),
             ...(trade && { TRADES: "1", GATEWAY_PORT: String(gatewayPort) }) }) };
       if (name === "Sites") requireFlags(childEnv);
@@ -110,7 +111,7 @@ try {
     stage = id;
     const login = client ? emailSession(local, port, client) : undefined;
     try {
-      await visit(life, store, port, step => { stage = id + " step " + step; }, login, journey && { id: journey, api, revision });
+      await visit(life, store, port, step => { stage = id + " step " + step; }, login, journey && { id: journey, api, revision }, looking);
     } finally {
       if (client) console.log("mainnet balance refused ×" + local.refused);
       console.log("local thumbnail stand-in ×" + local.pictures);
