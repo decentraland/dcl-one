@@ -8876,6 +8876,10 @@
           "kind": "directory"
         },
         {
+          "name": "static-error-pages.ts",
+          "kind": "regular"
+        },
+        {
           "name": "status",
           "kind": "directory"
         },

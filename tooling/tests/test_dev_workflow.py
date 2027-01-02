@@ -723,7 +723,8 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                     develop = 'nix develop' if shell == 'default' else f'nix develop .#{shell}'
                     key = 'nix-store-${{ runner.os }}-${{ runner.arch }}-' + shell + '-'
                     self.assertTrue(snapshot.startswith('uses: nix-community/cache-nix-action@'), name)
-                    self.assertIn('primary-key: ' + key + "${{ hashFiles('flake.nix', 'flake.lock', ", snapshot)
+                    primary = key + 'inputs-' if shell == 'web' else key
+                    self.assertIn('primary-key: ' + primary + "${{ hashFiles('flake.nix', 'flake.lock', ", snapshot)
                     self.assertIn('restore-prefixes-first-match: ' + key + '\n', snapshot)
                     # One Rust test shard and the web job's Sites leg save; the other jobs save from every main run.
                     self.assertIn("save: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1'"
@@ -733,6 +734,13 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                     self.assertIn('mkdir -p .cache/nix-roots\n', roots)
                     self.assertIn(develop + ' --profile .cache/nix-roots/env --command true', roots)
                     self.assertIn('nix flake archive --json', roots)
+                    if shell == 'web':
+                        save = next(line.split('save: ', 1)[1] for line in snapshot.splitlines() if 'save: ' in line)
+                        self.assertIn('SAVE_WEB_SNAPSHOT: ' + save, roots)
+                        self.assertIn('if [[ "$SAVE_WEB_SNAPSHOT" == true ]]; then', roots)
+                        self.assertIn('cp flake.nix flake.lock "$inputs/"', roots)
+                        self.assertIn('archive=$(nix flake archive --json --no-write-lock-file "path:$inputs")', roots)
+                        self.assertIn('nix-store --add-root ".cache/nix-roots/${path##*/}" -r "$path"', roots)
                     for command in re.findall(r'nix develop(?: \.#\w+)?', job):
                         self.assertEqual(command, develop, name)
         self.assertEqual(installs, 7)
@@ -1136,6 +1144,34 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                     if 'pnpm --dir apps/sites install' in step]
         self.assertEqual(len(installs), 1)
         self.assertLess(installs[0], steps.index(save))
+
+    def test_sites_contracts_keep_every_check_and_propagate_failures(self):
+        step = jobs()['web'].split('      - name: Check Sites types and generated artifacts\n')[1].split('      - name:')[0]
+        script = textwrap.dedent(step.split('run: |\n')[1])
+        commands = ['typecheck', 'typecheck:scripts', 'gen:schemas:check', 'schemas:honesty:check',
+                    'schemas:dupes:check', 'telemetry:check', 'check:flowmap']
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, body in {
+                'nix': 'echo shell >> log\n[ "$1 $2 $3" = "develop .#web --command" ] || exit 2\nshift 3\nexec "$@"',
+                'pnpm': ('[ "$1 $2" = "--dir apps/sites" ] || exit 2\n'
+                         'echo "$3" >> log\n'
+                         'if [ "$3" = "$FAIL" ]; then exit 7; fi'),
+            }.items():
+                (root / name).write_text('#!/bin/bash\n' + body + '\n')
+                (root / name).chmod(0o755)
+            for fail in ['', *commands]:
+                with self.subTest(fail=fail):
+                    (root / 'log').write_text('')
+                    env = {**os.environ, 'PATH': directory + os.pathsep + os.environ['PATH'], 'FAIL': fail}
+                    result = subprocess.run(['bash', '-e', '-c', script], env=env, cwd=root, timeout=10)
+                    self.assertEqual(result.returncode, 7 if fail else 0)
+                    log = (root / 'log').read_text().splitlines()
+                    self.assertEqual(log[:2], ['shell', 'typecheck'])
+                    if not fail:
+                        self.assertCountEqual(log, ['shell', *commands])
+                    if fail == 'typecheck':
+                        self.assertEqual(log, ['shell', 'typecheck'])
 
 
 class WindowsMetricsWorkflowTest(unittest.TestCase):
