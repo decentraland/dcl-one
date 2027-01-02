@@ -15,6 +15,7 @@ import { NEW_CARDS, newCards } from "./new-cards.mts";
 import { cancelledLocal } from "./cancelled-gate.mts";
 import { BROWSE_WORLD } from "./world-browse.mts";
 import { WORLD_BALANCE } from "./world-balance.mts";
+import { WORLD_CART } from "./world-cart.mts";
 import { WORLD_PAID } from "./world-paid.mts";
 import { WORLD_PURCHASES } from "./world-purchase.mts";
 import { WORLD_CHOICES } from "./world-choice.mts";
@@ -59,7 +60,7 @@ export async function localPaidCases(nodes: Nodes, enabled: boolean, origin: str
   });
 }
 
-const existing: readonly Scenario[] = [...BUY_NEW, ...CART_AND_CREDITS, ...TRADES, ...CREATOR_AND_BELL, ...ON_ETHEREUM, ...LOOKING, ...CANNOT_SIGN, ...WORLD, ...WORLD_PAID.slice(0, 2), ...WORLD_PURCHASES, ...WORLD_BALANCE, BROWSE_WORLD, WORLD_NAME, ...WORLD_CHOICES, ...WORLD_PAID.slice(2)];
+const existing: readonly Scenario[] = [...BUY_NEW, ...CART_AND_CREDITS, ...TRADES, ...CREATOR_AND_BELL, ...ON_ETHEREUM, ...LOOKING, ...CANNOT_SIGN, ...WORLD, ...WORLD_PAID.slice(0, 2), ...WORLD_PURCHASES, ...WORLD_BALANCE, BROWSE_WORLD, WORLD_CART, WORLD_NAME, ...WORLD_CHOICES, ...WORLD_PAID.slice(2)];
 export const CASES: readonly Scenario[] = existing.map(withHats).flatMap((s, i) => {
   const group = s.id.slice(0, 5);
   return existing[i + 1]?.id.startsWith(group) ? [s] : [s, ...[...POLYGON, ...RETRIES, ...CHOICES, ...CANCELLED, ...NEW_CARDS].filter(p => p.id.startsWith(group)).sort((a, b) => a.id.localeCompare(b.id))];
