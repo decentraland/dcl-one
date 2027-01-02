@@ -1089,6 +1089,90 @@ pub(super) async fn mirror_complete(pool: &PgPool, net: ChainNet, chain_id: i64)
         .is_ok_and(|why| why.is_none())
 }
 
+impl NftIndex {
+    /// The rewind of a history that keeps events at or before `to`.
+    pub(super) async fn rewind_tokens(
+        &self,
+        conn: &mut PgConnection,
+        to: i64,
+    ) -> anyhow::Result<()> {
+        // The deleted rows' tokens are refolded from what remains; a token
+        // whose only transfers were reorged out loses its row.
+        let gone: Vec<(String, String)> = sqlx::query_as(
+            "WITH gone AS (DELETE FROM shop.nft_event WHERE network = $1 AND block_number > $2 RETURNING contract_address, token_id) \
+             SELECT DISTINCT contract_address, token_id::text FROM gone",
+        )
+        .bind(self.net.db_name())
+        .bind(to)
+        .fetch_all(&mut *conn)
+        .await?;
+        let (contracts, tokens): (Vec<String>, Vec<String>) = gone.into_iter().unzip();
+        sqlx::query(
+            "DELETE FROM shop.nft n USING UNNEST($2::text[], $3::text[]) AS g(c, t) \
+             WHERE n.network = $1 AND n.contract_address = g.c AND n.token_id = g.t::numeric",
+        )
+        .bind(self.net.db_name())
+        .bind(&contracts)
+        .bind(&tokens)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            "DELETE FROM shop.nft_order o USING UNNEST($2::text[], $3::text[]) AS g(c, t) \
+             WHERE o.network = $1 AND o.contract_address = g.c AND o.token_id = g.t::numeric",
+        )
+        .bind(self.net.db_name())
+        .bind(&contracts)
+        .bind(&tokens)
+        .execute(&mut *conn)
+        .await?;
+        super::legacy_orders::rewind(&mut *conn, self.net, to, &contracts, &tokens).await?;
+        // LAND data is keyed by (token_address, token_id) and folded only for
+        // keys with a remaining document: a key whose documents were all reorged
+        // out would otherwise keep a row past the cursor. The rebuild below
+        // restores the rows of every key that still has one.
+        if self.net == ChainNet::Ethereum {
+            self.rewind_estate_repair(conn, to).await?;
+            sqlx::query(
+                "DELETE FROM shop.land_data l USING UNNEST($1::text[], $2::text[]) AS g(c, t) \
+                 WHERE l.token_address = g.c AND l.token_id = g.t::numeric",
+            )
+            .bind(&contracts)
+            .bind(&tokens)
+            .execute(&mut *conn)
+            .await?;
+        }
+        self.rewind_contracts(conn, to).await
+    }
+
+    async fn rewind_estate_repair(&self, conn: &mut PgConnection, to: i64) -> anyhow::Result<()> {
+        if self.chain_id() == ChainNet::Ethereum.chain_id() {
+            estate_repair::rewind(conn, to).await?;
+        }
+        Ok(())
+    }
+
+    /// What every rewind ends with, once the token rows are gone. The cleared
+    /// marker makes the next fold a rebuild, which also restores the deleted
+    /// keys' rows from their remaining history.
+    async fn rewind_contracts(&self, conn: &mut PgConnection, to: i64) -> anyhow::Result<()> {
+        // Contracts taken in past the rewind are taken in again.
+        sqlx::query("DELETE FROM shop.nft_contract WHERE network = $1 AND walked_from_block > $2")
+            .bind(self.net.db_name())
+            .bind(to)
+            .execute(&mut *conn)
+            .await?;
+        // The bids fold inferred sellers from these transfers: it infers
+        // again the seller of every bid created past the rewind. Every
+        // network's sales walk folds bids.
+        sqlx::query("INSERT INTO shop.bid_seller_recheck (network, from_block) VALUES ($1, $2)")
+            .bind(self.net.db_name())
+            .bind(to)
+            .execute(&mut *conn)
+            .await?;
+        Ok(())
+    }
+}
+
 #[async_trait::async_trait]
 impl ChainIndex for NftIndex {
     fn cursor_only_publication(&self) -> bool {
@@ -1286,69 +1370,47 @@ impl ChainIndex for NftIndex {
     }
 
     async fn rewind(&self, conn: &mut PgConnection, to: i64) -> anyhow::Result<()> {
-        // The deleted rows' tokens are refolded from what remains; a token
-        // whose only transfers were reorged out loses its row.
-        let gone: Vec<(String, String)> = sqlx::query_as(
-            "DELETE FROM shop.nft_event WHERE network = $1 AND block_number > $2 RETURNING contract_address, token_id::text",
+        // A rewind to the start leaves no event, so no token to refold.
+        let keeps: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM shop.nft_event WHERE network = $1 AND block_number <= $2)",
         )
         .bind(self.net.db_name())
         .bind(to)
-        .fetch_all(&mut *conn)
+        .fetch_one(&mut *conn)
         .await?;
-        let (contracts, tokens): (Vec<String>, Vec<String>) = gone.into_iter().unzip();
-        sqlx::query(
-            "DELETE FROM shop.nft n USING UNNEST($2::text[], $3::text[]) AS g(c, t) \
-             WHERE n.network = $1 AND n.contract_address = g.c AND n.token_id = g.t::numeric",
-        )
-        .bind(self.net.db_name())
-        .bind(&contracts)
-        .bind(&tokens)
-        .execute(&mut *conn)
-        .await?;
-        sqlx::query(
-            "DELETE FROM shop.nft_order o USING UNNEST($2::text[], $3::text[]) AS g(c, t) \
-             WHERE o.network = $1 AND o.contract_address = g.c AND o.token_id = g.t::numeric",
-        )
-        .bind(self.net.db_name())
-        .bind(&contracts)
-        .bind(&tokens)
-        .execute(&mut *conn)
-        .await?;
-        super::legacy_orders::rewind(&mut *conn, self.net, to, &contracts, &tokens).await?;
-        // LAND data is keyed by (token_address, token_id) and folded only for
-        // keys with a remaining document: a key whose documents were all reorged
-        // out would otherwise keep a row past the cursor. The rebuild below
-        // restores the rows of every key that still has one.
-        if self.net == ChainNet::Ethereum {
-            if self.chain_id() == ChainNet::Ethereum.chain_id() {
-                estate_repair::rewind(conn, to).await?;
-            }
-            sqlx::query(
-                "DELETE FROM shop.land_data l USING UNNEST($1::text[], $2::text[]) AS g(c, t) \
-                 WHERE l.token_address = g.c AND l.token_id = g.t::numeric",
-            )
-            .bind(&contracts)
-            .bind(&tokens)
-            .execute(&mut *conn)
-            .await?;
+        if keeps {
+            self.rewind_tokens(conn, to).await
+        } else {
+            self.clear(conn, to).await
         }
-        // Contracts taken in past the rewind are taken in again.
-        sqlx::query("DELETE FROM shop.nft_contract WHERE network = $1 AND walked_from_block > $2")
+    }
+
+    /// Every derived row of the network goes, without its keys: a whole
+    /// history holds millions. The next fold is a rebuild, which restores the
+    /// rows of any event left at or before `to`.
+    async fn clear(&self, conn: &mut PgConnection, to: i64) -> anyhow::Result<()> {
+        sqlx::query("DELETE FROM shop.nft_event e WHERE e.network = $1 AND e.block_number > $2")
             .bind(self.net.db_name())
             .bind(to)
             .execute(&mut *conn)
             .await?;
-        // The bids fold inferred sellers from these transfers: it infers
-        // again the seller of every bid created past the rewind. Every
-        // network's sales walk folds bids.
-        sqlx::query("INSERT INTO shop.bid_seller_recheck (network, from_block) VALUES ($1, $2)")
-            .bind(self.net.db_name())
-            .bind(to)
-            .execute(&mut *conn)
-            .await?;
-        // The cleared marker makes the next fold a rebuild, which also
-        // restores the deleted keys' rows from their remaining history.
-        Ok(())
+        for table in [
+            "DELETE FROM shop.nft WHERE network = $1",
+            "DELETE FROM shop.nft_order WHERE network = $1",
+        ] {
+            sqlx::query(table)
+                .bind(self.net.db_name())
+                .execute(&mut *conn)
+                .await?;
+        }
+        super::legacy_orders::clear(&mut *conn, self.net, to).await?;
+        if self.net == ChainNet::Ethereum {
+            self.rewind_estate_repair(conn, to).await?;
+            sqlx::query("DELETE FROM shop.land_data")
+                .execute(&mut *conn)
+                .await?;
+        }
+        self.rewind_contracts(conn, to).await
     }
 
     async fn fold(

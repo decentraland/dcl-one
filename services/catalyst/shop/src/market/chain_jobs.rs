@@ -1905,6 +1905,16 @@ fn visit_projections(
     }
 }
 
+/// The RPC of `net`'s sales accounting; `None` where this process keeps none.
+pub fn sales_rpc_url(state: &MarketplaceState, net: ChainNet) -> Option<String> {
+    let indexes = &state.settings.market.indexes;
+    if indexes.sales_enabled && indexes.serves_mainnet(net) {
+        state.chain_rpc_url(net)
+    } else {
+        None
+    }
+}
+
 /// Schedule accounting alongside listings. Register the matching category
 /// cleanup in expiry dispatch. Both require the same enabled network and RPC.
 fn register_sales(
@@ -1913,10 +1923,7 @@ fn register_sales(
     group: &mut crate::jobs::PeriodicGroup<'_>,
 ) {
     for net in ChainNet::ALL {
-        if state.settings.market.indexes.sales_enabled
-            && state.settings.market.indexes.serves_mainnet(net)
-            && let Some(url) = state.chain_rpc_url(net)
-        {
+        if let Some(url) = sales_rpc_url(state, net) {
             super::sale_history::register_receipt_counter(net);
             let pool = state.pool.clone();
             super::category_jobs::register(jobs, pool, net);

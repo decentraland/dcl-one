@@ -189,6 +189,7 @@ root = [
   "land_authz.index_cursor",
   "shop.chain_cursor",
   "shop.mirror_state",
+  "shop.sale_publication",
   "shop.trades_mirror",
   "social.pulse_authority_generation",
   "worlds.mirror_passes",

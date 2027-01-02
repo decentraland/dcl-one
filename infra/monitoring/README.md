@@ -88,6 +88,16 @@ source and network. Check which consumers are enabled before inferring impact.
 Mirror age measures seconds since the last complete pass, using the freshness budget
 of the mirror's readers.
 
+`CatalystIndexSalesPublicationStale` warns when sales accounting has published
+nothing for 25 minutes, or withholds a network's sales, and stays so for 10
+minutes. It stays silent while the NFT, sales, trade-event or Collections
+index of the network has no fresh publication: those alert on their own, and
+accounting waits for them. Passes that wait for an input count as successful,
+so the job's failure count does not show this. Check the last error of
+`sales-accounting-<network>`. The sales are also withheld during a replay of
+the whole history, which the counter
+`catalyst_index_sales_full_replays_total` records by cause.
+
 `CatalystIndexSalesReceiptsDeferred` warns when the ten-minute rate of
 deferred individual receipt retries stays positive for 15 minutes across a
 cluster's workers on one network. The window spans the five-minute retry

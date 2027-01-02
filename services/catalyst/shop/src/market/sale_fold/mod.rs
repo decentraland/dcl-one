@@ -41,6 +41,10 @@ type Refusal = &'static str;
 /// Limit concurrent response bodies. Keep only decoded evidence for publication.
 pub(super) const RPC_READS_IN_FLIGHT: usize = 2;
 
+/// How long a pass that replaces published rows may write, which can be the
+/// whole ledger: the limit of its statements ([`chain_walk::cleanup_limits`]).
+const REPLACE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3600);
+
 /// Interrupt reads at the deadline. Once writing, roll back at a safe
 /// boundary instead of interrupting a statement or abandoning COMMIT.
 const PASS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
@@ -1178,6 +1182,11 @@ async fn run_pass(
     } = plan;
     let head = observation.height;
     let to_block = casts::to_u64(to)?;
+    let deadline = if same_history {
+        deadline
+    } else {
+        tokio::time::Instant::now() + REPLACE_TIMEOUT
+    };
     let check = || -> anyhow::Result<()> {
         if ctx.is_cancelled() {
             return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
@@ -1196,6 +1205,9 @@ async fn run_pass(
         committed: false,
     };
     check()?;
+    if !same_history {
+        chain_walk::cleanup_limits(&mut tx).await?;
+    }
     let mut days: Vec<i64> = Vec::new();
     // The block through which `shop.nft_last_sale` holds the ledger. A table
     // without a publication kept for its generation (none yet, its coverage

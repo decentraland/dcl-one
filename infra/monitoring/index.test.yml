@@ -444,6 +444,86 @@ tests:
             exp_annotations:
               summary: 'No worker has finished an item offer refresh for 20m 0s'
 
+  - name: sales accounting falls behind or is withheld while its inputs publish
+    interval: 1m
+    input_series:
+      - series: 'catalyst_index_sales_publication_age_seconds{job="catalyst-index",network="matic"}'
+        values: '0+60x40 0x20'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="nft",network="matic"}'
+        values: '0x60'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="sales",network="matic"}'
+        values: '0x60'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="trade_events",network="matic"}'
+        values: '0x60'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="collections",network="matic"}'
+        values: '0x60'
+      - series: 'catalyst_index_sales_publication_age_seconds{job="catalyst-index",network="ethereum"}'
+        values: 'NaN+0x20 0x40'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="nft",network="ethereum"}'
+        values: '0x60'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="sales",network="ethereum"}'
+        values: '0x60'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="trade_events",network="ethereum"}'
+        values: '0x60'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="collections",network="ethereum"}'
+        values: '0x60'
+    promql_expr_test:
+      - expr: 'sum by (network) (ALERTS{alertname="CatalystIndexSalesPublicationStale",alertstate="firing"})'
+        eval_time: 9m
+        exp_samples: []
+      - expr: 'sum by (network) (ALERTS{alertname="CatalystIndexSalesPublicationStale",alertstate="firing"})'
+        eval_time: 10m
+        exp_samples: [{labels: '{network="ethereum"}', value: 1}]
+      - expr: 'sum by (network) (ALERTS{alertname="CatalystIndexSalesPublicationStale",alertstate="firing"})'
+        eval_time: 21m
+        exp_samples: []
+      - expr: 'sum by (network) (ALERTS{alertname="CatalystIndexSalesPublicationStale",alertstate="firing"})'
+        eval_time: 34m
+        exp_samples: []
+      - expr: 'sum by (network) (ALERTS{alertname="CatalystIndexSalesPublicationStale",alertstate="firing"})'
+        eval_time: 35m
+        exp_samples: [{labels: '{network="matic"}', value: 1}]
+      - expr: 'sum by (network) (ALERTS{alertname="CatalystIndexSalesPublicationStale",alertstate="firing"})'
+        eval_time: 41m
+        exp_samples: []
+
+  - name: sales accounting that waits for an input leaves the warning to that input
+    interval: 1m
+    input_series:
+      - series: 'catalyst_index_sales_publication_age_seconds{job="catalyst-index",network="matic"}'
+        values: 'NaN+0x60'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="nft",network="matic"}'
+        values: 'NaN+0x30 0x30'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="sales",network="matic"}'
+        values: '0x60'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="trade_events",network="matic"}'
+        values: '0x60'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="collections",network="matic"}'
+        values: '0x60'
+      - series: 'catalyst_index_sales_publication_age_seconds{job="catalyst-index",network="ethereum"}'
+        values: '0+60x60'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="nft",network="ethereum"}'
+        values: '0+60x60'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="sales",network="ethereum"}'
+        values: '0x60'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="trade_events",network="ethereum"}'
+        values: '0x60'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="collections",network="ethereum"}'
+        values: '0x60'
+    promql_expr_test:
+      - expr: 'sum by (network) (ALERTS{alertname="CatalystIndexSalesPublicationStale",alertstate="firing"})'
+        eval_time: 30m
+        exp_samples: []
+      - expr: 'sum by (network) (ALERTS{alertname="CatalystIndexSalesPublicationStale",alertstate="firing"})'
+        eval_time: 40m
+        exp_samples: []
+      - expr: 'sum by (network) (ALERTS{alertname="CatalystIndexSalesPublicationStale",alertstate="firing"})'
+        eval_time: 41m
+        exp_samples: [{labels: '{network="matic"}', value: 1}]
+      - expr: 'sum by (network) (ALERTS{alertname="CatalystIndexSalesPublicationStale",alertstate="firing"})'
+        eval_time: 60m
+        exp_samples: [{labels: '{network="matic"}', value: 1}]
+
   - name: repeated deferred receipts across a handover, a single burst and recovery
     interval: 1m
     input_series:

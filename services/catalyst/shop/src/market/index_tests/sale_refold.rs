@@ -102,6 +102,87 @@ async fn assert_same_accounting(candidate: &PgPool, reference: &PgPool) {
     }
 }
 
+/// A ledger takes longer to delete than the pool lets a statement run, and
+/// than a pass may take. The replay finishes, and holds back no input.
+#[tokio::test]
+async fn a_full_replay_outlasts_the_limits_of_a_pass() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let net = ChainNet::Matic;
+    let first = Deployments::mainnet(net).start + 1000;
+    let tip = first + 4;
+    let chain = FakeChain::new(tip + 4, vec![], 1000, 100);
+    let url = serve(chain.clone()).await;
+    let st = state_over(db.pool.clone(), &url, index_settings(100, 100), false);
+    let rpc = Rpc::at(&st.http, &url);
+    seed(&db.pool, &chain, first, 4).await;
+    sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+    let ledger = economic_rows(&db.pool, "sale_payment").await;
+    assert_eq!(ledger.len(), 4);
+    for setup in [
+        "CREATE FUNCTION shop.slow_test_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF current_setting('lock_timeout') <> '1min' THEN
+                 RAISE EXCEPTION 'lock_timeout is %', current_setting('lock_timeout');
+             END IF;
+             PERFORM pg_sleep(2);
+             RETURN NULL;
+         END $$",
+        "CREATE TRIGGER slow_test_delete BEFORE DELETE ON shop.sale_execution
+             FOR EACH STATEMENT EXECUTE FUNCTION shop.slow_test_delete()",
+        "CREATE TRIGGER slow_test_delete BEFORE DELETE ON shop.nft_last_sale
+             FOR EACH STATEMENT EXECUTE FUNCTION shop.slow_test_delete()",
+        // As a rebuild of this input leaves it.
+        "UPDATE shop.chain_cursor SET sale_input_epoch = gen_random_uuid() WHERE indexer = 'nft'",
+    ] {
+        sqlx::query(setup).execute(&db.pool).await.unwrap();
+    }
+    let short = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(
+            db.pool
+                .connect_options()
+                .as_ref()
+                .clone()
+                .options([("statement_timeout", "1500ms")]),
+        )
+        .await
+        .unwrap();
+    let mut replay = Box::pin(sale_fold::pass(&short, &rpc, net));
+    let meanwhile = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database()
+                 AND wait_event = 'PgSleep')",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        sqlx::query(
+            "UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()), last_block = last_block + 1,
+                 last_block_hash = $1, folded_block = folded_block + 1, sale_verified_through = last_block + 1 WHERE indexer = 'sales'",
+        )
+        .bind(chain.hash_of(tip + 1))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    };
+    tokio::select! {
+        result = &mut replay => panic!("the replay ended before an input published: {result:?}"),
+        () = meanwhile => {}
+    }
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(301)).await;
+    tokio::time::resume();
+    replay.await.unwrap();
+    assert_eq!(economic_rows(&db.pool, "sale_payment").await, ledger);
+    short.close().await;
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn version_linked_refold_matches_a_full_replay_after_a_sale_moves_days() {
     let Some(candidate) = ScratchDb::create().await else {

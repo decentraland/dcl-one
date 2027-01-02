@@ -10581,7 +10581,13 @@ pool's ordinary idle limit. SQL can still hold a transaction ID while account
 listings wait for older transactions to finish. Lease loss, shutdown or the
 five-minute deadline interrupt preparation. Once writing, the worker checks
 for cancellation and timeout between phases and validates its lease generation
-before commit. It lets an in-flight statement or commit finish.
+before commit. It lets an in-flight statement or commit finish. A pass that
+replaces published rows can delete the whole ledger. From the start of its
+writes it has an hour, with the statement and lock limits of an index's
+cleanup (see *Rebuild* under "Market chain index cursors"). If its process
+stops meanwhile, the delete can go on and hold back the next owner's pass, as
+described there. The inputs keep publishing during the pass. A change to what
+they had published aborts it.
 After a batch refusal, the worker starts individual
 receipt retries only within the first 120 seconds of evidence preparation.
 Hashes deferred past that budget remain unread for the five-minute retry path.
@@ -11784,8 +11790,51 @@ pass claims the projection again and acts.
   3. restarts the cursor there, bound to the chain it proved and out of
      quarantine, and drops the projection's recovery points.
 
-  It then walks and folds again; the other network and the other
-  projections are untouched. Trade events also drop their derived verdict
+  The cleanup raises `statement_timeout` to 3,600 s for its transaction, as
+  the folds do, and waits at most 60 s for a lock. So does the recovery from a
+  reorg. NFT deletes its rows by network, without reading back their keys; a
+  recovery that leaves none of its events does the same.
+
+  A pass that stops, or loses its lease, does not stop the statement that it
+  sent, while its process keeps the connection. PostgreSQL can go on with it
+  for up to 3,600 s, with its locks. For NFT and sales these include the
+  cursor row, so the next owner cannot claim the projection: its passes log
+  "claiming the projection on the lease's session" with a lock timeout. Find
+  the session that holds the row:
+
+  ```sql
+  SELECT a.pid, a.client_addr, now() - a.xact_start AS age, a.state, left(a.query, 80) AS query
+    FROM shop.chain_cursor c JOIN pg_stat_activity a ON a.backend_xid = c.xmax
+   WHERE c.indexer = '<indexer>' AND c.network = '<network>';
+  ```
+
+  The other indexes delete before they lock that row, so the next owner
+  claims. Its own cleanup then waits for the old one and fails after 60 s.
+  Its passes log "the projection's cleanup for its rebuild", or "undoing the
+  reorged range" in a recovery, with a lock timeout. An abandoned cleanup also
+  keeps the rows of `shop.notification_cursor` that it rewound. The producers
+  of those notifications wait for it: their notices are late, not lost. So
+  does a cleanup of another index that rewinds the same producer, and its log
+  names only the lock timeout. While such a pass waits,
+  find the session it waits for:
+
+  ```sql
+  SELECT left(w.query, 60) AS waiting, b.pid, b.client_addr, now() - b.xact_start AS age,
+         b.state, left(b.query, 80) AS query
+    FROM pg_stat_activity w CROSS JOIN LATERAL unnest(pg_blocking_pids(w.pid)) AS blocker(pid)
+    JOIN pg_stat_activity b ON b.pid = blocker.pid
+   WHERE w.datname = current_database() AND w.wait_event_type = 'Lock';
+  ```
+
+  Only the holder of the lease claims and cleans up. If its passes keep
+  failing and the same `pid` stays, the owner of that session is gone. Cancel
+  the statement with `SELECT pg_cancel_backend(<pid>);`, as the same role or
+  as one with `pg_signal_backend`. PostgreSQL rolls the whole cleanup back and
+  the rebuild request stays, so the new owner's next pass starts the cleanup
+  again.
+
+  After the cleanup, the index walks and folds again; the other network and
+  the other projections are untouched. Trade events also drop their derived verdict
   rows, so every digest is settled again from the stored trades (see "Shop
   trade verdicts").
 

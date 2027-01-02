@@ -254,9 +254,7 @@ async fn visible_readiness_on(conn: &mut PgConnection, net: ChainNet) -> sqlx::R
 }
 
 /// Deletes `net`'s orders of the tokens (`contracts[i]`, `tokens[i]`) a
-/// rewind to `to` deleted events of, and lowers the book's marker to `to`
-/// with no hash, in the rewind's transaction: the book does not stand until
-/// a new private build covers the surviving branch.
+/// rewind to `to` deleted events of, in the rewind's transaction.
 pub async fn rewind(
     conn: &mut PgConnection,
     net: ChainNet,
@@ -264,6 +262,32 @@ pub async fn rewind(
     contracts: &[String],
     tokens: &[String],
 ) -> sqlx::Result<()> {
+    unmark(conn, net, to).await?;
+    sqlx::query(
+        "DELETE FROM shop.legacy_order o USING UNNEST($2::text[], $3::text[]) AS g(c, t) \
+         WHERE o.network = $1 AND o.contract_address = g.c AND o.token_id = g.t::numeric",
+    )
+    .bind(net.db_name())
+    .bind(contracts)
+    .bind(tokens)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// [`rewind`] for a rewind that deletes every order of `net`.
+pub(super) async fn clear(conn: &mut PgConnection, net: ChainNet, to: i64) -> sqlx::Result<()> {
+    unmark(conn, net, to).await?;
+    sqlx::query("DELETE FROM shop.legacy_order WHERE network = $1")
+        .bind(net.db_name())
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// Lowers the book's marker to `to` with no hash: the book does not stand
+/// until a new private build covers the surviving branch.
+async fn unmark(conn: &mut PgConnection, net: ChainNet, to: i64) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE shop.legacy_order_cursor SET folded_through = LEAST(folded_through, $2), through_hash = NULL WHERE network = $1",
     )
@@ -275,15 +299,6 @@ pub async fn rewind(
         "UPDATE shop.legacy_order_rebuild SET anchor_hash = '' WHERE network = $1 AND phase <> 'cleanup'",
     )
     .bind(net.db_name())
-    .execute(&mut *conn)
-    .await?;
-    sqlx::query(
-        "DELETE FROM shop.legacy_order o USING UNNEST($2::text[], $3::text[]) AS g(c, t) \
-         WHERE o.network = $1 AND o.contract_address = g.c AND o.token_id = g.t::numeric",
-    )
-    .bind(net.db_name())
-    .bind(contracts)
-    .bind(tokens)
     .execute(&mut *conn)
     .await?;
     Ok(())
