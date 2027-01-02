@@ -613,8 +613,20 @@ def external_shard(environ):
     return index == int(chosen), f"{int(chosen)}/{total}"
 
 
+def mandatory_inventory():
+    # Both other Linux jobs still verify the entire inventory. On the first
+    # job these four test libraries otherwise link just before the timed tests.
+    if (os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+            and os.environ.get("RUNNER_OS") == "Linux" and os.environ.get("CATALYST_TEST_SHARD") == "1/3"
+            and os.environ.get(EXTERNAL_SHARD) == "1"):
+        duplicate = {("catalyst_jobs", "lib"), ("catalyst_worlds", "lib"),
+                     ("catalyst_storage", "lib"), ("catalyst_config", "lib")}
+        return {target: names for target, names in MANDATORY_ARCHIPELAGO.items() if target not in duplicate}
+    return MANDATORY_ARCHIPELAGO
+
+
 def external_targets():
-    return set(MANDATORY_ARCHIPELAGO) | {(target, kind) for target, kind, _ in EXTERNAL}
+    return set(mandatory_inventory()) | {(target, kind) for target, kind, _ in EXTERNAL}
 
 
 def build_external():
@@ -654,7 +666,7 @@ def check_external():
     targets = {kind: artifact_targets(output, {target for target, selected_kind in selected
                                               if selected_kind == kind}, kind=kind)
                for kind in {kind for _, kind in selected}}
-    for (target, kind), names in MANDATORY_ARCHIPELAGO.items():
+    for (target, kind), names in mandatory_inventory().items():
         require(target in targets[kind], f"missing provisioned {kind} target: {target}")
         # The broad runner executes these normally; guard their presence without a second run.
         check_executable(names, targets[kind][target], f"mandatory {target} corpus/transitions")
