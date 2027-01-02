@@ -12,7 +12,7 @@ use bevy::{
     tasks::{IoTaskPool, Task},
 };
 use dcl_types::interface::CrdtType;
-use ipfs::{ipfs_path::IpfsPath, IpfsAssetServer, IpfsIo};
+use ipfs::{ipfs_path::IpfsPath, EntityDefinitionJson, IpfsAssetServer, IpfsIo};
 use multihash_codetable::MultihashDigest;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -2074,8 +2074,8 @@ fn content_base(lambdas: &str) -> Option<String> {
         .map(|catalyst| format!("{catalyst}/content/contents/"))
 }
 
-/// One catalyst POST for a chunk of ids, reported per item: Ok(Some) found, Ok(None)
-/// authoritatively absent, Err a chunk-wide transport/parse failure.
+/// One catalyst POST for a chunk of ids, reported per item: Ok(Some) found, Ok(None) left out of
+/// the answer, Err a chunk-wide transport/parse failure.
 async fn fetch_profiles(
     lambdas: String,
     addresses: Vec<Address>,
@@ -2289,9 +2289,9 @@ pub async fn get_default_look(
     fetch_catalyst_profile_by_id(lambdas_url(), format!("default{index}"), ipfs).await
 }
 
-/// Resolve one profile from the centralized catalyst without the engine cache (used at login,
-/// before any player entities exist). Ok(None) means the catalyst authoritatively has no
-/// profile, so callers can tell "no profile" from "couldn't fetch".
+/// Resolve one profile from the centralized catalyst without the engine cache. Ok(None) means
+/// that the lambdas' answer left it out: no profile, or a lookup of theirs that failed.
+/// [`get_account_profile`] tells the two apart.
 pub async fn get_remote_profile(
     address: Address,
     ipfs: Arc<IpfsIo>,
@@ -2300,6 +2300,109 @@ pub async fn get_remote_profile(
         .await
         .pop()
         .map_or(Ok(None), |(_, result)| result)
+}
+
+/// The profile an account signs in with (before any player entities exist). One that the lambdas
+/// leave out is asked of the content server, so Ok(None) means that it answered that there is none.
+/// A node that reads through to others can say so while one of them does not answer.
+pub async fn get_account_profile(
+    address: Address,
+    ipfs: Arc<IpfsIo>,
+) -> Result<Option<UserProfile>, anyhow::Error> {
+    match get_remote_profile(address, ipfs.clone()).await? {
+        Some(profile) => Ok(Some(profile)),
+        None => fetch_deployed_profile(address, ipfs).await,
+    }
+}
+
+/// How much of a deployed profile's answer is read. The content server serves a profile with up
+/// to 4 MiB of metadata.
+const DEPLOYED_PROFILE_BYTES: usize = 5 * 1024 * 1024;
+
+/// The profile entity active on `address`, from the base-domain catalyst's content server.
+async fn fetch_deployed_profile(
+    address: Address,
+    ipfs: Arc<IpfsIo>,
+) -> Result<Option<UserProfile>, anyhow::Error> {
+    let url = common::base_domain::url(
+        common::base_domain::Service::Catalyst,
+        "/content/entities/active",
+    );
+    debug!("requesting a deployed profile from {url}");
+
+    async {
+        let response = platform::TracedJsonResponse::send(
+            ipfs.client()
+                .post(&url)
+                .timeout(std::time::Duration::from_secs(10))
+                .header("content-type", "application/json")
+                .body(serde_json::json!({ "pointers": [format!("{address:#x}")] }).to_string()),
+        )
+        .await?;
+        if response.status() != StatusCode::OK {
+            anyhow::bail!("bad response: {}", response.discard());
+        }
+        let body = response.prefix(DEPLOYED_PROFILE_BYTES + 1).await?;
+        if body.len() > DEPLOYED_PROFILE_BYTES {
+            anyhow::bail!("the answer is too large");
+        }
+        profile_from_entities(&body, address)
+    }
+    .await
+    .map_err(|e: anyhow::Error| anyhow!("deployed profile fetch from {url}: {e}"))
+}
+
+/// The profile of `address` in an active-entities answer, None when it has none. An entity is as
+/// its owner deployed it, so what the lambdas set is set here: the account (the pointer's,
+/// whatever the metadata says), the emotes, which a deployment must list, and the urn of a body shape
+/// named in the old form. Its snapshots are
+/// file hashes where the lambdas give urls: they are left out, as in a deployment.
+fn profile_from_entities(
+    body: &[u8],
+    address: Address,
+) -> Result<Option<UserProfile>, anyhow::Error> {
+    let entities: Vec<EntityDefinitionJson> = serde_json::from_slice(body)?;
+    if entities.is_empty() {
+        return Ok(None);
+    }
+    let is_account = |pointer: &String| pointer.as_h160() == Some(address);
+    let mut metadata = entities
+        .into_iter()
+        .find(|entity| entity.pointers.iter().any(is_account))
+        .ok_or_else(|| anyhow!("no entity of the account in the answer"))?
+        .metadata
+        .ok_or_else(|| anyhow!("the profile entity came without its metadata"))?;
+    let avatars = metadata
+        .get_mut("avatars")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or_else(|| anyhow!("the profile entity lists no avatars"))?;
+    // an entity without an avatar holds nothing a new profile would replace
+    let Some(profile) = avatars.first_mut() else {
+        return Ok(None);
+    };
+    if let Some(profile) = profile.as_object_mut() {
+        for key in ["ethAddress", "userId"] {
+            profile.insert(key.to_owned(), format!("{address:#x}").into());
+        }
+    }
+    if let Some(avatar) = profile
+        .get_mut("avatar")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        avatar.remove("snapshots");
+        let body = avatar.get("bodyShape").and_then(|shape| shape.as_str());
+        if let Some(body) = body.and_then(|shape| shape.strip_prefix("dcl://base-avatars/")) {
+            let urn = format!("urn:decentraland:off-chain:base-avatars:{body}");
+            avatar.insert("bodyShape".to_owned(), urn.into());
+        }
+    }
+    let mut content: SerializedProfile = serde_json::from_value(profile.take())?;
+    content.avatar.emotes.get_or_insert_default();
+    Ok(Some(UserProfile {
+        version: content.version as u32,
+        content,
+        base_url: content_base(&lambdas_url()).unwrap_or_default(),
+    }))
 }
 
 fn apply_avatar_patch(profile: &mut UserProfile, set_avatar: &SetAvatarData) {
@@ -2842,6 +2945,100 @@ mod tests {
             found[0].1.as_ref().unwrap().base_url,
             "https://peer.example/content/contents/"
         );
+    }
+
+    /// An active-entities answer with the profile entity of `pointer`.
+    fn profile_entity(pointer: Address, metadata: serde_json::Value) -> Vec<u8> {
+        serde_json::json!([{
+            "version": "v3", "id": "bafkreiprofile", "type": "profile", "timestamp": 1,
+            "pointers": [format!("{pointer:#x}")], "content": [], "metadata": metadata,
+        }])
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn an_edit_of_a_profile_read_from_its_entity_keeps_every_other_key() {
+        let address = Address::repeat_byte(7);
+        let mut deployed_avatar = serde_json::json!({
+            "name": "before", "version": 12, "hasClaimedName": true,
+            "ethAddress": "0x0000000000000000000000000000000000000001",
+            "description": "hello", "muted": ["0x0000000000000000000000000000000000000002"],
+            "keyOfAnotherClient": {"nested": [1, null]},
+            "avatar": {
+                "bodyShape": "body:a", "wearables": ["shoes"],
+                "snapshots": {"face256": "bafkreiface"},
+                "keyOfAnotherClient": "kept",
+            },
+        });
+        let answer = profile_entity(
+            address,
+            serde_json::json!({ "avatars": [deployed_avatar.clone()] }),
+        );
+        let profile = profile_from_entities(&answer, address).unwrap().unwrap();
+        assert_eq!(profile.version, 12);
+        assert_eq!(profile.base_url, content_base(&lambdas_url()).unwrap());
+
+        let mut saves = Saves::new();
+        *saves.current() = deployed(profile);
+        let _reply = saves.edit(patch("after", ""));
+        let submitted = saves.submit().profile;
+
+        deployed_avatar["name"] = "after".into();
+        deployed_avatar["version"] = 13.into();
+        deployed_avatar["ethAddress"] = format!("{address:#x}").into();
+        deployed_avatar["userId"] = format!("{address:#x}").into();
+        let avatar = deployed_avatar["avatar"].as_object_mut().unwrap();
+        avatar.insert("name".to_owned(), "after".into());
+        // hashes are not shown and not deployed; a deployment must list its emotes
+        avatar.remove("snapshots");
+        avatar.insert("emotes".to_owned(), serde_json::json!([]));
+        assert_eq!(
+            serde_json::to_value(&submitted.content).unwrap(),
+            deployed_avatar
+        );
+    }
+
+    #[test]
+    fn only_an_answer_without_a_profile_reads_as_none() {
+        let address = Address::repeat_byte(7);
+        let read = |body: &[u8]| profile_from_entities(body, address);
+        let entity = |metadata| profile_entity(address, metadata);
+
+        assert!(read(b"[]").unwrap().is_none());
+        assert!(read(&entity(serde_json::json!({ "avatars": [] })))
+            .unwrap()
+            .is_none());
+        for unreadable in [
+            b"".to_vec(),
+            b"{}".to_vec(),
+            entity(serde_json::Value::Null),
+            entity(serde_json::json!({})),
+            entity(serde_json::json!({ "avatars": ["profile"] })),
+            profile_entity(
+                Address::repeat_byte(8),
+                serde_json::json!({ "avatars": [profile(1, "another").content] }),
+            ),
+        ] {
+            assert!(
+                read(&unreadable).is_err(),
+                "{}",
+                String::from_utf8_lossy(&unreadable)
+            );
+        }
+    }
+
+    #[test]
+    fn a_body_shape_named_in_the_old_form_reads_as_its_urn() {
+        let address = Address::repeat_byte(7);
+        let urn = "urn:decentraland:off-chain:base-avatars:BaseMale";
+        for deployed in ["dcl://base-avatars/BaseMale", urn] {
+            let mut old = profile(1, "old").content;
+            old.avatar.body_shape = Some(deployed.to_owned());
+            let answer = profile_entity(address, serde_json::json!({ "avatars": [old] }));
+            let read = profile_from_entities(&answer, address).unwrap().unwrap();
+            assert_eq!(read.content.avatar.body_shape.as_deref(), Some(urn));
+        }
     }
 
     #[test]

@@ -375,7 +375,7 @@ async fn send(
 
 // Native reqwest needs body consumption for reuse; browser fetch manages its connections.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) async fn drain(mut response: reqwest::Response) {
+async fn drain(mut response: reqwest::Response) {
     // Bound error bodies and wall time; small responses return connections to the pool.
     let _ = async_std::future::timeout(Duration::from_secs(1), async {
         let mut bytes = 0;
@@ -390,7 +390,7 @@ pub(crate) async fn drain(mut response: reqwest::Response) {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) async fn drain(_response: reqwest::Response) {}
+async fn drain(_response: reqwest::Response) {}
 
 async fn storage_timeout<T>(
     future: impl std::future::Future<Output = Result<T, String>>,

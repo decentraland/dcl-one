@@ -24,7 +24,6 @@ use wallet::Wallet;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY_DELAY: Duration = Duration::from_secs(2);
 const HOLD_TIMEOUT: Duration = Duration::from_secs(300);
-const MAX_CONFIRM_BODY_BYTES: usize = 1024 * 1024;
 const REFERRAL_PATH: &str = "/v1/referral-progress";
 
 pub(crate) struct ReferralPlugin;
@@ -51,64 +50,6 @@ fn parse_referrer(raw: &str) -> Option<String> {
     let hex = raw.strip_prefix("0x")?;
     (hex.len() == 40 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
         .then(|| raw.to_ascii_lowercase())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-async fn read_capped_body(mut response: reqwest::Response, limit: usize) -> Option<Vec<u8>> {
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if body.len().saturating_add(chunk.len()) > limit {
-            return None;
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Some(body)
-}
-
-#[cfg(target_arch = "wasm32")]
-async fn read_capped_body(response: reqwest::Response, limit: usize) -> Option<Vec<u8>> {
-    let bytes = response.bytes().await.ok()?;
-    (bytes.len() <= limit).then(|| bytes.to_vec())
-}
-
-/// Confirm the catalyst holds no active profile entity for `address`. Fails closed on any error
-/// because `/lambdas/profiles` returns `[]` on lookup errors while `/content/entities/active`
-/// returns 5xx.
-pub(crate) async fn confirm_new(address: &str) -> bool {
-    let catalyst = base_domain::service(Service::Catalyst);
-    confirm_new_at(&catalyst, address, &reqwest_client(), REQUEST_TIMEOUT).await
-}
-
-async fn confirm_new_at(
-    catalyst: &str,
-    address: &str,
-    client: &reqwest::Client,
-    timeout: Duration,
-) -> bool {
-    let url = format!("{}/content/entities/active", catalyst.trim_end_matches('/'));
-    async_std::future::timeout(timeout, async {
-        let response = client
-            .post(url)
-            .header("accept", "application/json")
-            .header("content-type", "application/json")
-            .body(serde_json::json!({ "pointers": [address] }).to_string())
-            .send()
-            .await
-            .ok()?;
-        if response.status() != reqwest::StatusCode::OK {
-            crate::login::client_login::drain(response).await;
-            return Some(false);
-        }
-        let Some(bytes) = read_capped_body(response, MAX_CONFIRM_BODY_BYTES).await else {
-            return Some(false);
-        };
-        let body: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-        Some(body.as_array().is_some_and(Vec::is_empty))
-    })
-    .await
-    .ok()
-    .flatten()
-    .unwrap_or(false)
 }
 
 #[derive(Clone)]
@@ -514,50 +455,6 @@ mod tests {
         ] {
             assert_eq!(parse_referrer(bad), None, "{bad:?}");
         }
-    }
-
-    #[test]
-    fn confirm_new_requires_200_empty_array() {
-        IoTaskPool::get_or_init(Default::default);
-        let check = |status: u16, body: &'static str| {
-            let (base, server) = mock_server(vec![(status, body)]);
-            let got = bevy::tasks::block_on(IoTaskPool::get().spawn_compat(async move {
-                confirm_new_at(&base, INVITER, &reqwest_client(), REQUEST_TIMEOUT).await
-            }));
-            server.join().unwrap();
-            got
-        };
-        assert!(check(200, "[]"));
-        assert!(!check(200, "[{\"id\":\"bafk\"}]"));
-        assert!(!check(500, "[]"));
-        assert!(!check(404, "[]"));
-        assert!(!check(200, "{}"));
-    }
-
-    #[test]
-    fn confirm_new_rejects_oversized_response_body() {
-        IoTaskPool::get_or_init(Default::default);
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut buf = [0; 4096];
-            let _ = stream.read(&mut buf);
-            let body = format!("[{}]", " ".repeat(MAX_CONFIRM_BODY_BYTES));
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            );
-        });
-        let got = bevy::tasks::block_on(IoTaskPool::get().spawn_compat(async move {
-            confirm_new_at(&base, INVITER, &reqwest_client(), REQUEST_TIMEOUT).await
-        }));
-        let _ = server.join();
-        assert!(!got);
     }
 
     #[test]

@@ -22,7 +22,8 @@ use common::{
     util::{AsH160, TaskCompat, TaskExt},
 };
 use comms::profile::{
-    get_default_look, get_remote_profile, CurrentUserProfile, UserProfile, DEFAULT_LOOKS,
+    get_account_profile, get_default_look, get_remote_profile, CurrentUserProfile, UserProfile,
+    DEFAULT_LOOKS,
 };
 use ipfs::{IpfsAssetServer, IpfsIo};
 use scene_runner::Toaster;
@@ -364,7 +365,7 @@ async fn get_profile_with_retry(
         if attempt > 0 {
             async_std::task::sleep(std::time::Duration::from_secs(2)).await;
         }
-        match get_remote_profile(address, ipfs.clone()).await {
+        match get_account_profile(address, ipfs.clone()).await {
             Ok(maybe_profile) => return Ok(maybe_profile),
             Err(e) => last_error = e.to_string(),
         }
@@ -377,8 +378,7 @@ enum LoginProfile {
     /// On the server.
     Deployed(UserProfile),
     /// Built here for an account with none; deployed on entry, or by the welcome page.
-    /// `confirmed_new` is false if the profile read failed (`default_on_error`), the check was
-    /// skipped (a guest) or the catalyst could not confirm the account has no active entity.
+    /// `confirmed_new` is false if the profile read failed (`default_on_error`).
     New {
         profile: UserProfile,
         confirmed_new: bool,
@@ -390,9 +390,8 @@ async fn login_profile(
     ipfs: std::sync::Arc<IpfsIo>,
     default_on_error: bool,
     pick: Option<NewAccountPick>,
-    confirm_absent: bool,
 ) -> Result<LoginProfile, String> {
-    let absent = match get_profile_with_retry(root_address, ipfs.clone()).await {
+    let confirmed_new = match get_profile_with_retry(root_address, ipfs.clone()).await {
         Ok(Some(profile)) => return Ok(LoginProfile::Deployed(profile)),
         Ok(None) => true,
         Err(error) if default_on_error => {
@@ -401,16 +400,8 @@ async fn login_profile(
         }
         Err(error) => return Err(error),
     };
-    let address = format!("{root_address:#x}");
-    let confirmed =
-        async { absent && confirm_absent && crate::referral::confirm_new(&address).await };
-    let (profile, confirmed_new) = bevy::tasks::futures_lite::future::zip(
-        new_account_profile(root_address, ipfs, pick),
-        confirmed,
-    )
-    .await;
     Ok(LoginProfile::New {
-        profile,
+        profile: new_account_profile(root_address, ipfs, pick).await,
         confirmed_new,
     })
 }
@@ -702,22 +693,14 @@ fn process_login_bridge(
                         guest_account,
                     } = previous_login;
 
-                    let confirm_absent = !guest_account;
-                    let profile = match login_profile(
-                        root_address,
-                        ipfs,
-                        default_on_error,
-                        None,
-                        confirm_absent,
-                    )
-                    .await
-                    {
-                        Ok(profile) => profile,
-                        Err(e) => {
-                            rpc_result_sender.send(Err(e));
-                            return Err(());
-                        }
-                    };
+                    let profile =
+                        match login_profile(root_address, ipfs, default_on_error, None).await {
+                            Ok(profile) => profile,
+                            Err(e) => {
+                                rpc_result_sender.send(Err(e));
+                                return Err(());
+                            }
+                        };
 
                     // the stored key must be exactly 32 bytes
                     let local_wallet = match B256::try_from(ephemeral_key.as_slice())
@@ -745,7 +728,6 @@ fn process_login_bridge(
             }
             SystemApi::LoginNew(default_on_error, code_sender, result_sender) => {
                 let ipfs = ipfas.ipfs().clone();
-                let confirm_absent = true;
                 *login_task = Some(IoTaskPool::get().spawn_compat(async move {
                     let req = init_remote_ephemeral_request().await;
                     let req = match req {
@@ -770,21 +752,14 @@ fn process_login_bridge(
                             }
                         };
 
-                    let profile = match login_profile(
-                        root_address,
-                        ipfs,
-                        default_on_error,
-                        None,
-                        confirm_absent,
-                    )
-                    .await
-                    {
-                        Ok(profile) => profile,
-                        Err(e) => {
-                            result_sender.send(Err(e));
-                            return Err(());
-                        }
-                    };
+                    let profile =
+                        match login_profile(root_address, ipfs, default_on_error, None).await {
+                            Ok(profile) => profile,
+                            Err(e) => {
+                                result_sender.send(Err(e));
+                                return Err(());
+                            }
+                        };
 
                     Ok((
                         root_address,
@@ -807,7 +782,6 @@ fn process_login_bridge(
                 // produced by whatever sign-in method the user used) — finalize the wallet
                 // from it directly, no auth-server request/poll. Mirrors LoginPrevious.
                 let ipfs = ipfas.ipfs().clone();
-                let confirm_absent = !guest_account;
                 *login_task = Some(IoTaskPool::get().spawn_compat(async move {
                     let (root_address, ephemeral_key, auth) = match parse_auth_identity(&payload) {
                         Ok(parts) => parts,
@@ -817,21 +791,14 @@ fn process_login_bridge(
                         }
                     };
 
-                    let profile = match login_profile(
-                        root_address,
-                        ipfs,
-                        default_on_error,
-                        pick,
-                        confirm_absent,
-                    )
-                    .await
-                    {
-                        Ok(profile) => profile,
-                        Err(e) => {
-                            rpc_result_sender.send(Err(e));
-                            return Err(());
-                        }
-                    };
+                    let profile =
+                        match login_profile(root_address, ipfs, default_on_error, pick).await {
+                            Ok(profile) => profile,
+                            Err(e) => {
+                                rpc_result_sender.send(Err(e));
+                                return Err(());
+                            }
+                        };
 
                     Ok((
                         root_address,
@@ -871,8 +838,7 @@ fn process_login_bridge(
                             return Err(());
                         }
                     };
-                    let profile = match login_profile(root_address, ipfs, false, None, false).await
-                    {
+                    let profile = match login_profile(root_address, ipfs, false, None).await {
                         Ok(profile) => profile,
                         Err(e) => {
                             rpc_result_sender.send(Err(e));
@@ -1212,5 +1178,212 @@ mod tests {
             let index = guest_look_index(&address);
             assert!((1..=DEFAULT_LOOKS).contains(&index), "{index}");
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod profile_read_tests {
+    use super::*;
+    use bevy::{
+        asset::io::memory::{Dir, MemoryAssetReader},
+        platform::collections::HashMap,
+    };
+    use std::{
+        io::{Read, Write},
+        sync::{Arc, Mutex, OnceLock},
+    };
+
+    type Answer = (u16, String);
+
+    /// The answers for one account, each the next request's; the last one stays.
+    #[derive(Default)]
+    struct Account {
+        lambdas: Vec<Answer>,
+        content: Vec<Answer>,
+        asked: Vec<&'static str>,
+    }
+
+    static ACCOUNTS: OnceLock<Mutex<HashMap<String, Account>>> = OnceLock::new();
+
+    /// The catalyst of this test process, where a service override latches once: it answers by the
+    /// account a request names, and 404 to any other request.
+    fn accounts() -> &'static Mutex<HashMap<String, Account>> {
+        ACCOUNTS.get_or_init(|| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let catalyst = format!("http://{}", listener.local_addr().unwrap());
+            common::base_domain::set_services([(
+                common::base_domain::Service::Catalyst,
+                catalyst.as_str(),
+            )])
+            .unwrap();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let stream = stream.unwrap();
+                    std::thread::spawn(move || answer(stream));
+                }
+            });
+            Default::default()
+        })
+    }
+
+    fn next_answer(route: &'static str, named: Option<&str>) -> Option<Answer> {
+        let mut accounts = accounts().lock().unwrap();
+        let account = accounts.get_mut(named?)?;
+        account.asked.push(route);
+        let answers = match route {
+            "lambdas" => &mut account.lambdas,
+            _ => &mut account.content,
+        };
+        Some(match answers.len() {
+            1 => answers[0].clone(),
+            _ => answers.remove(0),
+        })
+    }
+
+    fn answer(mut stream: std::net::TcpStream) -> Option<()> {
+        let mut request = Vec::new();
+        let mut byte = [0];
+        while !request.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).ok()?;
+            request.push(byte[0]);
+        }
+        let head = String::from_utf8_lossy(&request).to_ascii_lowercase();
+        let length = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .map_or(0, |length| length.trim().parse().unwrap());
+        let mut body = vec![0; length];
+        stream.read_exact(&mut body).ok()?;
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+
+        let (route, named) = match head.split(' ').nth(1)? {
+            "/lambdas/profiles" => ("lambdas", &body["ids"][0]),
+            "/content/entities/active" => ("content", &body["pointers"][0]),
+            _ => ("", &body),
+        };
+        let (status, body) = next_answer(route, named.as_str()).unwrap_or((404, String::new()));
+        write!(
+            stream,
+            "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .ok()
+    }
+
+    /// Signs in to a new address the catalyst has these answers for; also what it was asked.
+    async fn sign_in(
+        lambdas: Vec<Answer>,
+        content: impl Fn(Address) -> Vec<Answer>,
+        default_on_error: bool,
+    ) -> (Address, Result<LoginProfile, String>, Vec<&'static str>) {
+        let address = PrivateKeySigner::random().address();
+        let named = format!("{address:#x}");
+        accounts().lock().unwrap().insert(
+            named.clone(),
+            Account {
+                lambdas,
+                content: content(address),
+                ..Default::default()
+            },
+        );
+        let ipfs = IpfsIo::new(
+            false,
+            Box::new(MemoryAssetReader {
+                root: Dir::default(),
+            }),
+            None,
+            Default::default(),
+            1,
+            tokio::sync::mpsc::unbounded_channel().0,
+        );
+        let profile = login_profile(address, Arc::new(ipfs), default_on_error, None).await;
+        let asked = accounts().lock().unwrap().remove(&named).unwrap().asked;
+        (address, profile, asked)
+    }
+
+    fn none() -> Vec<Answer> {
+        vec![(200, "[]".to_owned())]
+    }
+
+    fn entity(address: Address, metadata: serde_json::Value) -> Answer {
+        let entity = serde_json::json!([{
+            "id": "bafkreiprofile", "pointers": [format!("{address:#x}")], "content": [],
+            "metadata": metadata,
+        }]);
+        (200, entity.to_string())
+    }
+
+    /// A profile longer than a mebibyte, as one that mutes many players is.
+    fn deployed(address: Address) -> Answer {
+        let muted = vec![format!("{address:#x}"); 25_000];
+        entity(
+            address,
+            serde_json::json!({ "avatars": [{
+                "name": "Alice", "version": 12, "muted": muted, "avatar": { "wearables": [] },
+            }] }),
+        )
+    }
+
+    #[test]
+    fn a_deployed_profile_the_lambdas_leave_out_is_the_one_signed_in_with() {
+        async_std::task::block_on(platform::compat(async {
+            let (address, profile, asked) =
+                sign_in(none(), |address| vec![deployed(address)], false).await;
+            let Ok(LoginProfile::Deployed(profile)) = profile else {
+                panic!("a new profile would replace the deployed one");
+            };
+            assert_eq!(profile.content.name, "Alice");
+            assert_eq!(profile.version, 12);
+            assert_eq!(profile.content.eth_address, format!("{address:#x}"));
+            assert_eq!(asked, ["lambdas", "content"]);
+        }));
+    }
+
+    #[test]
+    fn an_account_without_a_profile_is_new_after_one_more_request() {
+        async_std::task::block_on(platform::compat(async {
+            let (address, profile, asked) = sign_in(none(), |_| none(), false).await;
+            let Ok(LoginProfile::New {
+                profile,
+                confirmed_new,
+            }) = profile
+            else {
+                panic!("not a new account");
+            };
+            assert!(confirmed_new);
+            assert_eq!(profile.content.name, guest_name(&address));
+            assert_eq!(asked, ["lambdas", "content"]);
+        }));
+    }
+
+    #[test]
+    fn a_sign_in_fails_while_the_content_server_cannot_tell() {
+        let refused = |_| vec![(500, "[]".to_owned())];
+        let too_long = |_| vec![(200, format!("[{}]", " ".repeat(6 * 1024 * 1024)))];
+        let no_metadata = |address| vec![entity(address, serde_json::Value::Null)];
+        async_std::task::block_on(platform::compat(async {
+            // side by side: each waits between its tries
+            let (refused, too_long, no_metadata, defaulted, recovered) = tokio::join!(
+                sign_in(none(), refused, false),
+                sign_in(none(), too_long, false),
+                sign_in(none(), no_metadata, false),
+                sign_in(none(), refused, true),
+                sign_in(none(), |a| [refused(a), vec![deployed(a)]].concat(), false),
+            );
+            for (_, profile, asked) in [refused, too_long, no_metadata] {
+                let error = profile.err().expect("an account that may have a profile");
+                assert!(error.starts_with(PROFILE_FETCH_FAILED), "{error}");
+                assert_eq!(asked, ["lambdas", "content"].repeat(5));
+            }
+            assert!(matches!(
+                defaulted.1,
+                Ok(LoginProfile::New {
+                    confirmed_new: false,
+                    ..
+                })
+            ));
+            assert!(matches!(recovered.1, Ok(LoginProfile::Deployed(_))));
+            assert_eq!(recovered.2, ["lambdas", "content"].repeat(2));
+        }));
     }
 }

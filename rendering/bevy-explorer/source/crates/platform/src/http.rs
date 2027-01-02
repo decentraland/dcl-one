@@ -242,6 +242,18 @@ impl TracedJsonResponse {
         }
         Ok(bytes?)
     }
+
+    /// The [`body_prefix`] of the body, which the trace takes for all of it.
+    pub async fn prefix(self, max: usize) -> Result<Vec<u8>, reqwest::Error> {
+        let body = body_prefix(self.response, max).await;
+        if let Some(mut trace) = self.trace {
+            match &body {
+                Ok(body) => trace.finish(body.len() as u64),
+                Err(_) => trace.fail("Response body error"),
+            }
+        }
+        body
+    }
 }
 
 /// The first `max` bytes of a response body. The rest is left unread, so the server does not size
