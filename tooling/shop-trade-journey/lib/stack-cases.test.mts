@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import assert from "node:assert/strict";
-import { decodeFunctionData, encodeAbiParameters, encodeFunctionData, hashTypedData, keccak256, maxUint256, pad, parseAbi, parseAbiParameters, parseTransaction, toEventSelector, toFunctionSelector, toHex, type Hex } from "viem";
+import { decodeFunctionData, encodeAbiParameters, encodeFunctionData, getAddress, hashTypedData, keccak256, maxUint256, pad, parseAbi, parseAbiParameters, parseTransaction, toEventSelector, toFunctionSelector, toHex, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { envelope, exactCall, one, relayData } from "./amoy-intent.mts";
 import { CALLS } from "./asked.mts";
@@ -366,7 +366,7 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] | 
         }
         else if (call.functionName === "setApprovalForAll") { granted.items = fault !== "nothing granted"; logs = log(events.items, pad(market), word(1n)); }
         else if (call.functionName === "setMinters") {
-          assert.deepEqual(call.args, [[market], [true]]);
+          assert.deepEqual(call.args, [[getAddress(market)], [true]]);
           opened = fault !== "nothing granted";
           logs = [{ address: tx!.to, topics: [openedSales, pad(market)], data: word(1n) }];
         }

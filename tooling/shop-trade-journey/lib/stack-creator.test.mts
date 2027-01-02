@@ -182,7 +182,7 @@ test("the page reaches only its creator's own two lists of the Builder", async t
       assert.equal(await ask(path, "GET", {}), 403, "without a signature");
       assert.equal(await ask(path, "GET", { ...signed, origin: "https://127.0.0.1:1" }), 403, "from another page");
     }
-    assert.deepEqual(reached, []);
+    assert.equal(reached.length, 0);
     // In every other case the local Shop has no Builder to reach.
     await (await open())(lists[1]);
     assert.ok(reached.every(([name]) => name === "Sites"));
