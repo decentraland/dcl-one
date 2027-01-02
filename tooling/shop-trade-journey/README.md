@@ -1089,6 +1089,9 @@ The run makes its own signer key, gives it the signer role on the fork only, and
 takes that credit once, and checks that the payment spent exactly the price from it and none of A's MANA.
 The Shop then reads the spent Credits itself. If that pass stops early, doesn't publish or finds another number, the run ends with
 a `stopped:` line that says which.
+They need 15 more public Amoy values, saved with `prepare-cache.mts amoy "$CACHE"` and, in this order, `--credits-code` for the contract's code and
+`--credits-slots` for 14 values of its state. `uc-01h-reads.mts amoy` with the same option prints each list. Each option asks once, and a value
+that a payment can't work with stops it. Refused answers stay in `refused-credits.json`, under the same rules as `refused-settings.json`.
 
 When the guard refuses something, the run prints `Refused while`, its phase, and the files and lines of the check. It never prints a value.
 
