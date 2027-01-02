@@ -471,6 +471,18 @@ jobs:
           cargo test --manifest-path ../forks/parry/Cargo.toml -p parry3d-f64 --lib --target-dir target/fork-tests \
             --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests-parry.jsonl
           cargo test --manifest-path ../forks/parry/Cargo.toml -p parry3d-f64 --lib --target-dir target/fork-tests
+      # The decoder of compressed glTF geometry, with its default features, as the explorer builds it.
+      # Its code is the same on every system, so one job tests it.
+      - name: Test the patched Draco decoder
+        if: runner.os == 'Linux'
+        env:
+          DCL_PATCHED_SOURCES_CACHE: ${{ github.workspace }}/.cache/patched-sources
+        run: |
+          python3 "$GITHUB_WORKSPACE/tooling/patched-sources.py" materialise draco-oxide
+          cp Cargo.lock ../forks/draco-oxide/Cargo.lock
+          cargo test --manifest-path ../forks/draco-oxide/Cargo.toml --workspace --lib --target-dir target/fork-tests \
+            --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests-draco.jsonl
+          cargo test --manifest-path ../forks/draco-oxide/Cargo.toml --workspace --lib --target-dir target/fork-tests
       - name: Take the scene runtime from its job
         if: runner.os == 'Linux'
         uses: ./.github/actions/bevy-explorer-scene-runtime

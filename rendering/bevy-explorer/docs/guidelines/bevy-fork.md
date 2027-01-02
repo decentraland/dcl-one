@@ -7,7 +7,7 @@ Cargo takes the patched source as a commit of this repository (ADRs:
 [commits](../../../../docs/adr/2026-11-15-explorer-patched-sources-as-git-commits.md)). Sixteen
 other sources are tracked the same way; this page is about bevy, because that is where
 behaviour differs from stock and where a reader who knows bevy will otherwise be wrong. The
-collider changes in parry are under [Parry](#parry).
+collider changes in parry are under [Parry](#parry), and the Draco decoder under [Draco](#draco).
 
 If a change belongs in bevy, make it a patch (see [Changing bevy](#changing-bevy)). Changes marked **throwaway** are 0.16
 adaptations of work that is already upstream in a later bevy and are dropped, not ported,
@@ -489,6 +489,24 @@ across workers:
   crate"). Run them from `source` after `python3 tooling/patched-sources.py materialise parry`:
   `cp Cargo.lock ../forks/parry/Cargo.lock`, then `cargo test --manifest-path
   ../forks/parry/Cargo.toml -p parry3d-f64 --lib`.
+
+## Draco
+
+- `draco-oxide`'s decoder, core and `draco-nd-vector` contain no `unsafe` code and forbid it
+  (patch 0002). Attribute values are typed vectors, and a count, index or length that a stream
+  names is checked where it is read. A stream that fails a check gives an `Err`. Keep it that
+  way: a panic on the web ends the texture processor's worker.
+- A mesh may have 16,777,216 faces and 256 attributes, and its attributes together 2^27 32-bit
+  values (`MAX_FACES`, `MAX_ATTRIBUTES`, `MAX_DECODED_VALUES`). A larger one is refused before
+  its values are allocated.
+- Core holds only what decoding needs, so upstream's encoder does not build against it.
+- Patch 0001, the rANS refill on 32-bit targets, is upstream's
+  [PR 34](https://github.com/reearth/draco-oxide/pull/34). Patch 0002 is this repository's own.
+- These crates' tests run in the explorer's CI on Linux ("Test the patched Draco decoder"). Run
+  them from `source` after `python3 tooling/patched-sources.py materialise draco-oxide`:
+  `cp Cargo.lock ../forks/draco-oxide/Cargo.lock`, then `cargo test --manifest-path
+  ../forks/draco-oxide/Cargo.toml --workspace --lib`. CI leaves out the `point-cloud` feature,
+  which the explorer doesn't enable; add `--features draco-oxide-decoder/point-cloud` to build it.
 
 ## Changing bevy
 
