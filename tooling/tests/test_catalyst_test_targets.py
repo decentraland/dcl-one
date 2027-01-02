@@ -36,6 +36,23 @@ class TargetPlanTests(unittest.TestCase):
                         ran.extend(tests[i - 1::n])
                     self.assertEqual(sorted(ran), tests[part - 1::total])
 
+    def test_storage_starts_the_final_unsliced_group_without_changing_the_assignment(self):
+        tool = ROOT / "tooling/catalyst-test-targets.py"
+        prefix = ["/deps/first-123", "/deps/node_1-fab"]
+        short = ["/deps/config-123", "/deps/catalyst_storage_tools-456"]
+        storage = "/deps/catalyst_storage-789"
+        socket = "/deps/sockets_1-abc"
+        plan = prefix + short + [storage, socket]
+        sliced = [f"{prefix[1]}\tslice={part}/6" for part in range(1, 7)]
+        for jobs in ("1", "2", "3", "4", ""):
+            with self.subTest(jobs=jobs):
+                result = subprocess.run(
+                    [sys.executable, str(tool), "batches"], check=True, text=True,
+                    input="\n".join(plan) + "\n", capture_output=True,
+                    env={**os.environ, "CATALYST_TEST_JOBS": jobs},
+                )
+                tail = [storage, *short] if jobs == "3" else [*short, storage]
+                self.assertEqual(result.stdout.splitlines(), [prefix[0], *sliced, *tail, socket])
 
     def test_feature_owners_remain_selected(self):
         planner = runpy.run_path(str(ROOT / "tooling/catalyst-test-targets.py"))

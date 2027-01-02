@@ -128,6 +128,24 @@ def batches(line):
         yield f"{path}\tslice={part + offset * total}/{total * groups}"
 
 
+def local_batches(lines):
+    """Start storage while the other workers still have standalone binaries to run."""
+    queue = [entry for line in lines for entry in batches(line.rstrip("\n"))]
+    # Keep this reorder on the three-worker CI queue where it was measured.
+    # Reordering on two workers can extend the tail instead.
+    if os.environ.get("CATALYST_TEST_JOBS") != "3":
+        return queue
+    # The storage tests take about 40s on Linux. Changing the allocation weight
+    # would also move unrelated Cargo targets to different shards. Only reorder
+    # the tail after the last slice, leaving the expensive batches untouched.
+    tail = max((i + 1 for i, entry in enumerate(queue) if "\tslice=" in entry), default=0)
+    for i in range(tail, len(queue)):
+        if Path(queue[i]).name.rsplit("-", 1)[0] == "catalyst_storage":
+            queue.insert(tail, queue.pop(i))
+            break
+    return queue
+
+
 def probe(function, *args):
     # Empty stdout selects the ordinary Cargo build for plan and no extra
     # exclusions for exclude. The build and artifact checks still have to pass.
@@ -147,9 +165,8 @@ if __name__ == "__main__":
         for argument in probe(exclusions, sys.argv[2:separator], set(sys.argv[separator + 1:])):
             print(argument)
     elif sys.argv[1] == "batches":
-        for line in sys.stdin:
-            for entry in batches(line.rstrip("\n")):
-                print(entry)
+        for entry in local_batches(sys.stdin):
+            print(entry)
     elif sys.argv[1] == "resolve":
         resolve(*sys.argv[2:])
     else:
