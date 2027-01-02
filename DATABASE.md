@@ -2628,9 +2628,10 @@ match the upsert result and no durable ranking or moderation overlay
 would fill a missing or null key. A non-null inherited value takes
 precedence on conflict. The final prune excludes the first 65,536 skipped
 IDs across all pages. After that limit the walk writes each subsequent
-row. The first successful walk of an owner and operator rebuilds rewrite
-all scenes. The owner checks its lease generation before committing each
-page, the scene prune and the world projection.
+row. Operator rebuilds rewrite all scenes. The first walk of a new owner
+compares like any other, so a deploy writes only the scenes whose derived
+columns or document differ. The owner checks its lease generation before
+committing each page, the scene prune and the world projection.
 
 `GET /api/status` reports `catalogue.places_fetched_at` as the maximum
 `fetched_at` among upstream-origin rows. This includes places derived from

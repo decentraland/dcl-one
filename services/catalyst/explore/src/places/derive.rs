@@ -473,6 +473,9 @@ struct StoredScene {
 }
 
 impl StoredScene {
+    /// Whether [`UPSERT`] would change nothing but `fetched_at`. Every column it
+    /// updates needs its check here or in `consistent`: only an operator's
+    /// rebuild writes a row that matches.
     fn matches(&self, place: &DerivedPlace) -> bool {
         if !self.consistent
             || self.deployed_at != place.deployed_at
@@ -1770,7 +1773,6 @@ pub fn spawn_job(
                 let mut requests = derive_control::Requests::new(full_pass.interval);
                 let mut failures: u32 = 0;
                 let mut wakes = changes::Wakes::default();
-                let mut first_walk = true;
                 let mut full_poi_repair = needs_poi_repair(None);
                 loop {
                     tokio::select! {
@@ -1781,7 +1783,7 @@ pub fn spawn_job(
                             wakes.index = None;
                             let repair = Repair {
                                 poi: full_poi_repair,
-                                rewrite: requested.is_some() || first_walk,
+                                rewrite: requested.is_some(),
                                 index: Some(&mut wakes.index),
                                 delta: None,
                                 fence: ctx.fence(),
@@ -1792,7 +1794,6 @@ pub fn spawn_job(
                                 Ok((out, poi)) => {
                                     failures = 0;
                                     requests.finish(&pool, &ctx, requested).await;
-                                    first_walk = false;
                                     let poi = poi_progress(&ctx, poi);
                                     ctx.progress(format!("{} places derived, {} pruned{poi}", out.derived, out.pruned));
                                     full_pass.interval
@@ -4290,6 +4291,61 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(winner, "duplicate");
+    }
+
+    /// Another value in any column the upsert updates is written back by a
+    /// regular walk, so none can change behind a row that is skipped.
+    #[tokio::test]
+    async fn a_regular_walk_restores_every_column_the_upsert_updates() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let id = scene(&pool, "restored", "1,1", &["1,1"], None).await;
+        sqlx::query(
+            r#"UPDATE content.deployments SET entity_metadata =
+                 jsonb_set(entity_metadata::jsonb, '{v,tags}', '["art"]')::json WHERE id = $1"#,
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut index = None;
+        walk(&pool, &mut index, None, true).await.unwrap();
+        let row = || {
+            sqlx::query_scalar::<_, Value>("SELECT to_jsonb(p) - 'fetched_at' FROM explore.place p")
+                .fetch_one(&pool)
+        };
+        let derived = row().await.unwrap();
+        let others = [
+            ("base_position", "'9,9'"),
+            ("title", "'another'"),
+            ("description", "'another'"),
+            ("creator_address", "'another'"),
+            ("categories", "'{music}'"),
+            ("deployed_at", "deployed_at - interval '1 day'"),
+            ("raw", r#"raw || '{"image": "another"}'"#),
+            ("origin", "'local'"),
+        ];
+        let (_, updates) = UPSERT.split_once("DO UPDATE SET").unwrap();
+        let updated: Vec<&str> = updates
+            .lines()
+            .filter_map(|line| line.strip_prefix("        ")?.split_once(" = "))
+            .map(|(column, _)| column.trim_end())
+            .filter(|column| column.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+            .filter(|column| *column != "fetched_at")
+            .collect();
+        assert_eq!(updated, others.map(|(column, _)| column));
+        for (column, other) in others {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE explore.place SET {column} = {other}"
+            )))
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert_ne!(row().await.unwrap(), derived, "{column}");
+            walk(&pool, &mut index, None, false).await.unwrap();
+            assert_eq!(row().await.unwrap(), derived, "{column}");
+        }
     }
 
     #[tokio::test]
