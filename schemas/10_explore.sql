@@ -167,7 +167,11 @@ CREATE INDEX place_source_fetched_idx ON explore.place ((raw->>'source'), fetche
 -- Built concurrently (schema_migrate::CONCURRENT_INDEXES).
 CREATE INDEX place_local_upstream_idx ON explore.place (id)
     WHERE raw->>'local' = 'true' AND origin = 'upstream';
-CREATE INDEX place_positions_path_gin ON explore.place USING gin ((raw->'positions') jsonb_path_ops);
+-- The places on a parcel (places/live.rs, places/poi.rs, events/moderation.rs).
+-- `fastupdate` is off: each parcel a statement asks for would read the whole
+-- pending list. Built concurrently (schema_migrate::CONCURRENT_INDEXES).
+CREATE INDEX place_positions_path_gin ON explore.place USING gin ((raw->'positions') jsonb_path_ops)
+    WITH (fastupdate = off);
 
 -- Resolve current ownership for the requested place's pointers.
 CREATE INDEX place_visit_base_idx ON explore.place(base_position) WHERE world IS FALSE AND disabled IS FALSE;

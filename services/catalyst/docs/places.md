@@ -83,8 +83,9 @@ The `creator_address` filter of `/api/places`, `/api/map/places` and `/api/desti
 The `places-derive` job checks eligible scene deployments every
 `PLACES_DERIVE_INTERVAL_SECS` (300 s by default). It skips matching rows
 and restores missing ranking and moderation metadata. The first pass
-of a new owner and an operator rebuild rewrite every derived scene.
-Both keep unchanged local world listings at their last write time.
+of a new owner skips them too, so a restart writes only what the new
+release derives differently. An operator rebuild rewrites every derived
+scene, and keeps unchanged local world listings at their last write time.
 A busy or failed POI sync requires a category repair only.
 
 After a successful walk the job can process small scene changes on a

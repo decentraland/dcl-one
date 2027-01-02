@@ -3193,6 +3193,7 @@ pub const CONCURRENT_INDEXES: &[&str] = &[
     "explore.place_visit_base_idx",
     "explore.place_local_upstream_idx",
     "explore.place_feed_idx",
+    "explore.place_positions_path_gin",
     "explore.place_sdk7_idx",
     "explore.place_world_local_feed_idx",
     "social.livekit_webhook_events_recovery_idx",
@@ -5931,6 +5932,53 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
         let built = migrate().await.unwrap().built_concurrently;
         assert_eq!(built, names.map(|name| Object::Index(name.into())));
         assert_eq!(definitions().await, fresh);
+        let again = migrate().await.unwrap();
+        assert!(again.is_empty(), "{again:?}");
+        db.drop().await;
+    }
+
+    /// A database whose parcel index still keeps a pending list gets the
+    /// layout's one after the transaction, with no step, and keeps it.
+    #[tokio::test]
+    async fn the_parcel_index_of_a_database_with_places_is_replaced_once() {
+        let Some(db) =
+            crate::scratch::OwnedDatabase::new("places-parcels", crate::scratch::Schema::Full, 4)
+                .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let name = "explore.place_positions_path_gin";
+        let definition = || {
+            sqlx::query_scalar::<_, String>("SELECT pg_get_indexdef(to_regclass($1))")
+                .bind(name)
+                .fetch_one(pool)
+        };
+        let fresh = definition().await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO explore.place (id, base_position, raw)
+             VALUES ('a', '1,1', '{\"positions\": [\"1,1\"]}');
+             DROP INDEX explore.place_positions_path_gin;
+             CREATE INDEX place_positions_path_gin ON explore.place
+                 USING gin ((raw->'positions') jsonb_path_ops)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        assert_ne!(definition().await.unwrap(), fresh);
+        let migrate = || {
+            migrate_in_one(
+                pool,
+                crate::SCHEMA_SQL,
+                crate::MIGRATIONS_SQL,
+                None,
+                CONCURRENT_INDEXES,
+            )
+        };
+        let done = migrate().await.unwrap();
+        assert!(done.steps.is_empty(), "{done:?}");
+        assert_eq!(done.built_concurrently, [Object::Index(name.into())]);
+        assert_eq!(definition().await.unwrap(), fresh);
         let again = migrate().await.unwrap();
         assert!(again.is_empty(), "{again:?}");
         db.drop().await;

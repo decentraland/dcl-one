@@ -4,8 +4,8 @@
 //! nothing here runs: the job queues nothing and the outbox posts nothing on
 //! that channel.
 //!
-//! Derivation is a periodic full reconciliation that rewrites every derived
-//! row on every pass, so a notice reports a state change, never an upsert.
+//! Derivation is a periodic full reconciliation that can write an unchanged
+//! row again, so a notice reports a state change, never an upsert.
 //! Each derived row records the entity it was derived from (`raw.entity_id`,
 //! written whether or not notices are on):
 //!

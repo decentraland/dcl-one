@@ -651,6 +651,35 @@ mod tests {
         db.drop().await;
     }
 
+    /// The first pass of the next owner writes the row that differs from what
+    /// its deployment derives, and leaves the other one alone.
+    #[tokio::test]
+    async fn the_first_pass_of_a_new_owner_writes_only_what_differs() {
+        let Some(db) = owned("derive_next_owner").await else {
+            return;
+        };
+        let pool = db.pool.clone();
+        scene(&pool, "bafysame", "71,71").await;
+        scene(&pool, "bafydiffers", "72,72").await;
+        job(&pool).await.shutdown(Duration::from_secs(3)).await;
+        let (same, differs) = (stamp(&pool, "71,71").await, stamp(&pool, "72,72").await);
+        sqlx::query("UPDATE explore.place SET title = 'another' WHERE base_position = '72,72'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        job(&pool).await.shutdown(Duration::from_secs(3)).await;
+        assert_eq!(stamp(&pool, "71,71").await, same);
+        assert!(stamp(&pool, "72,72").await > differs);
+        let title: Option<String> =
+            sqlx::query_scalar("SELECT title FROM explore.place WHERE base_position = '72,72'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(title, None);
+        db.drop().await;
+    }
+
     #[tokio::test]
     async fn a_request_inside_the_gap_after_a_pass_waits_for_the_gap() {
         let Some(db) = owned("derive_control_gap").await else {
