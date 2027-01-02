@@ -93,7 +93,7 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
         const create = steps.find(s => s.part === "given" && s.asks);
         const accept = steps.find(s => s.part === "when");
         check(create && accept && steps.indexOf(create) < steps.indexOf(accept));
-        if (id === "UC-18a") steps.splice(steps.indexOf(create) + 1, 0, {
+        if (id === "UC-18a") steps.splice(steps.indexOf(accept), 0, {
           actor: "A", part: "given", name: "A sees Bid Received in the bell",
           async run(s) {
             const [bid] = await notices("open");
