@@ -7,7 +7,7 @@ import { type Hex } from "viem";
 import { Evidence } from "./evidence.mts";
 import { reconcileEmail, type EmailAudit } from "./email-funds.mts";
 import { SEPOLIA } from "./places.mts";
-import { outcome, spendOf, type RunRecord } from "./report.mts";
+import { listingLeft, outcome, spendOf, type RunRecord } from "./report.mts";
 
 test("final checks survive a cut, missing cancellation, revert, lost reply or unreadable balance", async () => {
   for (const fault of ["none", "cut", "open", "revert", "lost", "missing", "nonce"]) {
@@ -86,6 +86,7 @@ test("a listing that ends bought, open or unread fails the run and is named in t
     assert.deepEqual(run.emailFailures, state === "cancelled" ? undefined : ["email-listing-" + state]);
     assert.deepEqual(run.emailListing, state === "cancelled" ? undefined
       : { price: "1", until: new Date(1800000000000).toISOString(), published: true, state, id });
+    if (run.emailListing) assert.match(listingLeft(run.emailListing), { bought: /bought the LAND for 1 MANA.*Trade 0{8}-/, open: /is still open.*2027-01-15.*Trade/, unknown: /may still be open/, cancelled: /-/ }[state]);
   }
 });
 

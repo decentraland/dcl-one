@@ -465,13 +465,27 @@ export function parcel(c: Context, use: keyof Parcels, got: (token: Token) => vo
   };
 }
 
+/** Takes down each signed listing once. A removal that stopped before anything was sent can be tried again. */
+export function removals(wallet: () => Pick<Context["a"]["wallet"], "signed" | "sent" | "submissions">) {
+  let gone = 0;
+  return {
+    left: () => wallet().signed.length > gone,
+    async remove(press: () => Promise<void>) {
+      const { sent: { length }, submissions } = wallet();
+      try { await press(); }
+      finally { if (wallet().submissions > submissions) gone++; }
+      if (wallet().sent.length !== length + 1) throw new Error("no listing cancellation was sent");
+    },
+  };
+}
+
 export function emailListing(change: boolean): Variant {
   return {
     v: change ? "e" : "d", title: change ? "an email account wants another price" : "an email account",
     roles: { a: "sells the LAND with an email account", b: "looks at the sale" }, email: true, sends: "both",
     steps(c) {
       let land!: Token;
-      let removed = 0;
+      const listings = removals(() => c.a.wallet);
       const token = () => land;
       const allow = letsSell(SEPOLIA_LAND, true, SEPOLIA.marketplace, SEPOLIA);
       const cycle = (price: string, last: boolean): Step[] => {
@@ -503,14 +517,11 @@ export function emailListing(change: boolean): Variant {
             name: `A removes the listing at ${price} MANA`, actor: "A", part: last ? "after" : "when",
             ...(last && c.gas ? { always: true as const } : {}), asks: [{ maybe: cancel }],
             async run(s) {
-              if (!land || c.a.wallet.signed.length <= removed) return "There was no listing";
+              if (!land || !listings.left()) return "There was no listing";
               const { page } = c.a;
               await opensLand(c, c.a, land);
               await page.getByTestId("land-remove").click({ timeout: PAGE_MS });
-              const before = c.a.wallet.sent.length;
-              removed++;
-              await removeListing(page, s);
-              if (c.a.wallet.sent.length !== before + 1) throw new Error("no listing cancellation was sent");
+              await listings.remove(() => removeListing(page, s));
               await listedAt(c, s, land, null);
             },
           },

@@ -7,7 +7,7 @@ import { parseEther, parseGwei, toHex } from "viem";
 import { emailFailure } from "./email-failure.mts";
 import { CASES } from "./cases.mts";
 import { capGas, MAX_GWEI } from "./fees.mts";
-import { emailBudget, offerBudget, quoteFits, heldBesideEmail, leftForPayment, nextCall, paymentGas, payableEmail, sellsToEmail, claimCase, claimSelection, receiptCost, cancellation } from "./email-budget.mts";
+import { emailBudget, offerBudget, quoteFits, saleDateHolds, heldBesideEmail, leftForPayment, nextCall, paymentGas, payableEmail, sellsToEmail, claimCase, claimSelection, receiptCost, cancellation } from "./email-budget.mts";
 import type { ChainClient } from "./funding.mts";
 import { SEPOLIA } from "./places.mts";
 
@@ -40,6 +40,20 @@ test("a fee quote near the run's gas price limit stops a paid case before its cl
   await quoteFits("UC-27c", at(gwei("1.6")), most);
   await assert.rejects(quoteFits("UC-27c", at(gwei("1.6") + 1n), most), /email-quote-near-limit/);
   await assert.rejects(offerBudget(at(gwei("2"), 1n), cancellation, "offer"), /email-offer-fee-limit/);
+});
+
+test("a case that lists doesn't start within an hour of the change of its last day, clock changes included", t => {
+  const prior = process.env.TZ;
+  t.after(() => { if (prior === undefined) delete process.env.TZ; else process.env.TZ = prior; });
+  process.env.TZ = "Europe/Madrid";
+  for (const [at, ok] of [["2027-01-10T22:59:00+01:00", true], ["2027-01-10T23:00:00+01:00", false], ["2027-01-11T00:00:00+01:00", true],
+    ["2027-02-26T22:30:00+01:00", false], ["2027-02-26T23:30:00+01:00", true], ["2027-10-02T00:30:00+02:00", false]] as const) {
+    for (const id of ["UC-26d", "UC-26e"]) {
+      if (ok) saleDateHolds(id, Date.parse(at));
+      else assert.throws(() => saleDateHolds(id, Date.parse(at)), /email-sale-date/, at);
+    }
+    saleDateHolds("UC-27d", Date.parse(at));
+  }
 });
 
 test("one paid email case per invocation and one durable claim per case, including retries", () => {

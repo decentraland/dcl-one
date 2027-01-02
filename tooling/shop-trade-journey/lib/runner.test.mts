@@ -39,6 +39,8 @@ test("the email guard follows the starting network even when the transfer settle
   assert.equal(emailGuard.rpc, "expected");
   assert.equal(emailGuard.nonce, 8);
   assert.equal(emailGuard.budget, 10n ** 15n);
+  const lists = await windowSettings(row("UC-26d"), { site: { origin }, at, gas: false, parcels: { shared: "7" } } as never, SEPOLIA.mana, 0, async () => funds as never);
+  assert.equal(lists.emailGuard?.land, "7");
   const context = {
     setDefaultNavigationTimeout() {}, routeWebSocket() {}, route() {},
     newPage: async () => ({ on() {} }),

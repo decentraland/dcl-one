@@ -48,6 +48,12 @@ export async function quoteFits(id: string, chain: ChainClient, budget: bigint) 
 /** The listings a case signs, in order. Each one is cancelled before the next, and before the end. */
 const LISTS = new Map([["UC-26d", ["1"]], ["UC-26e", ["1", "1.5"]]]);
 export const listingPrices = (id: string): readonly string[] | undefined => LISTS.get(id);
+/** The page sets a listing's last day when its form opens, and the guard works it out again at the signature. So a case that
+ * lists doesn't start, and isn't claimed, within an hour of the moment at which that day changes. */
+export function saleDateHolds(id: string, now = Date.now()) {
+  const day = (at: number) => new Date(at + 30 * 86_400_000).toDateString();
+  if (LISTS.has(id) && day(now) !== day(now + 3_600_000)) throw new Error("email-sale-date");
+}
 const permissionGas = (id: string) => LISTS.has(id) || SENDS.get(id)?.[0]?.[0] === "setApprovalForAll" ? allowGas : approveGas;
 
 /** `cancels`: the cancellations that the case may still have to send, which every step leaves paid for. */

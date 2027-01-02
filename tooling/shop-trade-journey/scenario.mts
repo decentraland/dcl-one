@@ -18,7 +18,7 @@ import { amoyCase, rehearse } from "./lib/amoy-limits.mts";
 import { amoyPlan, runAmoy } from "./lib/amoy-run.mts";
 import { emailRentalPhase, onePurchase, type Parcels } from "./lib/email-cases.mts";
 import { purchaseBudget } from "./lib/purchase-fee.mts";
-import { claimSelection, emailBudget, emailCase, heldBesideEmail, payableEmail, quoteFits } from "./lib/email-budget.mts";
+import { claimSelection, emailBudget, emailCase, heldBesideEmail, payableEmail, quoteFits, saleDateHolds } from "./lib/email-budget.mts";
 import { emailDiagnostics } from "./lib/email-gate.mts";
 import { emailFunds, reconcileEmail, type Mainnets } from "./lib/email-funds.mts";
 import { mailFor, type EmailAccount, type Mail } from "./lib/email.mts";
@@ -45,7 +45,7 @@ import { cancelLeftOpen, permissionsNow, putBack } from "./lib/direct.mts";
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { inbox } from "./lib/notifications.mts";
 import { allowedTo, AMOY, SEPOLIA, type Place } from "./lib/places.mts";
-import { maskAddresses, outcome, plainError, renderIndex, spendOf, totalGas, type BatchRow, type Restored, type RunRecord } from "./lib/report.mts";
+import { maskAddresses, outcome, plainError, renderIndex, spendOf, totalGas, type BatchRow, type Restored, type RunRecord, listingLeft } from "./lib/report.mts";
 import { INDEXED_MS, nothingElse, permissionsAtStart, permissionsOff, SCENARIOS, startsBlocked, useCaseOf, type Context, type Person, type Scenario, type Step } from "./lib/scenarios.mts";
 import { batchRecord } from "./lib/history.mts";
 import { maskBatch, maskBudget, restoreMasks, tradesMasks, withMaskChecks } from "./lib/masks.mts";
@@ -408,6 +408,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
       });
       if (await finishVisitor(context)) evidence.save();
       if (run.emailOffer) console.error(`A 1 MANA offer ${run.emailOffer.published ? "is still open" : "may still be open"}. It expires at ${run.emailOffer.until}. Check My offers and cancel it manually.`);
+      if (run.emailListing) console.error(listingLeft(run.emailListing));
       console.log(`${scenario.uc} = ${outcome(run)}${run.unsent?.moved ? `, ${run.unsent.moved}` : ""}${run.late ? `, asked once it was over: ${maskAddresses(run.late)}` : ""}: ${join(dir, "report.html")}`);
     }
     return { run, dir, full: relayFull(people) };
@@ -529,7 +530,10 @@ async function main(): Promise<boolean> {
   privateRun = selected.some(s => s.email);
   const mail = privateRun && !plan ? inboxFrom(env) : null;
   const mailed = mail && mailFor(mail, "buyer");
-  if (gas && selected.length === 1 && payableEmail(selected[0]!.id)) await quoteFits(selected[0]!.id, nodes.Sepolia.chain, emailBudget(selected, names, env.E2E_MAX_ETH, env.E2E_MAX_BATCH_ETH)!);
+  if (gas && selected.length === 1 && payableEmail(selected[0]!.id)) {
+    saleDateHolds(selected[0]!.id);
+    await quoteFits(selected[0]!.id, nodes.Sepolia.chain, emailBudget(selected, names, env.E2E_MAX_ETH, env.E2E_MAX_BATCH_ETH)!);
+  }
   using payment = gas ? claimSelection(selected, names, mailed?.address, env.E2E_MAX_ETH, env.E2E_MAX_BATCH_ETH) : undefined;
   if (selected.some(s => s.polygonFirst && (gas || (plan && s.sends))) && (selected.length !== 1 || names.join() !== "UC-18n"))
     throw new Error("The isolated local relay needs UC-18n by itself");

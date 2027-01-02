@@ -415,7 +415,8 @@ A second run using that login stops before making a claim. A normal exit release
 on failure. A crash leaves the `.lock` file in place. Check that the run ended and reconcile the
 account's transactions and any open offer before removing its leftover lock. Keep the case claim.
 The claim precedes the site check. Each transaction reserves its maximum cost before signing.
-UC-26d and UC-26e put the LAND in `E2E_EMAIL_LAND` on public sale at 1 MANA, and UC-26e again at 1.5. Each listing is
+UC-26d and UC-26e put the LAND in `E2E_EMAIL_LAND` on public sale at 1 MANA, and UC-26e again at 1.5. Neither case
+starts within an hour of the moment at which a 30-day expiry passes to the next day. Each listing is
 compared whole with the expected one, and cancelled before the next one or the end. Anyone on Sepolia can buy the
 LAND while a listing is open. A run that dies then leaves it open until somebody cancels it or it expires. The final
 check says whether a listing was bought or is still open.
