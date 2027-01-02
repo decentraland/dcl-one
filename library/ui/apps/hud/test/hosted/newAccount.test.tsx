@@ -135,6 +135,68 @@ describe('after sign-in', () => {
     expect(screen.getByText('Character limit reached')).toBeInTheDocument()
   })
 
+  it('reports the first tick of the terms box once, as the old sign-in site did', async () => {
+    await show(welcomeSession({ pending: false, newProfile: true }))
+    await userEvent.click(screen.getByRole('button', { name: /CONTINUE/i }))
+    const from = pending().length
+    const terms = screen.getByRole('checkbox', { name: /Terms of Use/i })
+    await userEvent.click(terms)
+    await userEvent.click(terms)
+    await userEvent.click(terms)
+    expect(terms).toBeChecked()
+
+    const checks = pending().slice(from).filter((event) => event.event === 'Check terms of service')
+    expect(checks.map((event) => Object.keys(event.properties))).toEqual([['session_id']])
+  })
+
+  it('reports the look screen once per setup as the avatar setup, with the WebGPU check, and the first key of the name', async () => {
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { gpu: { requestAdapter: async () => ({}) } }))
+    const from = pending().length
+    const named = (name: string) => pending().slice(from).filter((event) => event.event === name)
+    const session = welcomeSession({ pending: false, newProfile: true })
+    const view = (s: EngineSession): React.JSX.Element => (
+      <SessionProvider value={s}>
+        <StartupFlow flow={s.login} music={{ muted: false, toggleMute: vi.fn() }} />
+        <PopupHost />
+      </SessionProvider>
+    )
+    const { rerender } = await renderSettled(view(session))
+    await waitFor(() => expect(named('WebGPU support check')).toHaveLength(1))
+    expect(named('WebGPU support check')[0].properties).toMatchObject({ supported: true })
+    expect(named('Avatar Customization Step').map((event) => event.properties)).toEqual([
+      expect.objectContaining({ step: 0, step_name: 'preset_selection' })
+    ])
+    await userEvent.click(screen.getByRole('button', { name: /CONTINUE/i }))
+    const name = screen.getByRole('textbox', { name: 'Username' })
+    await userEvent.type(name, 'Nova')
+    await userEvent.clear(name)
+    await userEvent.type(name, 'River')
+    expect(named('Start adding name')).toHaveLength(1)
+    await userEvent.click(screen.getByRole('checkbox', { name: /Terms of Use/i }))
+
+    // a second account after a sign-out on the same page is a setup of its own
+    await act(async () => rerender(view({ ...session, phase: 'login' })))
+    await act(async () => rerender(view(session)))
+    await waitFor(() => expect(named('WebGPU support check')).toHaveLength(2))
+    expect(named('Avatar Customization Step')).toHaveLength(2)
+    await userEvent.click(screen.getByRole('button', { name: /CONTINUE/i }))
+    await userEvent.type(screen.getByRole('textbox', { name: 'Username' }), 'Mica')
+    await userEvent.click(screen.getByRole('checkbox', { name: /Terms of Use/i }))
+    expect(named('Start adding name')).toHaveLength(2)
+    expect(named('Check terms of service')).toHaveLength(2)
+    vi.unstubAllGlobals()
+  })
+
+  it('reports a browser without a WebGPU adapter as unsupported', async () => {
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { gpu: { requestAdapter: async () => null } }))
+    const from = pending().length
+    await show(welcomeSession({ pending: false, newProfile: true }))
+    await waitFor(() =>
+      expect(pending().slice(from).filter((event) => event.event === 'WebGPU support check').map((event) => event.properties.supported)).toEqual([false])
+    )
+    vi.unstubAllGlobals()
+  })
+
   it('signing out from the name screen and in again starts the new account on its look', async () => {
     const session = welcomeSession({ pending: false, newProfile: true })
     const view = (s: EngineSession): React.JSX.Element => (

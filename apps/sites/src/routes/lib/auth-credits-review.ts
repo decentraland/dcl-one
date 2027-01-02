@@ -67,8 +67,16 @@ export type CreditsReview = {
  */
 export type CreditsOutcome =
   | { kind: "screen"; review: CreditsReview }
-  | { kind: "generic"; expiresAt: bigint; chainId: number }
+  | { kind: "generic"; expiresAt: bigint; chainId: number; fallback?: CreditsFallback }
   | { kind: "refused"; rejection: RequestRejection };
+
+/**
+ * Why a recognized purchase fell back to the generic review, in upstream's `Request classified` stages: the MANA/USD
+ * rate couldn't be read, or the ledger's charge couldn't be verified (with the verdict).
+ */
+export type CreditsFallback =
+  | { stage: "credits_rate_unavailable" }
+  | { stage: "credits_charge_unverified"; reason: ChargeVerdict };
 
 // The ledger's verdict where the price can't be bounded (no MANA/USD rate): what it says about the credit itself (none,
 // not pending, several lines, not a whole number of credits) is conclusive; a well-formed charge can't be checked.
@@ -207,7 +215,11 @@ export async function creditsReview(
       },
     };
   }
-  if (verdict !== "verified" || charge?.status !== "found" || !counterparties?.callbackAddresses) return generic;
+  if (purchase.price.kind === "mana" && !rate) return { ...generic, fallback: { stage: "credits_rate_unavailable" } };
+  if (verdict !== "verified" || charge?.status !== "found") {
+    return { ...generic, fallback: { stage: "credits_charge_unverified", reason: verdict === "verified" ? "not_found" : verdict } };
+  }
+  if (!counterparties?.callbackAddresses) return generic;
   const { callbackAddresses, collections } = counterparties;
   // The collection the item comes from must be one Decentraland deployed: an address that merely has no code delivers
   // nothing, and the counterparty check alone would let that through. Its answer for the item's contract is reused; an

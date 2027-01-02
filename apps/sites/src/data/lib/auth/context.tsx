@@ -65,7 +65,7 @@ type UseAuth = {
   verifyEmailSignIn: (
     email: string,
     code: string,
-    opts?: { expirationMs?: number; rethrow?: boolean },
+    opts?: { expirationMs?: number; rethrow?: boolean; onCodeAccepted?: () => void },
   ) => Promise<AuthIdentity | null>;
   completeInAppSession: (
     auth: Pick<ThirdwebAuthResult, "token" | "walletAddress">,
@@ -171,12 +171,14 @@ export function useAuth(): UseAuth {
   );
 
   const verifyEmailSignIn = useCallback(
-    async (email: string, code: string, opts?: { expirationMs?: number; rethrow?: boolean }) => {
+    async (email: string, code: string, opts?: { expirationMs?: number; rethrow?: boolean; onCodeAccepted?: () => void }) => {
       setError(null);
       setConnecting(true);
       try {
         const { completeEmailLogin } = await import("./thirdweb/api");
         const result = await completeEmailLogin(email, code);
+        // The code is good from here: what fails after it is the session's signing, not the code.
+        opts?.onCodeAccepted?.();
         const next = await identityFromInApp(result, opts);
         setIdentity(next);
         return next;

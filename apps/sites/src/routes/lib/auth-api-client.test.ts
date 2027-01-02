@@ -49,6 +49,66 @@ describe("an outcome posted to the auth API", () => {
   });
 });
 
+describe("the outcomes the auth API took", () => {
+  it("are heard once each, however they were posted, and a refused one isn't", async () => {
+    const heard = vi.fn();
+    const client = authApiClient("/auth-api", { onOutcomeSent: heard });
+    const other = "223e4567-e89b-42d3-a456-426614174000";
+    answer(200, "{}");
+    await client.deliverOutcome(REQUEST, OUTCOME);
+    answer(200, "{}");
+    await client.reportOutcome(other, { sender: OUTCOME.sender, error: { code: -32003, message: "Request rejected" } });
+    answer(400, JSON.stringify({ error: "Request has already been fulfilled" }), true);
+    await client.deliverOutcome("323e4567-e89b-42d3-a456-426614174000", OUTCOME);
+    expect(heard.mock.calls).toEqual([
+      [OUTCOME],
+      [{ sender: OUTCOME.sender, error: { code: -32003, message: "Request rejected" } }],
+    ]);
+  });
+
+  it("count the outcome the node's relay already stored, sent or indeterminate, as this page's", async () => {
+    const heard = vi.fn();
+    const client = authApiClient("/auth-api", { onOutcomeSent: heard });
+    const unknown = { sender: OUTCOME.sender, error: { code: -32603, message: "The transaction may still go through." } };
+    answer(400, JSON.stringify({ error: `Request with id "${REQUEST}" already has a response` }), true);
+    expect(await client.deliverOutcome(REQUEST, OUTCOME, { storedByNode: true })).toBe(true);
+    const other = "223e4567-e89b-42d3-a456-426614174000";
+    answer(410, JSON.stringify({ error: "Request has already been fulfilled" }), true);
+    expect(await client.deliverOutcome(other, unknown, { storedByNode: true })).toBe(true);
+    expect(heard.mock.calls).toEqual([[OUTCOME], [unknown]]);
+  });
+
+  it("count a request's outcome once, when a delivery is tried again", async () => {
+    const heard = vi.fn();
+    const client = authApiClient("/auth-api", { onOutcomeSent: heard });
+    answer(200, "{}");
+    await client.deliverOutcome(REQUEST, OUTCOME, { storedByNode: true });
+    // The first post landed after its deadline; the retry finds it held.
+    answer(400, JSON.stringify({ error: "Request has already been fulfilled" }), true);
+    expect(await client.deliverOutcome(REQUEST, OUTCOME, { storedByNode: true })).toBe(true);
+    answer(200, "{}");
+    await client.deliverOutcome(REQUEST, OUTCOME);
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
+  it("leave out an answer the server already held that isn't this page's, another device's say", async () => {
+    const heard = vi.fn();
+    answer(400, JSON.stringify({ error: "Request has already been fulfilled" }), true);
+    expect(await authApiClient("/auth-api", { onOutcomeSent: heard }).deliverOutcome(REQUEST, OUTCOME)).toBe(true);
+    expect(heard).not.toHaveBeenCalled();
+  });
+
+  it("are delivered even when hearing one throws", async () => {
+    answer(200, "{}");
+    const client = authApiClient("/auth-api", {
+      onOutcomeSent: () => {
+        throw new Error("analytics down");
+      },
+    });
+    expect(await client.deliverOutcome(REQUEST, OUTCOME)).toBe(true);
+  });
+});
+
 describe("an outcome the auth API doesn't answer in time", () => {
   it("is given up on when it is a delivery, and its request stops, so a retry doesn't run alongside it", async () => {
     let signal: AbortSignal | null | undefined;

@@ -13,6 +13,7 @@ import { postIdentityHandoff } from "@/data/lib/auth/deeplink-identity";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import { attributeInvitedSignIn } from "@/data/lib/catalyst/social/referrals";
 import { t } from "@/features/auth/login/copy";
+import { useAuthTracker } from "@/features/auth/telemetry";
 import type { MobileSignIn } from "@/features/auth/mobile/mobile-flow";
 
 import { handoffWithDeadline } from "./auth-api-client";
@@ -67,6 +68,7 @@ export function MobileHandoff({ identity, signIn, authApiUrl, onStartOver, onHan
   // Nothing is posted before the player confirms: the link that opened the sign-in names the request the session is
   // bound to, so a link from someone else would hand this account to their app.
   const [step, setStep] = useState<Step>({ kind: "confirm" });
+  const tracker = useAuthTracker();
   const posting = useRef(false);
   const handedOff = useRef(false);
 
@@ -82,17 +84,19 @@ export function MobileHandoff({ identity, signIn, authApiUrl, onStartOver, onHan
       const referrer = readStoredReferrer();
       // Not awaited: it never throws, and the app opens after a countdown.
       if (referrer) void attributeInvitedSignIn(identity, referrer);
+      tracker.handoffSucceeded();
       setStep({ kind: "opening", identityId });
       if (!handedOff.current) {
         handedOff.current = true;
         onHandedOff?.();
       }
     } catch (err) {
+      tracker.loginError(err, "App handoff");
       setStep({ kind: "post_failed", message: err instanceof Error && err.message ? err.message : t("mobile_handoff.unknown_error") });
     } finally {
       posting.current = false;
     }
-  }, [identity, authApiUrl, signIn.authRequestId, onHandedOff]);
+  }, [identity, authApiUrl, signIn.authRequestId, onHandedOff, tracker]);
 
   const onFailed = useCallback(() => setStep((s) => (s.kind === "opening" ? { kind: "not_opened", identityId: s.identityId } : s)), []);
   const onRetry = useCallback(() => setStep((s) => (s.kind === "not_opened" ? { kind: "opening", identityId: s.identityId } : s)), []);

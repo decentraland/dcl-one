@@ -91,6 +91,7 @@ describe("creditsReview", () => {
       kind: "generic",
       expiresAt: DEADLINE,
       chainId: POLYGON,
+      fallback: { stage: "credits_rate_unavailable" },
     });
   });
 
@@ -125,18 +126,25 @@ describe("creditsReview", () => {
   });
 
   it("keeps the generic review, with the purchase's own deadline, whenever it can't vouch for it", async () => {
-    const cases: Array<[string, Promise<unknown>]> = [
-      ["no session of the buyer's", review(creditsTypedData(), deps({ identity: null }))],
-      ["a ledger that didn't answer", review(creditsTypedData(), deps({ charge: vi.fn(async () => ({ status: "unavailable" as const })) }))],
-      ["a seller whose code isn't Decentraland's", review(creditsTypedData(), deps({ isWithoutCode: vi.fn(async (a: string) => a === BUYER) }))],
-      ["an item contract no factory deployed", review(creditsTypedData(), deps({ isCollection: vi.fn(async () => false) }))],
+    // Upstream's `Request classified` stage, when the charge itself couldn't be verified.
+    const unverified = { fallback: { stage: "credits_charge_unverified", reason: "unavailable" } };
+    const cases: Array<[string, Promise<unknown>, object]> = [
+      ["no session of the buyer's", review(creditsTypedData(), deps({ identity: null })), unverified],
+      [
+        "a ledger that didn't answer",
+        review(creditsTypedData(), deps({ charge: vi.fn(async () => ({ status: "unavailable" as const })) })),
+        unverified,
+      ],
+      ["a seller whose code isn't Decentraland's", review(creditsTypedData(), deps({ isWithoutCode: vi.fn(async (a: string) => a === BUYER) })), {}],
+      ["an item contract no factory deployed", review(creditsTypedData(), deps({ isCollection: vi.fn(async () => false) })), {}],
       [
         "a lookup that couldn't answer",
         review(creditsTypedData(), deps({ isCollection: vi.fn(async () => Promise.reject(new Error("down"))) })),
+        {},
       ],
     ];
-    for (const [what, result] of cases) {
-      expect(await result, what).toEqual({ kind: "generic", expiresAt: DEADLINE, chainId: POLYGON });
+    for (const [what, result, extra] of cases) {
+      expect(await result, what).toEqual({ kind: "generic", expiresAt: DEADLINE, chainId: POLYGON, ...extra });
     }
   });
 
@@ -175,6 +183,7 @@ describe("creditsReview", () => {
       kind: "generic",
       expiresAt: DEADLINE,
       chainId: POLYGON,
+      fallback: { stage: "credits_rate_unavailable" },
     });
   });
 

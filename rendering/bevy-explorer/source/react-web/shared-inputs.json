@@ -19102,7 +19102,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "0f282d3130fa3ce27f1bc94b89fd2094fdb0d342467bcd53e09167872414fd28"
+      "sha256": "47a9e21b4003bacb12e844587131f587c352ccbdb6b4704cd6fba58ba483e914"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19266,7 +19266,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/startup/NewAccountName.tsx",
-      "sha256": "a05717768475be1fb16272ea88d61819f257b5b5f27bae498c3b8b4e3bf32c96"
+      "sha256": "a224c739a1355e5743ecf0ec923c6d2466e102950d88b3d6fa22c32855873c45"
     },
     {
       "path": "library/ui/apps/hud/features/startup/StartupBack.module.css",
@@ -19282,7 +19282,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/startup/StartupFlow.tsx",
-      "sha256": "c6d1a66be3bd7bd1cae956a8982ad97efd4ed0a891741c0126afc7f1b8e7fe6b"
+      "sha256": "e6caced70dffd8ae41098c88db88dd3ffe688d1b08f38412e1dc72b5779b64b5"
     },
     {
       "path": "library/ui/apps/hud/features/startup/StartupFooter.module.css",
@@ -20086,7 +20086,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/newAccount.test.tsx",
-      "sha256": "8320d1b2d3f62d71069e65a428373b47979eef07112366594e76e0132a061081"
+      "sha256": "0c386835ceb413d64633a20e958a1b8b2ebc6ea45d2666db38d3d0f77b9fa680"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.clicks.test.tsx",
@@ -20266,7 +20266,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
-      "sha256": "59e473cb6394b080749751c66b39adadee2c8e5ebeb0e35a67f56df9a695e876"
+      "sha256": "9f31eb5a7710011e73cc7823f6eaabd90e60bc48d05d67dba0c0e1cfb34d10d1"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
@@ -55904,6 +55904,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/startup/StartupFlow.tsx",
+      "to": "library/explorer-core/lib/gpu.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/startup/StartupFlow.tsx",
+      "to": "library/explorer-core/lib/gpu.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/startup/StartupFlow.tsx",
+      "to": "library/explorer-core/lib/gpu.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/startup/StartupFlow.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
       "kind": "native:runtime"
     },
@@ -69524,6 +69539,21 @@
     },
     {
       "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
+      "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
+      "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
+      "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
       "to": "library/explorer-core/test/console.ts",
       "kind": "native:runtime"
     },
@@ -69535,6 +69565,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
       "to": "library/explorer-core/test/console.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
+      "to": "library/ui/apps/hud/features/startup/presets.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
+      "to": "library/ui/apps/hud/features/startup/presets.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
+      "to": "library/ui/apps/hud/features/startup/presets.ts",
       "kind": "test:runtime"
     },
     {

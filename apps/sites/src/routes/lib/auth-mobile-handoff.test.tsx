@@ -26,6 +26,9 @@ vi.mock("@/data/lib/catalyst/social/referrals", async (original) => ({
   attributeInvitedSignIn: attribute,
 }));
 
+const tracker = vi.hoisted(() => ({ loginError: vi.fn(), handoffSucceeded: vi.fn() }));
+vi.mock("@/features/auth/telemetry", () => ({ useAuthTracker: () => tracker }));
+
 import { storeReferrer } from "@/core/lib/referrer";
 import { MobileHandoff } from "./auth-mobile-handoff";
 
@@ -232,6 +235,24 @@ describe("handing the mobile sign-in to the app", () => {
       vi.advanceTimersByTime(10_000);
     });
     expect(onHandedOff).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts a failed post as a sign-in error, and a post that got through as the deep link's success", async () => {
+    tracker.loginError.mockClear();
+    tracker.handoffSucceeded.mockClear();
+    const failure = new Error("Failed to create identity");
+    post.mockRejectedValueOnce(failure);
+    await act(async () => {
+      show();
+    });
+    await confirm();
+    expect(tracker.loginError).toHaveBeenCalledExactlyOnceWith(failure, "App handoff");
+    expect(tracker.handoffSucceeded).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    });
+    expect(tracker.handoffSucceeded).toHaveBeenCalledTimes(1);
+    expect(tracker.loginError).toHaveBeenCalledTimes(1);
   });
 
   it("attributes a stored invite referrer after handing off the mobile session", async () => {

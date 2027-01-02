@@ -1,6 +1,6 @@
 import type { RouterContextProvider } from "react-router";
 import { requestSession } from "@/core/lib/telemetry/session";
-import { track, withoutSensitiveParams } from "@/core/lib/telemetry/track";
+import { reportedPageUrl, track } from "@/core/lib/telemetry/track";
 
 import type { Route } from "./+types/internal.client-error";
 
@@ -41,7 +41,7 @@ export function normalizeReport(raw: unknown): ClientErrorReport | null {
     name: name || "Error",
     source: clip(r.source, 120),
     stack,
-    url: withoutSensitiveParams(clip(r.url, MAX_LINE)),
+    url: reportedPageUrl(clip(r.url, MAX_LINE)),
     ua: clip(r.ua, MAX_LINE),
     ts: clip(r.ts, 40) || new Date().toISOString(),
   };

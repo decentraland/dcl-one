@@ -46,6 +46,7 @@ import {
 } from "../lib/auth-deeplink";
 import { isFramed, NO_FRAMES } from "../lib/auth-framing";
 import { OPTION_TITLES, requestedOption } from "@/features/auth/login/options";
+import { useRequestTracker } from "@/features/auth/telemetry";
 import { runExclusive } from "../lib/auth-reentrancy";
 import { hasWalletConnect, pairWalletConnectForApproval } from "@/data/lib/auth/walletconnect";
 import {
@@ -119,6 +120,7 @@ import { fetchAuthorizedCharge, readManaUsdRate } from "../lib/auth-credits-pric
 import { checkCreditsMetaTransaction } from "../lib/auth-credits-purchase";
 import { CreditsPurchaseCard, CreditsPurchaseOutcome } from "../lib/auth-credits-views";
 import { escapeUnreadableTypedDataText, truncateForDisplay } from "../lib/auth-typed-data-escape";
+import { describeRequest } from "../lib/auth-request-telemetry";
 
 import type { Route } from "./+types/auth.requests.$id";
 
@@ -410,7 +412,12 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
   const isDeepLinkSigningRef = useRef(false);
   const isLeavingRef = useRef(false);
   const isReviewedRef = useRef(true);
-  const authApi = useMemo(() => authApiClient(loaded.authApiUrl), [loaded.authApiUrl]);
+  // The page's analytics, to the auth source as upstream's request page sent them (features/auth/telemetry.ts).
+  const tracker = useRequestTracker();
+  const authApi = useMemo(
+    () => authApiClient(loaded.authApiUrl, { onOutcomeSent: tracker.outcomeSent }),
+    [loaded.authApiUrl, tracker],
+  );
   const rpc = useMemo(() => trustedRpc(), []);
   const relayChainId = relayChainFor(loaded.host);
   // A deployed Shop can settle Credits on a different chain from the gift and tip relay.
@@ -434,12 +441,24 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     setFramed(isFramed());
   }, []);
 
+  // When the page started loading, for `Expired request`, as upstream's page took it.
+  const startedLoadingRef = useRef(Date.now());
+  // Each of these events is counted once per page: effects run twice under StrictMode, and a view may be shown again.
+  const trackedRef = useRef({ invalidDeepLink: false, deepLinkOpened: false, expired: false });
+
+  useEffect(() => {
+    if (!loaded.isDeepLink || loaded.deepLinkIdValid || trackedRef.current.invalidDeepLink) return;
+    trackedRef.current.invalidDeepLink = true;
+    tracker.deepLinkFailed("invalid_request_id");
+  }, [loaded.isDeepLink, loaded.deepLinkIdValid, tracker]);
+
   // Nothing was answered while the contract couldn't be checked: the request is looked up and reviewed again.
   const onLookAgain = useCallback(() => {
+    tracker.reviewRestarted("lookup_unavailable");
     startedRef.current = false;
     setPhase("loading");
     setAttempt((n) => n + 1);
-  }, []);
+  }, [tracker]);
 
   // Where the request's answer moves the page: a phase, and the error shown with it when there is one.
   const onPhase = useCallback((next: Phase, nextError?: string) => {
@@ -503,6 +522,19 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
 
       switch (outcome.kind) {
         case "ready": {
+          tracker.interaction(outcome.request.method);
+          // Described from the request alone, as upstream classifies it, and on its own: the reviews below don't wait.
+          void describeRequest(
+            { method: outcome.request.method, params: outcome.request.params, route: outcome.route },
+            {
+              signer: outcome.request.sender ?? String(outcome.request.params[0] ?? ""),
+              relayChainId,
+              isWithoutCode: async (address, chainId) => (await rpc(chainId, "eth_getCode", [address, "latest"])) === "0x",
+              isCollection: (address, chainId) => isDecentralandCollection(address, chainId, rpc),
+            },
+          ).then((summary) => {
+            if (summary && !cancelled) tracker.classified(summary);
+          });
           const review =
             outcome.route?.kind === "relayed"
               ? await transferReview(outcome.route, outcome.request.sender ?? null, {
@@ -535,6 +567,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
             setPhase("unsupported");
             return;
           }
+          if (purchase?.kind === "generic" && purchase.fallback) tracker.classified({ ...purchase.fallback });
           setTransfer(review);
           setCredits(purchase?.kind === "screen" ? purchase.review : null);
           setPurchaseDeadline(
@@ -566,6 +599,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           void followRelay(outcome.relay);
           return;
         case "error":
+          tracker.loadFailed(outcome.message);
           setError(outcome.message);
           setPhase("load_error");
           return;
@@ -577,7 +611,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     return () => {
       cancelled = true;
     };
-  }, [framed, loaded.id, loaded.valid, authApi, rpc, relayChainId, purchaseChain, attempt, followSubmission, followRelay]);
+  }, [framed, loaded.id, loaded.valid, authApi, rpc, relayChainId, purchaseChain, attempt, followSubmission, followRelay, tracker]);
 
   useEffect(() => {
     if (!request) return;
@@ -593,6 +627,17 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
   }, [request, purchaseDeadline]);
+
+  // A request that was on screen and ran out of time, however the page found out: its countdown, or a check before signing.
+  useEffect(() => {
+    if (phase !== "expired" || !request || trackedRef.current.expired) return;
+    trackedRef.current.expired = true;
+    const requestTime = Math.min(
+      Date.parse(request.expiration),
+      purchaseDeadline !== null ? Number(purchaseDeadline) * 1000 : Infinity,
+    );
+    tracker.expired({ requestTime, timeTheSiteStartedLoading: startedLoadingRef.current });
+  }, [phase, request, purchaseDeadline, tracker]);
 
   // A wallet account approves through WalletConnect when the app asked for it, or when this browser has no wallet of its
   // own: a phone wallet pairs through a code, for this approval only. The approval follows the same rule
@@ -792,8 +837,12 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
         }
 
         let executed = false;
-        // Claim immediately before the irreversible step, whether the wallet or the relay sends the call.
-        const submission: { owner: SubmissionOwner | null } = { owner: null };
+        // The owner of this attempt's claim on the request's call (auth-relayed-owner.ts): taken immediately before the
+        // irreversible step, whether the wallet or the relay sends the call, it records the answer, tells the app, and
+        // lets go of the lock, whether or not this page is still shown by then.
+        // Whether the relayer's hash is this call's own: not another post's it already held for the request, from
+        // another device say. Only then is the outcome the node stored this page's to count.
+        const submission: { owner: SubmissionOwner | null; ownCall: boolean } = { owner: null, ownCall: false };
         const claimTransaction = async () => {
           const claim = await claimRelayedSubmission(loaded.id, sender, Date.parse(request.expiration));
           if (claim === "taken") throw new SubmissionTaken();
@@ -818,6 +867,11 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
                   // Named to the node's relay, which claims the request for this call before sending it: of the
                   // posts for one request, from any device, at most one is sent.
                   requestId: loaded.id,
+                  // A page posts its signed call once: a deduplicated answer is another post's, even for the same
+                  // signed bytes (two devices reading one nonce sign alike), and isn't this page's to count.
+                  onRelayed: ({ deduplicated }) => {
+                    submission.ownCall = !deduplicated;
+                  },
                   // The relay reads the nonce and the account's code before it asks for the signature: the review, its
                   // lifetime and the wallet's account are checked again at that moment. An account the page signs for
                   // checks its own session in its provider, and a WalletConnect session is its own account.
@@ -865,13 +919,14 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           // A transaction's hash goes to its owner before anything else here can throw: the owner records it, tells the
           // app, and lets go of the lock (a report that doesn't get through is delivered again, from this page or after
           // a reload, and never by relaying the call a second time).
-          submission.owner?.settle({ outcome: { result: String(result) }, ending: "sent" });
+          submission.owner?.settle({ outcome: { result: String(result) }, ending: "sent" }, { storedByNode: submission.ownCall });
           // The page left, or the reader cancelled, while a phone wallet had a signature to give: its late answer is not
           // delivered. A relayed call that got this far was submitted, so its outcome still is.
           if (pairingAborted?.aborted && route?.kind !== "relayed") return;
           // Any other wallet's answer is kept as soon as it is in, before anything else here can throw: the app is told
           // it, and told it again from here if that report doesn't get through, without asking the wallet again.
           if (!submission.owner) keepDirectAnswer({ sender, result });
+          tracker.approved(request.method);
           markDelivering();
           setPhase("done");
           // The creator is told about a tip by the node, which only takes the tipper's own signature: the site's session,
@@ -940,6 +995,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
               // The relayer refused the call and said nothing of it was sent (`not_sent`): that refusal is the request's
               // answer, recorded under the claim as a hash would be.
               const message = (err as Error)?.message ?? "The relayer couldn't send the transaction.";
+              tracker.interactionFailed(err);
               setError(message);
               setPhase("error");
               owner.settle({ outcome: { error: { code: failureCode(cause), message } }, ending: "failed" });
@@ -997,10 +1053,12 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           }
           // The wallet refused, or failed before anything was sent. For a relayed request that answer goes through its
           // lock and record: a page that lost to another one follows it.
+          // A refusal is the declined outcome alone, as upstream counts it; only a wallet that failed is a login error.
           if (isUserRejection(cause)) {
             await answerRequest(sender, DECLINED, () => setPhase("denied"));
             return;
           }
+          tracker.interactionFailed(cause);
           const message = (err as Error)?.message ?? "The wallet couldn't complete the request.";
           await answerRequest(sender, { outcome: { error: { code: failureCode(cause), message } }, ending: "failed" }, () => {
             setError(message);
@@ -1039,6 +1097,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     authApi,
     rpc,
     walletConnectReady,
+    tracker,
   ]);
 
   const onDeny = useCallback(async () => {
@@ -1046,6 +1105,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     if (!request || isApprovingRef.current) return;
 
     await runExclusive(isDenyingRef, async () => {
+      tracker.denied();
       const transaction = route !== null;
       // A transaction request this browser already answered, or is answering: what became of it is shown instead.
       if (transaction && readRelayedSubmission(loaded.id)) {
@@ -1065,7 +1125,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
       setPhase("denied");
       if (sender) await authApi.postOutcome(loaded.id, { sender, ...DECLINED.outcome }).then(authApi.discardBody, () => null);
     });
-  }, [request, route, loaded.id, authApi, followSubmission, answerRequest]);
+  }, [request, route, loaded.id, authApi, followSubmission, answerRequest, tracker]);
 
   // A deep-link sign-in hands the app this browser's own session, whatever it signed in with (a wallet, email or a
   // social provider), as upstream's page posts the identity its login made. Only a visitor without a live session is
@@ -1148,14 +1208,23 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
         const referrer = readStoredReferrer();
         // Not awaited: it never throws, and the app opens after a countdown.
         if (referrer) void attributeInvitedSignIn(current, referrer);
+        tracker.deepLinkSucceeded();
         setIdentityId(outcome.identityId);
         setPhase("continue_in_app");
       } else {
+        tracker.deepLinkFailed("post_identity_failed");
         setError(outcome.message);
         setPhase("client_login_error");
       }
     });
-  }, [sessionStep, checkSession, loaded]);
+  }, [sessionStep, checkSession, loaded, tracker]);
+
+  // The app is opened with the session once the page shows the way back to it, counted once: the view may open it again.
+  useEffect(() => {
+    if (phase !== "continue_in_app" || trackedRef.current.deepLinkOpened) return;
+    trackedRef.current.deepLinkOpened = true;
+    tracker.deepLinkOpened();
+  }, [phase, tracker]);
 
   const onRetryClientLogin = useCallback(() => {
     if (sessionStep?.kind === "continue") {
