@@ -141,7 +141,7 @@ for (const fault of ["listing", "bid", "page listing", "page bid", ...failures])
     const firstPass = word(1n).slice(2), publication = word(2n).slice(2);
     const gate = await writeGate(life, {
       browserTrade: page, root, buyer, collection, relay: relay.address, verify: async () => {}, read, publication,
-      trade: { ticket: "trade", firstPass, deadline: walletDeadline(), id: bid ? "UC-18a" : "UC-11b", creator, seller,
+      trade: { tickets: ["trade"], passes: [firstPass], deadline: walletDeadline(), id: bid ? "UC-18a" : "UC-11b", creator, actors: { a: seller, b: buyer },
         bind(signer, digest, salt, listingHash) {
           assert.ok(!boundOrder && posts === 1 && !callerSign.mock.callCount() && !sent);
           assert.equal(signer, bid ? b : a);

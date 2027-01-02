@@ -19,7 +19,7 @@ export function walletDeadline() {
   return end.setHours(23, 59, 59, 0) / 1000;
 }
 
-export function walletDraft(t: Terms, action: "list" | "offer", effective: string, salt: Hex, deadline: number) {
+export function walletDraft(t: Terms, action: "list" | "offer" | "reprice", effective: string, salt: Hex, deadline: number) {
   requireTrade(walletDeadline() === deadline && +effective <= Date.now() / 1000 &&
     String(Number(effective)) === effective && t.token === "1" && !t.signerIndex && !t.otherIndex);
   const base = draft(t, action, effective, salt);
@@ -47,12 +47,14 @@ export type TradePost = ReturnType<ReturnType<typeof walletDraft>["post"]>;
 export const tradePath = "/shop-api/v1/trades";
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
+export type TradeStatus = "unknown" | "open" | "sold" | "cancelled";
+
 export function readStored(reply: unknown, post: TradePost) {
   const { id, createdAt } = (reply as { data: { id: string; createdAt: number } }).data;
   requireTrade(uuid.test(id) && Number.isSafeInteger(createdAt) && Math.abs(Date.now() - createdAt) < 90_000);
   const data = { ...post, id, createdAt, contract: AMOY.marketplace };
   same(reply, { ok: true, data });
-  return { id, check(value: unknown, status: "unknown" | "open" | "sold") {
+  return { id, check(value: unknown, status: TradeStatus) {
     same(value, { ok: true, data: { ...data, status } });
   } };
 }
@@ -68,12 +70,13 @@ export function validIdentity(headers: Record<string, string>, who: Hex) {
     signed.payload === requestPayload("POST", tradePath, timestamp, metadata));
 }
 
-// One stored UUID per lane. Reserve before the first asynchronous operation, even on failure.
-export function clockStep(root: string, rpc: Rpc, ring: (second: number) => void, active: () => boolean) {
-  let used = false;
+// Once for each stored UUID, and never more than the case stores. Reserve before the first asynchronous operation, even on failure.
+export function clockStep(root: string, rpc: Rpc, ring: (second: number) => void, active: () => boolean, trades = 1) {
+  const used = new Set<string>();
   return async (id: string, effective: number) => {
-    requireTrade(!used);
-    used = true;
+    requireTrade(used.size < trades && !used.has(id));
+    used.add(id);
+    const suffix = used.size === 1 ? "" : "-" + used.size;
     const block = async () => await rpc("eth_getBlockByNumber", ["latest", false]) as {
       hash: Hex; number: Hex; timestamp: Hex; parentHash: Hex; transactions: Hex[];
     };
@@ -84,7 +87,7 @@ export function clockStep(root: string, rpc: Rpc, ring: (second: number) => void
     requireTrade(active() && Number.isSafeInteger(time) && time <= now + 5 && effective <= now);
     const record = (phase: string, { hash, number }: typeof prior) => {
       requireTrade(/^0x[0-9a-f]{64}$/.test(hash) && hash !== zeroHash);
-      writeFileSync(join(root, "trade-clock-" + phase), JSON.stringify({ phase, id, time, height: number, hash }),
+      writeFileSync(join(root, "trade-clock-" + phase + suffix), JSON.stringify({ phase, id, time, height: number, hash }),
         { flag: "wx", flush: true, mode: 0o600 });
     };
     record("reserved", prior);

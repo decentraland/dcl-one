@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { maxUint256, concat, decodeAbiParameters, parseAbiParameters, encodeFunctionData, getContractAddress, keccak256, parseAbi, toHex, type Hex, type Abi } from "viem";
 import { AMOY_TRADE_CONTRACTS, SEPOLIA_MANA, AMOY_MANA, AMOY_COLLECTION_FACTORY as factory, AMOY_FORWARDER as forwarder, AMOY_COLLECTION_MANAGER as manager } from "./contracts.mts";
+import { isOffer, isTrade, tradeCases, type TradeId } from "./stack-plan.mts";
 import { hex, isPinnedHash, pins, type Network, type replay } from "./stack-cache.mts";
 
 export type Rpc = (method: string, params: unknown[]) => Promise<unknown>;
@@ -27,7 +28,8 @@ export function item(creator: Hex) {
   return { salt, init, collection };
 }
 
-export type Holders = { seller: Hex; buyer: Hex };
+/** `permitted`: setup also lets the marketplace move the seller's items and spend the buyer's MANA. */
+export type Holders = { seller: Hex; buyer: Hex; permitted: boolean };
 const market = AMOY_TRADE_CONTRACTS[1] as Hex;
 
 export function recipe(creator: Hex, curator: Hex, chair: Hex, trade?: Holders) {
@@ -35,7 +37,7 @@ export function recipe(creator: Hex, curator: Hex, chair: Hex, trade?: Holders) 
     throw Error("Duplicate fixture actor");
   const { salt, init, collection } = item(creator);
   const tx = (from: Hex, to: Hex, data: Hex) => Object.freeze({ from, to, data, gas: hex(6_000_000) });
-  const clear = Object.freeze(trade ? [trade.seller, trade.buyer] : []);
+  const clear = Object.freeze(trade?.permitted ? [trade.seller, trade.buyer] : []);
   return Object.freeze({ collection, committee, store, clear, transactions: Object.freeze([
     tx(forwarder, factory, call("createCollection(bytes32,bytes)", salt, init)),
     tx(chair, committee, call("setMembers(address[],bool[])", [curator], [true])),
@@ -44,6 +46,8 @@ export function recipe(creator: Hex, curator: Hex, chair: Hex, trade?: Holders) 
     tx(creator, collection, call("setMinters(address[],bool[])", [store], [true])),
     ...(trade ? [
       tx(creator, collection, call("issueTokens(address[],uint256[])", [trade.seller], [0n])),
+    ] : []),
+    ...(trade?.permitted ? [
       tx(trade.seller, collection, call("setApprovalForAll(address,bool)", market, true)),
       tx(trade.buyer, AMOY_MANA, call("approve(address,uint256)", market, maxUint256)),
     ] : []),
@@ -92,8 +96,9 @@ export function setupCalls(plan: Plan, change: Rpc) {
 
 // The fork source supplies only the pre-setup state. Anvil owns every later write.
 const mapping = (key: Hex | number, base: Hex | number) => keccak256(concat([word(BigInt(key)), word(BigInt(base))]));
-export function tradeSlots(id: "UC-11b" | "UC-18a", { seller, buyer }: Holders, creator: Hex) {
-  const bid = id === "UC-18a";
+export function tradeSlots(id: TradeId, { seller, buyer }: Pick<Holders, "seller" | "buyer">, creator: Hex) {
+  if (!isTrade(id)) throw Error("Unexpected trade case");
+  const bid = isOffer(id), { trades, permitted } = tradeCases[id];
   const [signer, caller] = bid ? [buyer, seller] : [seller, buyer];
   const { collection } = item(creator);
   const actors = [seller, buyer, creator, collection].map(v => v.toLowerCase());
@@ -102,6 +107,8 @@ export function tradeSlots(id: "UC-11b" | "UC-18a", { seller, buyer }: Holders, 
   // Fresh balances and B's sole allowance before setup approves the marketplace.
   for (const owner of [seller, buyer, creator]) allow(AMOY_MANA, mapping(owner, 0));
   allow(AMOY_MANA, mapping(market, mapping(buyer, 1)));
+  // The buyer's own permission is a relayed call on the token, which reads and raises its nonce there.
+  if (bid && !permitted) allow(AMOY_MANA, mapping(buyer, 10));
   // tradeState checks both actors' signature indexes and meta-nonces on both sides of the sale.
   for (const actor of [seller, buyer]) {
     allow(market, mapping(actor, 4));
@@ -112,26 +119,26 @@ export function tradeSlots(id: "UC-11b" | "UC-18a", { seller, buyer }: Holders, 
     const first = BigInt(mapping(1, mapping(collection, 4)));
     for (let i = 0n; i < 5n; i++) allow(AMOY_TRADE_CONTRACTS[4], word(first + i));
   }
-  let bound = false;
+  const bound = new Set<Hex>();
   return {
     validate(fresh: ReadonlySet<string>) {
-      if ((!bid && id !== "UC-11b") || new Set(actors).size !== 4 || !actors.every(a => fresh.has(a)))
+      if (new Set(actors).size !== 4 || !actors.every(a => fresh.has(a)))
         throw Error("Unexpected trade actors");
     },
     target(key: Hex) { return targets.get(key); },
-    bind(owner: Hex, digest: Hex, salt: Hex, listingHash?: Hex) {
+    bind(owner: Hex, digest: Hex, salt: Hex, listingHash?: Hex, price = 10n ** 18n) {
       const fields = listingHash === undefined ? [digest, salt] : [digest, salt, listingHash];
-      if (bound || owner !== signer || (listingHash !== undefined && id !== "UC-11b") ||
+      if (bound.size >= trades || bound.has(digest) || owner !== signer || (listingHash !== undefined && bid) ||
           !fields.every(v => /^0x[0-9a-f]{64}$/i.test(v) && BigInt(v) !== 0n))
         throw Error("Unexpected local order");
       // Marketplace.getTradeId packs the salt and caller, then the single received asset.
       const tradeIdFor = (who: Hex) => {
         const prior = keccak256(concat([salt, who]));
-        return keccak256(concat([prior, bid ? collection : AMOY_MANA, word(bid ? 1n : 10n ** 18n)]));
+        return keccak256(concat([prior, bid ? collection : AMOY_MANA, word(bid ? 1n : price)]));
       };
       const tradeId = tradeIdFor(caller);
       const key = mapping(signer, digest);
-      bound = true;
+      bound.add(digest);
       // Checkout also checks the two older keys. This listing's signature is fresh, so neither
       // key could have been used or cancelled on the public chain at the pinned block.
       const keys = listingHash ? [key, listingHash, mapping(signer, listingHash)] : [key];
@@ -230,8 +237,8 @@ export async function provision(read: Rpc, change: Rpc, creator: Hex, curator: H
   if (await view(factory, "collectionsSize()") !== 0n) throw Error("Unexpected local collection count");
   for (const tx of transactions) await gate.send(tx);
   await gate.finish();
-  // Keep the setup height at the same pin-relative offset with the extra three transactions.
-  await change("anvil_mine", [trade ? "0x3d" : "0x40", "0x1"]);
+  // Keep the setup height at the same pin-relative offset whatever a trade's setup adds to the four transactions.
+  await change("anvil_mine", [hex(68 - transactions.length), "0x1"]);
   if (await view(factory, "collections(uint256)", 0n) !== BigInt(collection) ||
       await view(collection, "creator()") !== BigInt(creator) || await view(collection, "isApproved()") !== 1n ||
       await view(collection, "globalMinters(address)", store) !== 1n || await view(collection, "itemsCount()") !== 1n)
@@ -243,8 +250,8 @@ export async function provision(read: Rpc, change: Rpc, creator: Hex, curator: H
     throw Error("Wrong Store stock, price or beneficiary");
   if (trade && (await view(collection, "ownerOf(uint256)", 1n) !== BigInt(trade.seller) ||
       await view(collection, "balanceOf(address)", trade.seller) !== 1n ||
-      await view(collection, "isApprovedForAll(address,address)", trade.seller, market) !== 1n ||
-      await view(AMOY_MANA, "allowance(address,address)", trade.buyer, market) !== maxUint256))
+      await view(collection, "isApprovedForAll(address,address)", trade.seller, market) !== BigInt(trade.permitted) ||
+      await view(AMOY_MANA, "allowance(address,address)", trade.buyer, market) !== (trade.permitted ? maxUint256 : 0n)))
     throw Error("Unexpected trade fixture");
   return collection;
 }

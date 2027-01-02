@@ -132,3 +132,26 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " only serves this lan
   for (const other of [trade(word(9), caller, asset, units),
     trade(salt, caller, outsider, units), trade(salt, caller, asset, units + 1n)]) deny(market, hash(other, 9));
 });
+
+test("only the case that gives the MANA permission reads the buyer's nonce on the token, and only UC-14a binds two orders", () => {
+  const fresh = [creator, buyer, seller, collection];
+  for (const id of ["UC-11b", "UC-13a", "UC-14a", "UC-15a", "UC-16a", "UC-17a", "UC-18a"] as const) {
+    const slots = tradeSlots(id, { seller, buyer }, creator);
+    const lookup = fixtureReads("amoy", fresh, missing, undefined, true, true, undefined, slots);
+    const read = (to: Hex, slot: Hex) => lookup("eth_getStorageAt", [to, slot, pin]);
+    if (id === "UC-16a") assert.equal(read(mana, hash(buyer, 10)), word(0));
+    else assert.throws(() => read(mana, hash(buyer, 10)), /missing/);
+    for (const who of [seller, creator, outsider]) assert.throws(() => read(mana, hash(who, 10)), /missing/);
+    const signer = ["UC-16a", "UC-17a", "UC-18a"].includes(id) ? buyer : seller;
+    slots.bind(signer, word(7), word(8));
+    assert.throws(() => slots.bind(signer, word(7), word(8)));
+    if (id === "UC-14a") {
+      const price = 3n * 10n ** 18n / 2n;
+      const key = hash(slots.bind(signer, word(9), word(10), word(11), price).key, 5);
+      assert.equal(read(market, key), word(0));
+      const prior = keccak256(encodePacked(["bytes32", "address"], [word(10), buyer]));
+      assert.equal(read(market, hash(keccak256(encodePacked(["bytes32", "address", "uint256"], [prior, mana, price])), 9)), word(0));
+    }
+    assert.throws(() => slots.bind(signer, word(12), word(13)), /Unexpected local order/);
+  }
+});

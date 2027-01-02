@@ -12,10 +12,11 @@ import { renderReport, type RunRecord, type StepRecord } from "./report.mts";
 import { nothingElse, opensBell, panelOf, watchBell, type Context, type Person, type Step } from "./scenarios.mts";
 import { throughSite } from "./stack-email.mts";
 import type { Store } from "./stack-gateway.mts";
+import { isOffer, planFor, tradeCases, type TradeId } from "./stack-plan.mts";
 import { requireTrade as check, tradePath } from "./stack-intent.mts";
 import { localPicture, loginPictures } from "./stack-purchase.mts";
 import { relayOrigin, relayPath } from "./stack-send.mts";
-import { guardedReads, tradeChain, tradeNotices, tradeRead, tradeRequest, tradeSource, tradeWallet, type TradeId } from "./stack-trade.mts";
+import { guardedReads, tradeChain, tradeNotices, tradeRead, tradeRequest, tradeSource, tradeWallet } from "./stack-trade.mts";
 
 export type TradeEvidence = { answered: number; onStop?: () => Promise<void> };
 export type TradeRun = { id: TradeId; revision: string; api: number };
@@ -33,7 +34,8 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
   const stop = (): never => { gate.refuse(); throw Error("Direct action refused"); };
   const chain = tradeChain(sites, port, stop);
   let c: Context, phase = 0;
-  async function notices(state: "open" | "sold") {
+  const { end } = tradeCases[id], offer = isOffer(id), planned = planFor(id).length;
+  async function notices(state: typeof end) {
     const [a, b] = await Promise.all([c.a, c.b].map(x => inbox(x.key, sites)));
     tradeNotices(id, state, sites, collection, a, b);
     return a;
@@ -91,9 +93,9 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
         const scenario = TRADES.find(s => s.id === id)!;
         const steps = scenario.steps(c);
         const create = steps.find(s => s.part === "given" && s.asks);
-        const accept = steps.find(s => s.part === "when");
-        check(create && accept && steps.indexOf(create) < steps.indexOf(accept));
-        if (id === "UC-18a") steps.splice(steps.indexOf(accept), 0, {
+        const act = steps.find(s => s.part === "when");
+        check(act && (!create || steps.indexOf(create) < steps.indexOf(act)) && !create !== tradeCases[id].permitted);
+        if (id === "UC-18a") steps.splice(steps.indexOf(act), 0, {
           actor: "A", part: "given", name: "A sees Bid Received in the bell",
           async run(s) {
             const [bid] = await notices("open");
@@ -101,7 +103,7 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
             await watchBell(c.a, bid, s);
           },
         });
-        else steps.push({ actor: "B", part: "then", name: "B's bell is empty", async run(s) {
+        if (id === "UC-11b") steps.push({ actor: "B", part: "then", name: "B's bell is empty", async run(s) {
           check(!(await opensBell(c, c.b, s)).length);
           await panelOf(c.b).getByRole("heading", { name: "No Notifications Yet" }).waitFor({ timeout: 10_000 });
         } });
@@ -120,33 +122,33 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
         for (const [index, step] of steps.entries()) {
           progress(index + 1);
           await store.verify();
-          const signing = step === create || step === accept;
+          const signing = step === create || step === act;
           await report.record(step, async s => {
             if (signing) {
-              check(phase === Number(step === accept));
+              check(phase === Number(!!create && step === act));
               (step.actor === "A" ? a : b).enable(true);
             }
             try { await step.run(s); }
             finally { a.enable(false); b.enable(false); }
             if (step === create) {
               check(phase === 1);
-              s.note("The Shop stored one signed trade. It went from unknown to open after one simulated block and forced index publication.");
+              s.note(storedNote);
             }
-            if (step === accept) {
-              check(phase === 2);
+            if (step === act) {
+              check(phase === planned);
               gate.complete();
-              s.note("The local relay paid for one mined acceptance. After forced index publication the trade was sold. B paid 1 MANA and now owns the token.");
+              s.note(actNote(id));
             }
             if (step === quiet) {
-              await notices("sold");
+              await notices(end);
               await gate.verifyTrade();
-              check(c.known.size === (id === "UC-18a" ? 3 : 1));
+              check(c.known.size === Number(offer) + Number(end === "sold") + Number(offer && end === "sold"));
             }
           }, logins.includes(step));
         }
         await a.context.close();
         await b.context.close();
-        console.log("Mined local acceptance", gate.complete());
+        console.log("Mined local call", gate.complete());
         report.finish();
       } finally {
         globalThis.fetch = original;
@@ -156,10 +158,23 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
   };
 }
 
-const scope = "Simulated on local forks with disposable accounts and the Marketplace switch on. Setup issued one token to A, funded B with 1 MANA and enabled both permissions.";
+const storedNote = "The Shop stored one signed trade. It went from unknown to open after one simulated block and forced index publication.";
+function actNote(id: TradeId) {
+  const { end, permitted } = tradeCases[id];
+  if (end === "sold") return "The local relay paid for one mined acceptance. After forced index publication the trade was sold. B paid 1 MANA and now owns the token.";
+  if (end === "cancelled") return "The local relay paid for one mined cancellation. After forced index publication the trade was cancelled. No MANA or token moved.";
+  if (!permitted) return "The local relay paid for one mined permission. Then the Shop stored one signed trade, open after forced index publication. No MANA or token moved.";
+  return "The local relay paid for one mined cancellation of the first trade. The second one, for 1.5 MANA, was open after forced index publication.";
+}
+function scopeOf(id: TradeId) {
+  const { seller, buyer, permitted } = tradeCases[id];
+  return "Simulated on local forks with disposable accounts and the Marketplace switch on. Setup issued one token to " + seller.toUpperCase() +
+    ", funded " + buyer.toUpperCase() + " with 1 MANA and enabled " + (permitted ? "both permissions." : "no permission.");
+}
 const limits = "Index publication is forced. Royalty, transfer and rental notifications are outside this run.";
 
 export function tradeReport(id: TradeId, commit: string, c: Context, title: string, steps: Step[], evidence: TradeEvidence) {
+  const scope = scopeOf(id), fixed = new Set([storedNote, actNote(id)]);
   const folder = join(mkdtempSync(join(tmpdir(), "shop-trades-")), "local", id);
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   console.log("Private local report in", folder);
@@ -168,7 +183,7 @@ export function tradeReport(id: TradeId, commit: string, c: Context, title: stri
     uc: id, title, scenario: id, site: "local", commit, note: scope + " " + limits,
     planned: steps.map(({ name, part }) => ({ name, part })), steps: [],
     startedAt: new Date().toISOString(), endedAt: null,
-    windows: [c.a, c.b].map(x => ({ name: x.name, role: x === c.a ? "seller" : "buyer", address: "" })),
+    windows: [c.a, c.b].map(x => ({ name: x.name, role: x === c[tradeCases[id].seller] ? "seller" : "buyer", address: "" })),
   };
   function save() {
     run.note = scope + " " + limits + " Polygon MANA balance reads answered locally with an error ×" + evidence.answered + ".";
@@ -215,8 +230,7 @@ export function tradeReport(id: TradeId, commit: string, c: Context, title: stri
             },
             note(message) {
               // Only local, fixed descriptions enter the report.
-              if (message.startsWith("The Shop stored one signed trade.") || message.startsWith("The local relay paid for one mined acceptance."))
-                row.notes.push(message);
+              if (fixed.has(message)) row.notes.push(message);
             },
             async wait(_what, probe, ms) {
               const end = Date.now() + ms;

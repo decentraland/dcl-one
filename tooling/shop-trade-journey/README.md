@@ -891,6 +891,13 @@ a listening socket that was renamed after binding, or one created after the chec
 Close both gaps before using the wall on any machine other than GitHub's temporary ones. Chromium
 runs without its own sandbox, as on macOS, and the run prints it. The job must hold no secrets. `pnpm test:linux` tests the real wall. No CI job runs it yet.
 
+### Local search (UC-35a)
+
+With the same build and the UC-01h cache, `local.mts UC-35a` runs the search case as a
+signed-out visitor. The run has no relay. Any wallet request, even one that
+only reads the accounts, and any write stops it. Its catalogue has one item, so it shows that the
+search finds it, and not that the search leaves others out.
+
 ### Local relay proof
 
 Before submitting changes to the local stack, run the Shop example tests manually.
@@ -1023,12 +1030,32 @@ node tooling/shop-trade-journey/local.mts UC-11b "$(git rev-parse HEAD)" "$CACHE
 Each run prints the location of its private report and pictures. Delete the
 enclosing `shop-trades-*` folder after review.
 
-Setup issues one copy to A and grants the marketplace permission to transfer
+The same command takes the cases below, and `--prove-13a` and the like run each
+one without a browser. Every step has one fixed call, signer and nonce. The relay
+sends once in every case.
+
+| Case | Steps | Trades stored | Trade at the end |
+| --- | --- | ---: | --- |
+| UC-11b | A lists, B buys | 1 | sold |
+| UC-13a | B allows the marketplace on its items, then lists | 1 | open |
+| UC-14a | A lists, cancels that listing, then lists at 1.5 MANA | 2 | first cancelled, second open |
+| UC-15a | A lists, then cancels the listing | 1 | cancelled |
+| UC-16a | A allows the marketplace to spend exactly 1 MANA, then offers it | 1 | open |
+| UC-17a | B offers, then cancels the offer | 1 | cancelled |
+| UC-18a | B offers, A accepts | 1 | sold |
+
+The Shop gets one single-use ticket for each trade and for each publication, and
+refuses any other count. Cancelled, sold and open trades are told apart by the
+marketplace's record under the signer and the trade's digest, read at one block.
+In UC-13a and UC-16a, B holds the copy and A has the MANA. Setup grants no
+permission there, and both accounts keep nonce 0.
+
+In the other cases, setup issues one copy to A and grants the marketplace permission to transfer
 that copy and spend B's MANA. Both accounts end setup with nonce 1 and zero
 POL. The guard checks those values again after the relay pays. The same
 isolation and fresh-account requirements as the Store proof apply.
 
-The Shop must store exactly one signed trade. The guard checks its ID and
+The Shop must store exactly the trades of the table. The guard checks its ID and
 contents, advances the local clock by mining one empty block and publishes
 the indexes before accepting the trade. The guard checks the receipt and
 transfers, then requires the indexed trade to be sold. For this single NFT,

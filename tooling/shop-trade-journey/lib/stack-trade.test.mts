@@ -16,6 +16,7 @@ import { AMOY } from "./places.mts";
 import { tradePath } from "./stack-intent.mts";
 import { relayPath } from "./stack-send.mts";
 import type { Notice } from "./notifications.mts";
+import { planFor, tradeCases, type TradeId } from "./stack-plan.mts";
 
 const sites = "https://127.0.0.1:8008";
 const contract = toHex(1, { size: 20 });
@@ -34,6 +35,43 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " admits only the acti
     assert.throws(() => pass(page, false));
     assert.throws(() => pass(page, true, false));
     assert.throws(() => pass(page, true, true, Number(!accept)));
+  }
+});
+
+test("each step of a case is asked and sent from its one page", () => {
+  const offers = sites + "/shop/my-items?section=bids";
+  const pages: Partial<Record<TradeId, [string, string][]>> = {
+    "UC-13a": [["/sell", relayPath], ["/sell", tradePath]],
+    "UC-14a": [["/sell", tradePath], ["/sell", relayPath], ["/sell", tradePath]],
+    "UC-15a": [["/sell", tradePath], ["/cancel", relayPath]],
+    "UC-16a": [["", relayPath], ["", tradePath]],
+    "UC-17a": [["", tradePath], [offers, relayPath]],
+  };
+  const all = ["", "/sell", "/cancel", "/bids"].map(path => token + path).concat(offers, sites + "/shop/my-items", offers + "&x");
+  for (const [id, steps] of Object.entries(pages) as [TradeId, [string, string][]][]) for (const [step, [path, sent]] of steps.entries()) {
+    const page = path === offers ? offers : token + path, { actor } = planFor(id)[step];
+    const pass = (url: string, who = actor, n = step) => tradeSource(id, sites, contract, who, url, true, true, n);
+    assert.equal(pass(page), sent);
+    for (const url of all) if (url !== page) assert.throws(() => pass(url), id + " " + url);
+    assert.throws(() => pass(page, actor === "a" ? "b" : "a"));
+    assert.throws(() => pass(page, actor, steps.length));
+  }
+});
+
+test("a case without a sale leaves only the notice of its offer, with the token's holder", () => {
+  const bid = { id: "1", type: "bid_received", metadata: { title: "Bid Received", link: sites + "/shop/account?section=bids", price: String(10n ** 18n) } } as Notice;
+  for (const id of ["UC-13a", "UC-14a", "UC-15a", "UC-16a", "UC-17a"] as const) {
+    const { end, seller } = tradeCases[id], check = (a: Notice[], b: Notice[]) => tradeNotices(id, end, sites, contract, a, b);
+    if (id === "UC-16a" || id === "UC-17a") {
+      const [right, wrong] = seller === "a" ? [[[bid], []], [[], [bid]]] : [[[], [bid]], [[bid], []]];
+      check(right[0], right[1]);
+      assert.throws(() => check(wrong[0], wrong[1]));
+      assert.throws(() => check([], []));
+    } else {
+      check([], []);
+      assert.throws(() => check([bid], []));
+      assert.throws(() => check([], [bid]));
+    }
   }
 });
 

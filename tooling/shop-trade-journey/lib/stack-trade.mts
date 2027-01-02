@@ -5,19 +5,21 @@ import type { Notice } from "./notifications.mts";
 import { AMOY } from "./places.mts";
 import { readOnly } from "./stack-forks.mts";
 import { requireTrade as check, tradePath } from "./stack-intent.mts";
-import { planFor } from "./stack-plan.mts";
+import { isOffer, planFor, signsTrade, tradeCases, type TradeId } from "./stack-plan.mts";
 import { relayOrigin, relayPath } from "./stack-send.mts";
 
-export type TradeId = "UC-11b" | "UC-18a";
+const pages: Partial<Record<string, string>> = { listing: "/sell", "permit-items": "/sell", reprice: "/sell", accept: "/bids", remove: "/cancel" };
 type Stop = () => never;
 
 export function tradeSource(id: TradeId, sites: string, collection: string, who: "a" | "b",
     url: string, main: boolean, enabled: boolean, step: number) {
   const part = planFor(id)[step];
   check(enabled && main && part?.actor === who);
-  const suffix = part.action === "listing" ? "/sell" : part.action === "accept" ? "/bids" : "";
-  check(url === sites + "/shop/token/" + collection.toLowerCase() + "/1" + suffix);
-  return step === 0 ? tradePath : relayPath;
+  // A new price takes the old listing down on the page that sells it again. An offer is cancelled from My items.
+  const suffix = id === "UC-14a" ? "/sell" : pages[part.action] ?? "";
+  check(url === sites + (part.action === "withdraw" ? "/shop/my-items?section=bids"
+    : "/shop/token/" + collection.toLowerCase() + "/1" + suffix));
+  return signsTrade(part.action) ? tradePath : relayPath;
 }
 
 const reads = new Set(["/rpc/amoy", "/rpc/sepolia", "/shop-api/v1/purchase-offers",
@@ -50,8 +52,9 @@ export function tradeRequest(sites: string, path: string, method: string, url: s
   return { headers, body };
 }
 
-export function tradeNotices(id: TradeId, state: "open" | "sold", sites: string, collection: string, a: Notice[], b: Notice[]) {
-  const offer = id === "UC-18a", sold = state === "sold";
+export function tradeNotices(id: TradeId, state: "open" | "sold" | "cancelled", sites: string, collection: string, a: Notice[], b: Notice[]) {
+  const offer = isOffer(id), sold = state === "sold";
+  const [holder, payer] = tradeCases[id].seller === "a" ? [a, b] : [b, a];
   const token = sites + "/shop/contracts/" + collection.toLowerCase() + "/tokens/1";
   function matches(list: Notice[], type: string, title: string, url = token) {
     const found = list.filter(n => n.type === type);
@@ -60,10 +63,10 @@ export function tradeNotices(id: TradeId, state: "open" | "sold", sites: string,
   }
   const both = [...a, ...b];
   check(new Set(both.map(n => n.id)).size === both.length);
-  check(a.length === Number(offer) + Number(sold) && b.length === Number(offer && sold));
-  if (offer) check(matches(a, "bid_received", "Bid Received", sites + "/shop/account?section=bids").metadata.price === String(10n ** 18n));
-  if (sold) matches(a, "item_sold", "Item Sold");
-  if (offer && sold) matches(b, "bid_accepted", "Bid Accepted");
+  check(holder.length === Number(offer) + Number(sold) && payer.length === Number(offer && sold));
+  if (offer) check(matches(holder, "bid_received", "Bid Received", sites + "/shop/account?section=bids").metadata.price === String(10n ** 18n));
+  if (sold) matches(holder, "item_sold", "Item Sold");
+  if (offer && sold) matches(payer, "bid_accepted", "Bid Accepted");
 }
 
 type TradeWallet = Pick<TestnetWallet, "signsIn" | "wanted" | "sent" | "submissions" | "sendOwn" | "request">;

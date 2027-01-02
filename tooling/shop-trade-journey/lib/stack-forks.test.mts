@@ -145,7 +145,7 @@ test("the trade fixture mints only T and gives only the two marketplace permissi
   const { decodeFunctionData, parseAbi, maxUint256 } = await import("viem");
   const { AMOY_MANA, AMOY_TRADE_CONTRACTS } = await import("./contracts.mts");
   const a = actor(6), b = actor(7);
-  const trade = recipe(actor(1), actor(2), actor(5), { seller: a, buyer: b });
+  const trade = recipe(actor(1), actor(2), actor(5), { seller: a, buyer: b, permitted: true });
   const calls = trade.transactions.slice(plan.transactions.length);
   assert.deepEqual(calls.map(x => [x.from, x.to]), [[actor(1), trade.collection], [a, trade.collection], [b, AMOY_MANA]]);
   const abi = parseAbi(["function issueTokens(address[],uint256[])", "function setApprovalForAll(address,bool)", "function approve(address,uint256)"]);
@@ -154,13 +154,17 @@ test("the trade fixture mints only T and gives only the two marketplace permissi
   assert.deepEqual(decoded[0].args, [[a], [0n]]);
   assert.deepEqual(decoded.slice(1).map(x => [x.functionName, String(x.args[0]).toLowerCase(), x.args[1]]),
     [["setApprovalForAll", market, true], ["approve", market, maxUint256]]);
-  assert.throws(() => recipe(actor(1), actor(2), actor(5), { seller: a, buyer: a }));
-  assert.throws(() => recipe(actor(1), actor(2), actor(5), { seller: actor(1), buyer: b }));
+  // A case that starts with no permission mints T and nothing else, and no person spends any gas.
+  const bare = recipe(actor(1), actor(2), actor(5), { seller: a, buyer: b, permitted: false });
+  assert.deepEqual(bare.transactions, trade.transactions.slice(0, -2));
+  assert.deepEqual(bare.clear, []);
+  assert.throws(() => recipe(actor(1), actor(2), actor(5), { seller: a, buyer: a, permitted: true }));
+  assert.throws(() => recipe(actor(1), actor(2), actor(5), { seller: actor(1), buyer: b, permitted: true }));
 });
 
 test("temporary gas is removed from the two permission senders only after both receipts", async () => {
   const a = actor(6), b = actor(7);
-  const plan = recipe(actor(1), actor(2), actor(5), { seller: a, buyer: b });
+  const plan = recipe(actor(1), actor(2), actor(5), { seller: a, buyer: b, permitted: true });
   for (const fail of [0, 6, 7, -7]) {
     const zeroed: unknown[][] = [];
     let count = 0;
