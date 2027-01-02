@@ -540,6 +540,26 @@ first stored as it came (`social.user_badge_progress.progress` gains an absent
 such table there. The whole written tables are copied to `--work-dir` and to
 temporary tables on the target.
 
+After a good `signatures-server` import, the comparison exits 1 and prints:
+
+- `shop.worker_progress`: **changed** in `started_at`, `position` or `ceiling`, or
+  **missing**. This is the import's request to the rentals index
+  (`rental_listing_import`, one row per chain). The index removes it when it
+  takes it;
+- `signatures.rental_recheck`: **changed** in `revision`, or **missing**, when
+  there are open listings. A trigger queues each of them for the index worker,
+  which removes it once checked;
+- `signatures.rental_periods`: **not compared**. The load writes only periods that
+  are absent or differ;
+- `signatures.rentals`, **changed** in `status`, `cancel_reason`, `updated_at` and
+  the columns of the rent, and `signatures.rental_listings`, **changed** in
+  `tenant`: only when the index has already cancelled an imported rent that the
+  chain lacks. In a load the source's rent wins over a cancellation, and the next
+  fold cancels it again. Check that each such listing is `cancelled` on the target.
+
+Any other column of these tables, or another table of this source that differs,
+needs its own explanation.
+
 Run it on a clone or while every write to the target is closed. The rows are
 unlocked between the two reads, so a write in between shows as a difference. Each
 read covers all the written tables in one statement: raise `--statement-timeout`

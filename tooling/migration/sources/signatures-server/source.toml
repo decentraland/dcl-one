@@ -6,7 +6,9 @@ after = []
 notes = """Rentals listings (LAND/Estate offers signed off-chain), public schema.
 See MAPPING.md. Signatures are copied as stored. status, started_at,
 rented_days and tenant are upstream's rentals-subgraph sync; they seed the
-node, whose `rentals` chain index refolds them once published. Rentals
+node, whose `rentals` chain index refolds them once published. That can happen
+between the steps, so a missing period lands on its listing's id and signature,
+whatever the listing's `updated_at`. Rentals
 without a listing row (none expected) are skipped. Of rows sharing a
 signature one lands, a listing over a sync-made row. Not migrated:
 rentals_offers (never written by the server), updates (the subgraph sync

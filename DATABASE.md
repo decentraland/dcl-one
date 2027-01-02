@@ -10138,7 +10138,30 @@ clients to the wallet rental endpoint.
 The `rentals` index fold (`shop/src/rentals/index.rs`, run by `catalyst index`
 after each pass over `shop.rental_event`) moves listings to `executed`,
 `claimed`, `cancelled` with `cancel_reason = 'nonce'`, or back to `open` on a
-rebuild. Shop computes expired offer status and update time on read with
+rebuild. The start, the days and the tenant are those of the rent the verdict
+names. A rebuild whose log holds another rent replaces them. A fold that looks
+at an open or cancelled listing clears what an earlier rent left on it, and
+leaves its status and reason. An ordinary fold looks at the open and rented
+listings its new events name, and at a cancelled one only for its own rent, so
+what is left on the others waits for a rebuild. The chosen period stays only
+while the days are the same.
+
+An import writes listings with the status upstream gave them, so it leaves a
+`rental_listing_import` row in `shop.worker_progress` for their chain. The next
+fold takes that row in its own transaction and decides every listing again.
+A stored rent that the log lacks stays while it started after the last indexed
+block, because the walk may still bring it: no fold or refresh clears it. The
+fold that leaves one puts the row back with the earliest such start as its
+`position`. The first fold past that block time decides every listing again,
+which clears a rent the log never brought. That listing opens again, unless it
+is past its `expiration` (`cancelled` as `expired`) or another listing of its
+asset is open (`cancelled` without a reason). A rent of its signature that
+arrives later still moves it.
+A claim has no such rule, because the row does not hold its time. A listing
+imported as `claimed` whose rent is in the log and whose claim is not turns
+`executed`, until the walk reads the claim.
+
+Shop computes expired offer status and update time on read with
 `signatures.offer_status` and `signatures.offer_updated`. An expired offer
 can remain stored as open until replacement or reconciliation. Relisting
 and rewind close expired blockers transactionally. After a successful LAND
