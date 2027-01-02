@@ -28,8 +28,15 @@ export function item(creator: Hex) {
   return { salt, init, collection };
 }
 
-/** `permitted`: setup also lets the marketplace move the seller's items and spend the buyer's MANA. */
-export type Holders = { seller: Hex; buyer: Hex; permitted: boolean };
+/** `permitted`: setup also lets the marketplace move the seller's items and spend the buyer's MANA. `trades`: how many the case stores. */
+export type Holders = { seller: Hex; buyer: Hex; permitted: boolean; trades?: 1 | 2 };
+/**
+ * The blocks that setup mines after its first two, whatever a trade adds to its four transactions.
+ * Each new block reads one more slot of the system contract that keeps past block hashes (EIP-2935), and the saved
+ * chain data has 73 of those slots. A second trade moves the clock once more, which mines one more block. So a case
+ * with two trades mines 67 here and not 68: with 68 its last read asks for a slot that isn't saved, and the run stops.
+ */
+export const setupBlocks = (trades: 1 | 2 = 1) => trades === 2 ? 67 : 68;
 const market = AMOY_TRADE_CONTRACTS[1] as Hex;
 
 export function recipe(creator: Hex, curator: Hex, chair: Hex, trade?: Holders) {
@@ -237,8 +244,7 @@ export async function provision(read: Rpc, change: Rpc, creator: Hex, curator: H
   if (await view(factory, "collectionsSize()") !== 0n) throw Error("Unexpected local collection count");
   for (const tx of transactions) await gate.send(tx);
   await gate.finish();
-  // Keep the setup height at the same pin-relative offset whatever a trade's setup adds to the four transactions.
-  await change("anvil_mine", [hex(68 - transactions.length), "0x1"]);
+  await change("anvil_mine", [hex(setupBlocks(trade?.trades) - transactions.length), "0x1"]);
   if (await view(factory, "collections(uint256)", 0n) !== BigInt(collection) ||
       await view(collection, "creator()") !== BigInt(creator) || await view(collection, "isApproved()") !== 1n ||
       await view(collection, "globalMinters(address)", store) !== 1n || await view(collection, "itemsCount()") !== 1n)
