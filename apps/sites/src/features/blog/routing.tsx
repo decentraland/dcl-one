@@ -1,10 +1,20 @@
-import { Form, Link } from "react-router";
+import { Form, Link, useHref, useLinkClickHandler } from "react-router";
 
-import type { BlogFormProps, BlogLinkProps, BlogRouting } from "@dcl/one-ui";
+import { Button, type BlogFormProps, type BlogLinkProps, type BlogRouting } from "@dcl/one-ui";
+
+function LoadMoreLink({ href, preventScrollReset, children }: Extract<BlogLinkProps, { textButton: true }>) {
+  const url = useHref(href);
+  const follow = useLinkClickHandler(href, { preventScrollReset });
+  return <Button variant="text" href={url} onClick={follow}>{children}</Button>;
+}
 
 /** The blog's links and search form through React Router: client-side once hydrated, plain `<a>`/GET `<form>` before. */
 export const blogRouting: BlogRouting = {
-  Link: ({ href, ...rest }: BlogLinkProps) => <Link to={href} {...rest} />,
+  Link: (props) => {
+    if (props.textButton) return <LoadMoreLink {...props} />;
+    const { href, ...rest } = props;
+    return <Link to={href} {...rest} />;
+  },
   Form: ({ action, method, ...rest }: BlogFormProps) => <Form action={action} method={method} {...rest} />,
 };
 

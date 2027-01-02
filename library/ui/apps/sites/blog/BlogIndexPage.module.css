@@ -127,7 +127,7 @@
 
   .mobileSearch {
     display: block;
-    padding-bottom: var(--dcl-space-24);
+    padding: var(--dcl-space-16) var(--dcl-layout-margin-x);
   }
 
   .latest {

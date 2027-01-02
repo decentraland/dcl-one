@@ -6,14 +6,18 @@ const browser = productionBrowser('test/consumer/blogcard-browser.tsx')
 
 type Box = { width: number; height: number; titleLines: number }
 
-async function boxes(width: number, standard: number, related: number) {
+async function boxes(width: number, standard: number, related: number, title?: string) {
   await browser.session.send('Emulation.setDeviceMetricsOverride', {
     width,
     height: 900,
     deviceScaleFactor: 1,
     mobile: width < 768
   })
-  await browser.session.navigate(`${browser.origin}?standard=${standard}&related=${related}`)
+  const url = new URL(browser.origin)
+  url.searchParams.set('standard', String(standard))
+  url.searchParams.set('related', String(related))
+  if (title) url.searchParams.set('title', title)
+  await browser.session.navigate(url.href)
   return browser.evaluate<Record<string, Box>>(`(async () => {
     for (let n = 0; n < 100 && !document.querySelector('#related-loading article'); n++) await new Promise((r) => setTimeout(r, 20))
     await document.fonts.ready
@@ -51,6 +55,43 @@ describe('when a BlogCard loads', () => {
         expect(loading.width).toBeCloseTo(loaded.width, 1)
         expect(loading.height).toBeCloseTo(loaded.height, 1)
       }
+    }
+  )
+})
+
+describe('when a phone card has a long title', () => {
+  it.each([390, 767])(
+    'should show the full standard title at 20/25 semibold at %ipx',
+    async (width) => {
+      const title = 'A very long article title about games and wearables in Decentraland '
+        .repeat(4)
+        .trim()
+      const cards = await boxes(width, 324, 324, title)
+      const actual = await browser.evaluate<{
+        text: string
+        size: string
+        leading: string
+        weight: string
+        clipped: boolean
+      }>(`(() => {
+        const heading = document.querySelector('#standard-loaded h3')
+        const style = getComputedStyle(heading)
+        return {
+          text: heading.textContent,
+          size: style.fontSize,
+          leading: style.lineHeight,
+          weight: style.fontWeight,
+          clipped: heading.scrollHeight > heading.clientHeight || heading.scrollWidth > heading.clientWidth
+        }
+      })()`)
+      expect(cards['standard-loaded']!.titleLines).toBeGreaterThan(3)
+      expect(actual).toEqual({
+        text: title,
+        size: '20px',
+        leading: '25px',
+        weight: '600',
+        clipped: false
+      })
     }
   )
 })

@@ -7,15 +7,24 @@ import {
   type ReactNode,
   type Ref
 } from 'react'
+import { Button } from '../../../components/Button/Button'
 
 /** An in-site link: always an `<a href>`, so it works before hydration and without JavaScript. */
-export type BlogLinkProps = AnchorHTMLAttributes<HTMLAnchorElement> & {
-  href: string
-  /** Allows the router to prefetch a destination on focus or pointer intent. */
-  prefetch?: 'intent'
-  /** Keeps the scroll position on a client-side navigation ("Load more"). */
-  preventScrollReset?: boolean
-}
+export type BlogLinkProps =
+  | {
+      textButton: true
+      href: string
+      children: string
+      preventScrollReset: boolean
+    }
+  | (AnchorHTMLAttributes<HTMLAnchorElement> & {
+      textButton?: never
+      href: string
+      /** Allows the router to prefetch a destination on focus or pointer intent. */
+      prefetch?: 'intent'
+      /** Keeps the scroll position on a client-side navigation ("Load more"). */
+      preventScrollReset?: boolean
+    })
 
 /** The search form: a GET form to `action`, so it works before hydration and without JavaScript. */
 export type BlogFormProps = Omit<
@@ -36,7 +45,15 @@ export type BlogRouting = {
   Form: ComponentType<BlogFormProps>
 }
 
-function PlainLink({ preventScrollReset, prefetch, ...props }: BlogLinkProps) {
+function PlainLink(link: BlogLinkProps) {
+  if (link.textButton) {
+    return (
+      <Button variant="text" href={link.href}>
+        {link.children}
+      </Button>
+    )
+  }
+  const { preventScrollReset, prefetch, ...props } = link
   void preventScrollReset
   void prefetch
   return <a {...props} />

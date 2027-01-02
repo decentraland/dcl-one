@@ -23,7 +23,7 @@ createRoot(document.getElementById('root')!).render(
   <main style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'flex-start' }}>
     <div id="standard-loaded" style={column(width('standard'))}>
       <BlogCard
-        title={title}
+        title={query.get('title') ?? title}
         href="#post"
         cover={cover}
         metadata="Jan 2, 2026"

@@ -54,6 +54,9 @@ export function BlogIndexPage({
     activeCategory && !categories.some((c) => c.slug === activeCategory) ? null : activeCategory
   return (
     <BlogShell>
+      <div className={styles.mobileSearch}>
+        {mobileSearch ?? <BlogSearchForm variant="outline" query={query} />}
+      </div>
       <BlogTabsMenu
         categories={categories}
         activeCategory={active}
@@ -66,9 +69,6 @@ export function BlogIndexPage({
           <h1 className={styles.title}>{title}</h1>
           {subtitle ? <p className={styles.subtitle}>{subtitle}</p> : null}
         </header>
-        <div className={styles.mobileSearch}>
-          {mobileSearch ?? <BlogSearchForm variant="outline" query={query} />}
-        </div>
         {searched && posts.length ? (
           <p className={styles.summary}>
             {total === 1 ? '1 article' : `${total} articles`} for “{query}”
@@ -93,7 +93,7 @@ export function BlogIndexPage({
             ) : null}
             {nextHref ? (
               <div className={styles.more}>
-                <BlogLink className={styles.action} href={nextHref} preventScrollReset>
+                <BlogLink textButton href={nextHref} preventScrollReset>
                   Load more
                 </BlogLink>
               </div>
