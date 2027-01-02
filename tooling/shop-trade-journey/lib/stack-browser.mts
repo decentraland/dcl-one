@@ -96,7 +96,7 @@ export function noActions(sites: string, stop: (error: Error) => void, doing = "
       return false;
     },
     finish() {
-      console.log("Wallet requests", seen.wallet, "sends", seen.sends);
+      console.log("Refused wallet requests", seen.wallet, "writes", seen.sends);
       if (seen.wallet || seen.sends) throw Error("The page asked for an action " + doing);
     },
   };
