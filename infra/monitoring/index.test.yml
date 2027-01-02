@@ -493,6 +493,53 @@ tests:
             exp_annotations:
               summary: 'Sales receipt retries on matic keep exceeding the evidence preparation budget'
 
+  - name: a repair that fails after every publication warns across a handover
+    interval: 1m
+    input_series:
+      - series: 'catalyst_index_published_repair_failures_total{cluster="a",job="catalyst-index",indexer="third_party_registry",network="matic",instance="first"}'
+        values: '0+4x15 60x45'
+      - series: 'catalyst_index_publication_lag_blocks_count{cluster="a",job="catalyst-index",indexer="third_party_registry",network="matic",instance="first"}'
+        values: '0+4x15 60x45'
+      - series: 'catalyst_index_published_repair_failures_total{cluster="a",job="catalyst-index",indexer="third_party_registry",network="matic",instance="second"}'
+        values: '_x15 0+4x45'
+      - series: 'catalyst_index_publication_lag_blocks_count{cluster="a",job="catalyst-index",indexer="third_party_registry",network="matic",instance="second"}'
+        values: '_x15 0+4x45'
+      # Another index and another cluster publish without a failure.
+      - series: 'catalyst_index_publication_lag_blocks_count{cluster="a",job="catalyst-index",indexer="nft",network="ethereum",instance="first"}'
+        values: '0+4x60'
+      - series: 'catalyst_index_published_repair_failures_total{cluster="b",job="catalyst-index",indexer="third_party_registry",network="matic",instance="first"}'
+        values: '7x60'
+      - series: 'catalyst_index_publication_lag_blocks_count{cluster="b",job="catalyst-index",indexer="third_party_registry",network="matic",instance="first"}'
+        values: '0+4x60'
+    alert_rule_test:
+      - alertname: CatalystIndexPublishedRepairStuck
+        eval_time: 30m
+        exp_alerts: []
+      - alertname: CatalystIndexPublishedRepairStuck
+        eval_time: 31m
+        exp_alerts:
+          - exp_labels: {cluster: a, job: catalyst-index, indexer: third_party_registry, network: matic, severity: warning, team: operators}
+            exp_annotations:
+              summary: 'The repair after each third_party_registry publication on matic has failed for 30 minutes'
+
+  # A run each minute: fourteen halve a range of 10,000 blocks to one, then
+  # one in four asks for too much.
+  - name: a repair that narrows its range and then advances stays silent
+    interval: 1m
+    input_series:
+      - series: 'catalyst_index_publication_lag_blocks_count{cluster="a",job="catalyst-index",indexer="third_party_registry",network="matic",instance="first"}'
+        values: '1000+1x90'
+      - series: 'catalyst_index_published_repair_failures_total{cluster="a",job="catalyst-index",indexer="third_party_registry",network="matic",instance="first"}'
+        values: '0+1x14 14x2 15x3 16x3 17x3 18x3 19x3 20x3 21x3 22x3 23x3 24x3 25x3 26x3 27x3 28x3 29x3 30x3 31x3'
+    promql_expr_test:
+      - expr: 'count_over_time(ALERTS{alertname="CatalystIndexPublishedRepairStuck",alertstate="firing"}[90m])'
+        eval_time: 90m
+        exp_samples: []
+      - expr: 'max_over_time(ALERTS{alertname="CatalystIndexPublishedRepairStuck",alertstate="pending"}[16m])'
+        eval_time: 16m
+        exp_samples:
+          - {labels: '{alertname="CatalystIndexPublishedRepairStuck",alertstate="pending",cluster="a",indexer="third_party_registry",job="catalyst-index",network="matic",severity="warning",team="operators"}', value: 1}
+
   - name: scrapes succeed after all head writers stop
     interval: 1m
     input_series:

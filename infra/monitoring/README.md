@@ -100,6 +100,18 @@ Check provider batch refusals, provider latency and the oldest unread receipt
 in `shop.sale_execution`. Receipt collection precedes the publication transaction.
 The counter covers work from cancelled and rolled-back folds.
 
+`CatalystIndexPublishedRepairStuck` warns when the repair that runs after each
+publication of one index (the estate names, the Ethereum bids or the registry
+reviews) failed after more than four in five publications of ten minutes, for
+30 minutes. The publication stays. A registry review repair that only has to
+narrow its range fails at most fourteen times in a row with the default window,
+and then about once in four runs. That ends before the 30 minutes unless each
+publication takes more than two. Read the last "post-publication repair will
+retry" warning. It has the cause and, for the registry reviews, the block where
+the range starts. When the archive does not match a stored event, compare that
+block on a second endpoint. When one block takes longer than the repair's 30
+seconds, only a faster endpoint helps.
+
 An unavailable height or age is `NaN`. A configured source with no row or
 usable head, including an enabled index missing its RPC, sets
 `catalyst_index_source_observed` to zero. LAND checks the configured

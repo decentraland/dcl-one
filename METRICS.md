@@ -353,6 +353,8 @@ The index process increments `catalyst_index_fold_holds_total` by indexer, netwo
 
 The index process increments `catalyst_index_sales_repair_failures_total` by indexer and network when a historical sales repair fails. The error log includes the starting block and requests spent. The cursor keeps its last verified boundary.
 
+It increments `catalyst_index_published_repair_failures_total` by indexer and network when a repair that runs after a publication fails: the estate names, the Ethereum bids or the registry reviews. The publication stays, and the repair runs again after the next one. A registry review repair that fails logs the first block of its range, its requests and the first stored event that the archive does not match. The requests count in the pass, except those of a log read that the 30-second limit cut. After a slow read the next run asks for a narrower range, and after an answer for a range a quarter wider, so some failures are part of its progress. A count that rises with every publication means the repair is stuck at that block. `CatalystIndexPublishedRepairStuck` [warns about it](infra/monitoring/README.md#index-alerts).
+
 ### Recovery after an accounting input changes
 
 On PostgreSQL 17.6 a Polygon accounting publication contained 600 settled executions in 558 transaction receipts across 203,256 blocks of event history and six UTC days. Each trial rotated the trade-events input epoch in a fresh copy. The timer started before that commit and stopped when the ordinary sales snapshot reopened at block 15,406,255. Input history was already available. The production fold ran with its 96-sale window and a five-second pause between passes.

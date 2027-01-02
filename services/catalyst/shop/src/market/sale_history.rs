@@ -78,9 +78,10 @@ pub(super) async fn record_change(
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("sales history repair starting at block {from} after {requests} requests")]
+#[error("{repair} repair starting at block {from} after {requests} requests")]
 pub struct RepairAttempt {
-    from: u64,
+    pub(super) repair: &'static str,
+    pub(super) from: u64,
     pub requests: usize,
 }
 
@@ -244,7 +245,8 @@ fn groups(owner: &Owner) -> Vec<LogGroup> {
 
 // A provider may narrow the interval repeatedly before the request budget
 // ends. Keep its last upper bound for the next pass, including after restart.
-async fn remember_upper(
+// A bound that is not narrower halves the interval.
+pub(super) async fn remember_upper(
     pool: &PgPool,
     owner: &Owner,
     from: u64,
@@ -329,8 +331,9 @@ pub async fn repair(
     )
     .await
     {
-        let failed_requests = error.downcast_ref::<RpcError>().map_or(0, error_requests);
+        let failed_requests = error_requests(&error);
         return Err(error.context(RepairAttempt {
+            repair: "sales history",
             from,
             requests: used.requests + failed_requests,
         }));
@@ -338,10 +341,12 @@ pub async fn repair(
     Ok(used)
 }
 
-fn error_requests(error: &RpcError) -> usize {
-    match error {
-        RpcError::Counted { requests, .. } | RpcError::Budget { requests, .. } => *requests,
-        _ => 1,
+/// The requests of the read that failed with `error`.
+pub(super) fn error_requests(error: &anyhow::Error) -> usize {
+    match error.downcast_ref::<RpcError>() {
+        Some(RpcError::Counted { requests, .. } | RpcError::Budget { requests, .. }) => *requests,
+        Some(_) => 1,
+        None => 0,
     }
 }
 

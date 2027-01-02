@@ -835,6 +835,14 @@ mod tests {
         changed_tip_read: Option<usize>,
         forked_block: Option<u64>,
         tip_reads: std::sync::atomic::AtomicUsize,
+        /// The most blocks a log read answers for. A wider one ends after two
+        /// requests, at a quarter of its width, or never if the archive stalls.
+        widest: u64,
+        stalls: bool,
+        /// The width and the budget of each log read.
+        asked: std::sync::Mutex<Vec<(u64, usize)>>,
+        /// Whether the publication around the repair reads the heads.
+        heads: bool,
     }
 
     fn repair_header(number: u64) -> crate::chain_index::rpc::BlockHeader {
@@ -852,17 +860,29 @@ mod tests {
         }
 
         async fn head(&self) -> Result<Read<u64>, RpcError> {
-            unreachable!("repair uses the published fold")
+            assert!(self.heads, "repair uses the published fold");
+            Ok(Read {
+                value: self.tip,
+                requests: 1,
+            })
         }
 
         async fn finalized(&self) -> Result<Read<BlockHeader>, RpcError> {
-            unreachable!("repair checks the publication's specific header")
+            assert!(
+                self.heads,
+                "repair checks the publication's specific header"
+            );
+            Ok(Read {
+                value: repair_header(self.tip),
+                requests: 1,
+            })
         }
 
         async fn header(&self, number: u64) -> Result<Read<BlockHeader>, RpcError> {
             let mut value = repair_header(number);
             if self.forked_block == Some(number) {
-                value.hash = repair_header(number + 100).hash;
+                let sibling = repair_header(number + 100);
+                (value.hash, value.timestamp) = (sibling.hash, sibling.timestamp);
             }
             if number == self.tip
                 && self.changed_tip_read
@@ -898,6 +918,17 @@ mod tests {
             assert_eq!(groups[0].addresses, log_group(POLYGON.contract).addresses);
             assert_eq!(groups[0].topics, log_group(POLYGON.contract).topics);
             assert!(budget >= 1);
+            let width = to - from + 1;
+            self.asked.lock().unwrap().push((width, budget));
+            if width > self.widest && self.stalls {
+                return std::future::pending().await;
+            }
+            if width > self.widest {
+                return Err(RpcError::Budget {
+                    upper: from + (width / 4).max(1) - 1,
+                    requests: budget.min(2),
+                });
+            }
             Ok(Window {
                 logs: self
                     .logs
@@ -978,18 +1009,17 @@ mod tests {
             "UPDATE shop.chain_cursor SET last_block=$2::bigint+2,folded_block=$2,folded_at=timezone('UTC',now())
              WHERE indexer=$1 AND network='matic'",
         ).bind(index.indexer()).bind(tip as i64).execute(&mut *tx).await.unwrap();
-        let checkpoint =
+        // As in production, only recent checkpoints exist: none at an old event.
+        sqlx::query(
             "INSERT INTO shop.chain_checkpoint(indexer,network,block_number,block_hash,block_time)
-            VALUES ($1,'matic',$2,$3,$2)";
-        for block in [POLYGON.start_block, POLYGON.start_block + 1, tip] {
-            sqlx::query(checkpoint)
-                .bind(index.indexer())
-                .bind(block as i64)
-                .bind(repair_header(block).hash)
-                .execute(&mut *tx)
-                .await
-                .unwrap();
-        }
+             VALUES ($1,'matic',$2,$3,$2)",
+        )
+        .bind(index.indexer())
+        .bind(tip as i64)
+        .bind(repair_header(tip).hash)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
         tx.commit().await.unwrap();
 
         let flags = || {
@@ -1013,6 +1043,8 @@ mod tests {
 
         let mut settings = Settings::for_tests();
         settings.market.indexes.third_party_registry_enabled = true;
+        settings.market.historical_admin_token = Some("historical-repair-test".into());
+        settings.eth_network = "ethereum".into();
         let state = Arc::new(MarketplaceState::new(
             pool.clone(),
             crate::http::Outbound::for_tests(),
@@ -1021,6 +1053,20 @@ mod tests {
         let path = format!("/lambdas/third-party-integrations/providers/{ID}");
         let current_provider = get(&state, &path).await;
         assert_eq!(current_provider.0, StatusCode::OK);
+        let historical_head = || async {
+            crate::market::market_router(state.clone())
+                .oneshot(
+                    Request::post("/v1/historical/head")
+                        .header("content-type", "application/json")
+                        .header("authorization", "Bearer historical-repair-test")
+                        .body(Body::from(r#"{"squid":"registry","chain":"polygon"}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status()
+        };
+        assert_eq!(historical_head().await, StatusCode::SERVICE_UNAVAILABLE);
 
         let archive = |logs, changed_tip_read| RepairArchive {
             logs,
@@ -1028,13 +1074,17 @@ mod tests {
             changed_tip_read,
             forked_block: None,
             tip_reads: 0.into(),
+            widest: u64::MAX,
+            stalls: false,
+            asked: Default::default(),
+            heads: false,
         };
         let mut wrong_branch = logs.clone();
         wrong_branch[1].block_hash = Some(repair_header(tip + 1).hash);
         for (source, expected) in [
             (
                 archive(vec![logs[0].clone(), logs[2].clone()], None),
-                "archive omitted an indexed event",
+                "does not match the indexed event at block 26860701, log 0",
             ),
             (
                 archive(wrong_branch, None),
@@ -1047,7 +1097,7 @@ mod tests {
                 .after_publish(pool, &source, &owner, 10, 10)
                 .await
                 .unwrap_err();
-            assert!(error.to_string().contains(expected), "{error:#}");
+            assert!(format!("{error:#}").contains(expected), "{error:#}");
             assert_eq!(flags().await.unwrap(), pending);
         }
 
@@ -1072,52 +1122,14 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            error
-                .to_string()
-                .contains("no matching published checkpoint"),
+            format!("{error:#}")
+                .contains("does not match the indexed event at block 26860701, log 0"),
             "{error:#}"
         );
         assert_eq!(flags().await.unwrap(), pending);
 
         let source = archive(logs, None);
-        sqlx::query("DELETE FROM shop.chain_checkpoint WHERE indexer=$1 AND network='matic' AND block_number=$2")
-            .bind(index.indexer()).bind(START + 1).execute(pool).await.unwrap();
-        assert_eq!(
-            index
-                .after_publish(pool, &source, &owner, 10, 10)
-                .await
-                .unwrap(),
-            4
-        );
-        assert_eq!(flags().await.unwrap(), [Some(false), None, Some(false)]);
-        let request_count = source.tip_reads.load(std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(
-            index
-                .after_publish(pool, &source, &owner, 10, 10)
-                .await
-                .unwrap(),
-            0
-        );
-        assert_eq!(
-            source.tip_reads.load(std::sync::atomic::Ordering::Relaxed),
-            request_count
-        );
-        assert_eq!(flags().await.unwrap(), [Some(false), None, Some(false)]);
-
-        sqlx::query(checkpoint)
-            .bind(index.indexer())
-            .bind(START + 1)
-            .bind(repair_header(POLYGON.start_block + 1).hash)
-            .execute(pool)
-            .await
-            .unwrap();
-        sqlx::query(
-            "UPDATE shop.third_party_registry_event SET is_review=NULL WHERE block_number=$1",
-        )
-        .bind(START)
-        .execute(pool)
-        .await
-        .unwrap();
+        // A small budget classifies a shorter prefix, and the next run goes on.
         assert_eq!(
             index
                 .after_publish(pool, &source, &owner, 10, 4)
@@ -1140,7 +1152,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            error.to_string().contains("another job took it"),
+            format!("{error:#}").contains("another job took it"),
             "{error:#}"
         );
         assert_eq!(flags().await.unwrap(), [Some(false), None, Some(false)]);
@@ -1152,8 +1164,304 @@ mod tests {
             flags().await.unwrap(),
             [Some(false), Some(true), Some(false)]
         );
+        assert_eq!(historical_head().await, StatusCode::OK);
+        let tip_reads = || source.tip_reads.load(std::sync::atomic::Ordering::Relaxed);
+        let read = tip_reads();
+        assert_eq!(
+            index
+                .after_publish(pool, &source, &new_owner, 10, 10)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(tip_reads(), read, "a finished repair reads no chain");
         assert_eq!(get(&state, &path).await, current_provider);
         db.drop().await;
+    }
+
+    /// A walk that published block [`Self::TIP`] with two reviews to classify.
+    struct PendingReviews {
+        db: OwnDb,
+        owner: Owner,
+        settings: crate::market::chain_walk::IndexSettings,
+        logs: Vec<RpcLog>,
+    }
+
+    impl PendingReviews {
+        const TIP: i64 = START + 99;
+
+        async fn create(name: &str) -> Option<Self> {
+            let db = OwnDb::create(name).await?;
+            let blocks = [START, START + 50];
+            let review = |block| RpcLog {
+                block_hash: Some(repair_header(block as u64).hash),
+                ..log(
+                    Registry::ThirdPartyReviewed {
+                        id: ID.into(),
+                        approved: true,
+                        sender: MANAGER,
+                    },
+                    block,
+                    0,
+                )
+            };
+            let settings = crate::market::chain_walk::IndexSettings {
+                window_blocks: 100,
+                ..Default::default()
+            };
+            let owner = crate::market::chain_walk::Holdings::default()
+                .owner(&db.pool, None, &POLYGON, &settings)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO shop.third_party_registry_event(block_number,log_index,block_time,provider_id,state,is_review)
+                 SELECT b,0,b,$1,'{\"root\":null,\"approved\":true}',NULL FROM unnest($2::bigint[]) b",
+            )
+            .bind(ID)
+            .bind(blocks)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "WITH tip AS (
+                     INSERT INTO shop.chain_checkpoint(indexer,network,block_number,block_hash,block_time)
+                     VALUES ($1,'matic',$2,$3,$2)
+                 )
+                 UPDATE shop.chain_cursor SET last_block=$2,last_block_hash=$3,fold_through=$2,folded_block=$2,folded_at=timezone('UTC',now())
+                 WHERE indexer=$1 AND network='matic'",
+            )
+            .bind(POLYGON.indexer())
+            .bind(Self::TIP)
+            .bind(repair_header(Self::TIP as u64).hash)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+            Some(Self {
+                db,
+                owner,
+                settings,
+                logs: blocks.map(review).into(),
+            })
+        }
+
+        fn archive(&self, widest: u64, heads: bool) -> RepairArchive {
+            RepairArchive {
+                logs: self.logs.clone(),
+                tip: Self::TIP as u64,
+                changed_tip_read: None,
+                forked_block: None,
+                tip_reads: 0.into(),
+                widest,
+                stalls: false,
+                asked: Default::default(),
+                heads,
+            }
+        }
+
+        /// The end the next run may ask for, as the last run left it.
+        async fn upper(&self) -> Option<i64> {
+            sqlx::query_scalar("SELECT sale_repair_upper FROM shop.chain_cursor")
+                .fetch_one(&self.db.pool)
+                .await
+                .unwrap()
+        }
+
+        async fn flags(&self) -> Vec<Option<bool>> {
+            sqlx::query_scalar(
+                "SELECT is_review FROM shop.third_party_registry_event ORDER BY block_number",
+            )
+            .fetch_all(&self.db.pool)
+            .await
+            .unwrap()
+        }
+    }
+
+    /// The publication stands, and the failure shows in the metric, in the
+    /// log with its block, and in the requests of the pass.
+    #[tokio::test]
+    async fn a_failed_review_repair_is_counted_with_its_block_and_requests() {
+        use crate::market::chain_walk::{self, Close, PassOutcome};
+        let Some(pending) = PendingReviews::create("registry_repair_failed").await else {
+            return;
+        };
+        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+        let metrics = recorder.handle();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
+        let logged = crate::market::tests::support::Logs::capture();
+        let tip = PendingReviews::TIP;
+        // The log read spends the two requests it may.
+        let source = pending.archive(0, true);
+        for failures in 1..=2 {
+            let mut out = PassOutcome {
+                indexed_to: tip,
+                ..Default::default()
+            };
+            chain_walk::close(
+                &pending.db.pool,
+                &source,
+                &POLYGON,
+                &pending.settings,
+                &pending.owner,
+                Close {
+                    batch: None,
+                    fold_since: Some(tip),
+                    remaining: 5,
+                    safe_head: tip as u64,
+                },
+                &mut out,
+            )
+            .await
+            .unwrap();
+            assert!(out.published, "{out:?}");
+            // The publication's own two head reads, then the repair's three.
+            assert_eq!(out.requests, 2 + 3);
+            assert_eq!(pending.flags().await, [None, None]);
+            let logged = logged.take();
+            let place = format!("starting at block {START} after 3 requests");
+            assert!(logged.contains(&place), "{logged}");
+            let count = format!(
+                "catalyst_index_published_repair_failures_total{{indexer=\"third_party_registry\",network=\"matic\"}} {failures}"
+            );
+            let metrics = metrics.render();
+            assert!(metrics.lines().any(|line| line == count), "{metrics}");
+        }
+        assert_eq!(*source.asked.lock().unwrap(), [(100, 2), (25, 2)]);
+        pending.db.drop().await;
+    }
+
+    /// A slow endpoint ends a log read before it answers, or the run's deadline
+    /// cuts it. Either way the next run asks for less, so the repair goes on.
+    /// The run after the first answer asks for a quarter more than that one.
+    #[tokio::test]
+    async fn a_cut_review_repair_asks_for_less_in_the_next_run() {
+        for (stalls, asked, spent) in [
+            (false, &[(100, 17), (25, 17), (31, 17)][..], 3),
+            (true, &[(100, 17), (50, 17), (25, 17), (31, 17)], 1),
+        ] {
+            let Some(pending) = PendingReviews::create("registry_repair_slow").await else {
+                return;
+            };
+            let source = RepairArchive {
+                stalls,
+                ..pending.archive(40, false)
+            };
+            let run = || {
+                let (pool, owner) = (&pending.db.pool, &pending.owner);
+                POLYGON.after_publish(pool, &source, owner, 100, 20)
+            };
+            for _ in 2..asked.len() {
+                let error = format!("{:#}", run().await.unwrap_err());
+                let place = format!("starting at block {START} after {spent} requests");
+                assert!(error.contains(&place), "{error}");
+                assert_eq!(error.contains("timed out"), stalls, "{error}");
+                assert_eq!(pending.flags().await, [None, None]);
+            }
+            // The tip, the answer, one event block, the tip.
+            assert_eq!(run().await.unwrap(), 4);
+            assert_eq!(pending.flags().await, [Some(true), None]);
+            assert_eq!(pending.upper().await, Some(START + 50 + 31 - 1));
+            assert_eq!(run().await.unwrap(), 4);
+            assert_eq!(*source.asked.lock().unwrap(), asked);
+            assert_eq!(pending.flags().await, [Some(true), Some(true)]);
+            assert_eq!(pending.upper().await, None);
+            pending.db.drop().await;
+        }
+    }
+
+    /// The range could not be stored. The failure still names the read's error
+    /// and its requests, and a lost lease ends the pass.
+    #[tokio::test]
+    async fn a_review_repair_that_cannot_keep_its_range_reports_the_read() {
+        let Some(pending) = PendingReviews::create("registry_repair_unsaved").await else {
+            return;
+        };
+        let pool = &pending.db.pool;
+        sqlx::query("ALTER TABLE shop.chain_cursor ADD CHECK (sale_repair_upper IS NULL)")
+            .execute(pool)
+            .await
+            .unwrap();
+        let run = async |stalls| {
+            let source = RepairArchive {
+                stalls,
+                ..pending.archive(0, false)
+            };
+            let run = POLYGON.after_publish(pool, &source, &pending.owner, 100, 20);
+            format!("{:#}", run.await.unwrap_err())
+        };
+        for (stalls, requests, cause) in [(false, 3, "range ending"), (true, 1, "timed out")] {
+            let error = run(stalls).await;
+            let place = format!("starting at block {START} after {requests} requests");
+            assert!(error.contains(&place) && error.contains(cause), "{error}");
+        }
+        assert_eq!(pending.upper().await, None);
+        crate::market::chain_walk::Holdings::default()
+            .owner(pool, None, &POLYGON, &pending.settings)
+            .await
+            .unwrap();
+        for stalls in [false, true] {
+            let error = run(stalls).await;
+            assert!(error.contains("another job took it"), "{error}");
+        }
+        pending.db.drop().await;
+    }
+
+    /// Two reviews of one provider can share a block time. The stored version
+    /// says which one it is, and a review without a root keeps an older one.
+    #[tokio::test]
+    async fn a_review_repair_refuses_another_approval_or_root() {
+        let Some(mut pending) = PendingReviews::create("registry_repair_state").await else {
+            return;
+        };
+        let rooted = RpcLog {
+            block_hash: pending.logs[0].block_hash.clone(),
+            ..log(
+                Registry::ThirdPartyReviewedWithRoot {
+                    id: ID.into(),
+                    root: B256::repeat_byte(1),
+                    approved: true,
+                    sender: MANAGER,
+                },
+                START,
+                0,
+            )
+        };
+        let plain = std::mem::replace(&mut pending.logs[0], rooted);
+        let (one, two) = (B256::repeat_byte(1), B256::repeat_byte(2));
+        for (log, state, same) in [
+            (None, json!({"approved": false, "root": one}), false),
+            (None, json!({"approved": true, "root": two}), false),
+            (None, json!({"approved": true, "root": null}), false),
+            (None, json!({"approved": true, "root": one}), true),
+            (Some(&plain), json!({"approved": false, "root": two}), false),
+            (Some(&plain), json!({"approved": true, "root": two}), true),
+        ] {
+            let pool = &pending.db.pool;
+            sqlx::query(
+                "UPDATE shop.third_party_registry_event SET is_review=NULL,
+                 state=CASE block_number WHEN $1 THEN $2 ELSE state END",
+            )
+            .bind(START)
+            .bind(&state)
+            .execute(pool)
+            .await
+            .unwrap();
+            let mut source = pending.archive(u64::MAX, false);
+            if let Some(log) = log {
+                source.logs[0] = log.clone();
+            }
+            let run = POLYGON.after_publish(pool, &source, &pending.owner, 100, 20);
+            let result = run.await;
+            if same {
+                result.unwrap();
+                assert_eq!(pending.flags().await, [Some(true), Some(true)], "{state}");
+                continue;
+            }
+            let error = format!("{:#}", result.unwrap_err());
+            let place = format!("does not match the indexed event at block {START}, log 0");
+            assert!(error.contains(&place), "{state}: {error}");
+            assert_eq!(pending.flags().await, [None, None], "{state}");
+        }
+        pending.db.drop().await;
     }
 
     async fn assert_registry_unavailable(state: &SharedState, path: &str, message: &str) {
