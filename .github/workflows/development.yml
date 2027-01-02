@@ -183,6 +183,7 @@ jobs:
             sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc /usr/local/.ghcup
           fi
           df -h /
+          touch "$RUNNER_TEMP/catalyst-before-checkout"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
@@ -262,7 +263,26 @@ jobs:
               services/catalyst/shared tooling/cargo-mtimes.py
           } | sha256sum | cut -d' ' -f1)
           slot=$(( $(date +%s) / 14400 ))
-          echo "key=catalyst-tests-v1-$GITHUB_REPOSITORY-Linux-X64-$SHARD-$slot-$hash" >> "$GITHUB_OUTPUT"
+          prefix="catalyst-tests-v1-$GITHUB_REPOSITORY-Linux-X64-$SHARD-$slot"
+          base=
+          shop=false
+          # Both halves compile Shop. Allow one refresh per slot and input hash after a Shop
+          # merge. Keep both digests in the existing cleanup family for this shard.
+          if [[ "$SHARD" == 2 || "$SHARD" == 3 ]]; then
+            base="$prefix-$hash"
+            hash=$(printf 'shop-%s' "$hash" | sha256sum | cut -d' ' -f1)
+            if [[ "${GITHUB_EVENT_NAME:-}" == push ]]; then
+              # A shallow checkout can lack a parent. Only a real diff warrants a refresh.
+              status=0
+              git diff --quiet HEAD^ HEAD -- services/catalyst/shop || status=$?
+              if [[ "$status" == 1 ]]; then shop=true; fi
+            fi
+          fi
+          {
+            echo "shop=$shop"
+            echo "base=$base"
+            echo "key=$prefix-$hash"
+          } >> "$GITHUB_OUTPUT"
       - name: Look up the Rust test snapshot
         id: test-cache
         if: steps.test-key.outputs.key != ''
@@ -271,16 +291,37 @@ jobs:
         with:
           path: ${{ runner.temp }}/catalyst-tests
           key: ${{ steps.test-key.outputs.key }}
+          restore-keys: ${{ steps.test-key.outputs.base }}
           lookup-only: ${{ github.event_name == 'push' }}
       - name: Install the exact Rust test snapshot
-        if: github.event_name == 'pull_request' && steps.test-cache.outputs.cache-hit == 'true'
+        if: github.event_name == 'pull_request' && steps.test-cache.outputs.cache-matched-key != ''
+        env:
+          MATCHED: ${{ steps.test-cache.outputs.cache-matched-key }}
+          CURRENT: ${{ steps.test-key.outputs.key }}
+          BASE: ${{ steps.test-key.outputs.base }}
         shell: bash
         run: |
+          # The action tries prefixes too. Accept only the two complete keys for this slot.
+          if [[ -z "$MATCHED" || ( "$MATCHED" != "$CURRENT" && "$MATCHED" != "$BASE" ) ]]; then
+            echo "Keeping the dependency cache after a partial test snapshot match"
+            exit 0
+          fi
           # A partial download never overlays the dependency cache. Only unchanged tracked
           # sources recover their build-time timestamps. All test binaries still run.
           snapshot="$RUNNER_TEMP/catalyst-tests"
           target=services/catalyst/target
           test -d "$snapshot/debug/deps" && test -s "$snapshot/cargo-mtimes.json" || exit 0
+          # A build published during this checkout can be newer than an edited source.
+          # Cache archives can truncate times to whole seconds. Treat a tie as a miss.
+          if ! python3 - "$snapshot/cargo-mtimes.json" "$RUNNER_TEMP/catalyst-before-checkout" <<'PY'
+          import os, sys
+          saved, checkout = (os.stat(path).st_mtime_ns // 10**9 for path in sys.argv[1:])
+          sys.exit(0 if saved < checkout else 1)
+          PY
+          then
+            echo "Keeping the dependency cache because the test snapshot may overlap checkout"
+            exit 0
+          fi
           if ! python3 tooling/cargo-mtimes.py restore "$snapshot"; then
             echo "::warning::Skipping Rust test snapshot with unreadable file times"
             exit 0
@@ -371,6 +412,7 @@ jobs:
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main'
           && steps.test-key.outputs.key != '' && steps.test-cache.outputs.cache-hit != 'true'
+          && (steps.test-cache.outputs.cache-matched-key == '' || steps.test-key.outputs.shop == 'true')
         continue-on-error: true
         shell: bash
         run: |
@@ -385,7 +427,8 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/catalyst-tests
-          key: ${{ steps.test-key.outputs.key }}
+          # On a miss seed the ordinary key, even if the first push changed Shop.
+          key: ${{ steps.test-cache.outputs.cache-matched-key == '' && steps.test-key.outputs.base || steps.test-key.outputs.key }}
       - name: Preserve database logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
