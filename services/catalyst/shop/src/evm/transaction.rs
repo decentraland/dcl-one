@@ -1016,10 +1016,9 @@ impl TransactionComponent {
             return Ok(());
         };
         let chain = self.chain.as_ref().expect("chain gated");
-        let current = chain
-            .gas_price()
-            .await
-            .map_err(|e| ApiError::Internal(format!("Could not get current gas price: {e}")))?;
+        let current = chain.gas_price().await.map_err(|e| {
+            ApiError::RelayerUnavailable(format!("Could not get current gas price: {e}"))
+        })?;
         if current > max_allowed {
             return Err(ApiError::HighCongestion(format!(
                 "Current network gas price {current} exceeds max gas price allowed {max_allowed}"
