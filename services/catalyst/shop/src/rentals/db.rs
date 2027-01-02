@@ -18,6 +18,7 @@ use uuid::Uuid;
 use super::http::PaginatedResponse;
 use super::types::{RentalListing, RentalListingCreation, RentalListingPeriod};
 use crate::market::moderation::{Position, and_rental_shown, shown};
+use crate::shared::postgres::escape_like;
 
 #[derive(Clone)]
 pub struct Database {
@@ -456,7 +457,7 @@ impl Database {
         }
         if let Some(text) = &f.text {
             qb.push("AND a.search_text ILIKE '%' || ")
-                .push_bind(text.clone())
+                .push_bind(escape_like(text))
                 .push(" || '%' ");
         }
         if let Some(min) = f.min_distance_to_plaza {
