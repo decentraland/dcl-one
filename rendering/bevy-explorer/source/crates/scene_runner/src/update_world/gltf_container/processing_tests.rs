@@ -950,30 +950,98 @@ fn loaded_morph_triangle(app: &mut App) -> (Mesh, AssetId<Image>) {
 }
 
 #[test]
-fn a_drawn_morph_mesh_uploads_its_targets_once() {
+fn a_drawn_morph_mesh_and_its_targets_are_uploaded_once() {
     let mut app = app();
     let root = scene_root(&mut app);
     let (mesh, target) = loaded_morph_triangle(&mut app);
     let (_, mesh) = spawn_drawn_mesh(&mut app, root, "morph", mesh);
+    let first = node(&mut app, "morph");
+    app.world_mut().entity_mut(first).insert(morph_weights(0.0));
     give_context(&mut app, root);
     app.update();
     assert_eq!(drawn_mesh(&mut app, "morph"), mesh.id());
     let image = app.world().resource::<Assets<Image>>().get(target).unwrap();
     assert_eq!(image.asset_usage, RenderAssetUsages::RENDER_WORLD);
 
-    // morph meshes are converted for each use: another use leaves the uploaded image alone,
-    // whose data the renderer has taken
-    let mut cursor = app
+    // A second container draws the same primitive with its own weights.
+    let other = scene_root(&mut app);
+    spawn_container(&mut app, other, &["top_other", "other"]);
+    app.update();
+    let second = node(&mut app, "other");
+    app.world_mut()
+        .entity_mut(second)
+        .insert((Mesh3d(mesh.clone()), morph_weights(1.0)));
+    let mut images = app
         .world()
         .resource::<Events<AssetEvent<Image>>>()
         .get_cursor_current();
-    let drawn = renderer_mesh(&mut app, root, &mesh).expect("a mesh");
-    assert_eq!(drawn.handle().id(), mesh.id());
+    let mut meshes = app
+        .world()
+        .resource::<Events<AssetEvent<Mesh>>>()
+        .get_cursor_current();
+    give_context(&mut app, other);
     app.update();
-    let events = app.world().resource::<Events<AssetEvent<Image>>>();
-    assert!(!cursor
-        .read(events)
+    assert_eq!(drawn_mesh(&mut app, "other"), mesh.id());
+    assert_eq!(drawn_weights(&app, first), Some(vec![0.0]));
+    assert_eq!(drawn_weights(&app, second), Some(vec![1.0]));
+    assert!(!meshes
+        .read(app.world().resource::<Events<AssetEvent<Mesh>>>())
+        .any(|event| *event == AssetEvent::Modified { id: mesh.id() }));
+    assert!(!images
+        .read(app.world().resource::<Events<AssetEvent<Image>>>())
         .any(|event| *event == AssetEvent::Modified { id: target }));
+}
+
+#[test]
+fn morph_meshes_with_the_same_geometry_keep_their_own_targets() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let primitives = ["first", "second"].map(|name| {
+        let (mesh, target) = loaded_morph_triangle(&mut app);
+        let (_, mesh) = spawn_drawn_mesh(&mut app, root, name, mesh);
+        let entity = node(&mut app, name);
+        app.world_mut()
+            .entity_mut(entity)
+            .insert(morph_weights(0.5));
+        (name, mesh, target)
+    });
+    give_context(&mut app, root);
+    app.update();
+    assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 2);
+    for (name, mesh, target) in primitives {
+        let drawn = drawn_mesh(&mut app, name);
+        assert_eq!(drawn, mesh.id());
+        let data = app.world().resource::<Assets<Mesh>>().get(drawn).unwrap();
+        assert_eq!(data.morph_targets().unwrap().id(), target);
+    }
+}
+
+#[test]
+fn a_scene_drops_removed_morph_mesh_ids_when_it_counts_live_meshes() {
+    let mut app = app();
+    app.add_systems(Update, maintain_shared_meshes);
+    let root = scene_root(&mut app);
+    let (mesh, _) = loaded_morph_triangle(&mut app);
+    let (container, mesh) = spawn_drawn_mesh(&mut app, root, "morph", mesh);
+    let primitive = node(&mut app, "morph");
+    app.world_mut()
+        .entity_mut(primitive)
+        .insert(morph_weights(0.5));
+    give_context(&mut app, root);
+    app.update();
+    let id = mesh.id();
+    let lookup = app.world().get::<SceneResourceLookup>(root).unwrap();
+    assert!(lookup.mesh_ids_by_hash.values().any(|&asset| asset == id));
+
+    drop(mesh);
+    app.world_mut().despawn(container);
+    settle(&mut app);
+    assert!(!app.world().resource::<Assets<Mesh>>().contains(id));
+    let (next, _) = spawn_container(&mut app, root, &["next"]);
+    app.update();
+    assert!(is_processed(&app, next));
+    let lookup = app.world().get::<SceneResourceLookup>(root).unwrap();
+    assert!(lookup.mesh_ids_by_hash.is_empty());
 }
 
 /// As the loader leaves a mesh whose targets it could not read.
@@ -1083,6 +1151,167 @@ fn a_converted_mesh_is_not_changed_by_its_load_event() {
     assert!(!cursor
         .read(events)
         .any(|event| *event == AssetEvent::Modified { id: shared_mesh }));
+}
+
+/// A scene keeps the linked mesh while the model is preloaded without a new container.
+#[test]
+fn a_retained_morph_mesh_and_its_targets_are_uploaded_again_on_reload() {
+    let mut app = written_app();
+    app.add_systems(Update, maintain_shared_meshes);
+    let (root, container) = spawn_written_nodes(&mut app, &["door", "leaf"]);
+    let (loaded, target) = loaded_morph_triangle(&mut app);
+    let mesh = app.world().resource::<AssetServer>().add(loaded.clone());
+    let leaf = node(&mut app, "leaf");
+    app.world_mut()
+        .entity_mut(leaf)
+        .insert((Mesh3d(mesh.clone()), morph_weights(0.0)));
+    process_loaded(&mut app, root, container);
+    let retained = link_leaf(&mut app, root, container);
+    assert!(app.world().get::<SceneNodeLink>(retained).is_some());
+
+    // Drop the link and the original model. Only the scene entity still draws the mesh.
+    app.world_mut()
+        .entity_mut(retained)
+        .remove::<GltfNodeRequest>()
+        .insert(ChildOf(root));
+    app.update();
+    app.world_mut().despawn(container);
+    settle(&mut app);
+    assert!(app.world().get::<SceneNodeLink>(retained).is_none());
+    assert_eq!(drawn_weights(&app, retained), Some(vec![0.0]));
+    assert_eq!(app.world().get::<Mesh3d>(retained).unwrap().id(), mesh.id());
+
+    // A preload replaces both assets under the same IDs.
+    let images = app.world().resource::<Assets<Image>>();
+    let mut replacement = images.get(target).unwrap().clone();
+    assert_eq!(replacement.asset_usage, RenderAssetUsages::RENDER_WORLD);
+    replacement.asset_usage = RenderAssetUsages::MAIN_WORLD;
+    let event = AssetEvent::LoadedWithDependencies { id: mesh.id() };
+    let preload = |app: &mut App| {
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(target, replacement.clone());
+        app.world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .insert(mesh.id(), loaded.clone());
+        app.world_mut().send_event(event);
+        app.update();
+
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        let images = app.world().resource::<Assets<Image>>();
+        assert!(meshes
+            .get(&mesh)
+            .unwrap()
+            .asset_usage
+            .contains(RenderAssetUsages::RENDER_WORLD));
+        assert_eq!(
+            images.get(target).unwrap().asset_usage,
+            RenderAssetUsages::RENDER_WORLD
+        );
+    };
+    preload(&mut app);
+
+    let world = app.world();
+    let mut image_events = world
+        .resource::<Events<AssetEvent<Image>>>()
+        .get_cursor_current();
+    let mut mesh_events = world
+        .resource::<Events<AssetEvent<Mesh>>>()
+        .get_cursor_current();
+    app.world_mut().send_event(event);
+    app.update();
+    assert!(!image_events
+        .read(app.world().resource::<Events<AssetEvent<Image>>>())
+        .any(|ev| *ev == AssetEvent::Modified { id: target }));
+    assert!(!mesh_events
+        .read(app.world().resource::<Events<AssetEvent<Mesh>>>())
+        .any(|ev| *ev == AssetEvent::Modified { id: mesh.id() }));
+
+    // The cached visual conversion lasts until the asset goes away.
+    app.world_mut().despawn(retained);
+    preload(&mut app);
+    drop(mesh);
+    settle(&mut app);
+    assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 0);
+}
+
+#[test]
+fn a_morph_collider_stays_cpu_only_before_and_after_processing() {
+    let mut app = app();
+    app.add_systems(Update, maintain_shared_meshes);
+    let root = scene_root(&mut app);
+    let (loaded, target) = loaded_morph_triangle(&mut app);
+    let (container, mesh) = spawn_drawn_mesh(&mut app, root, "door", loaded);
+    app.world_mut()
+        .entity_mut(container)
+        .insert(GltfPart::Colliders);
+    let door = node(&mut app, "door");
+    app.world_mut()
+        .entity_mut(door)
+        .insert(MeshMorphWeights::default());
+    for processed in [false, true] {
+        if processed {
+            give_context(&mut app, root);
+            app.update();
+        }
+        assert_eq!(is_processed(&app, container), processed);
+        app.world_mut()
+            .send_event(AssetEvent::LoadedWithDependencies { id: mesh.id() });
+        app.update();
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        let images = app.world().resource::<Assets<Image>>();
+        assert_eq!(
+            meshes.get(&mesh).unwrap().asset_usage,
+            RenderAssetUsages::MAIN_WORLD
+        );
+        assert_eq!(
+            images.get(target).unwrap().asset_usage,
+            RenderAssetUsages::MAIN_WORLD
+        );
+    }
+}
+
+#[test]
+fn a_skinned_morph_reload_keeps_joints_and_leaves_an_uploaded_image_alone() {
+    let mut app = app();
+    app.add_systems(Update, maintain_shared_meshes);
+    let root = scene_root(&mut app);
+    let (morph, target) = loaded_morph_triangle(&mut app);
+    let mut loaded = loaded_jointed_triangle();
+    loaded.set_morph_targets(morph.morph_targets().unwrap().clone());
+    let (_, mesh) = spawn_drawn_mesh(&mut app, root, "skinned", loaded.clone());
+    let skinned = node(&mut app, "skinned");
+    app.world_mut()
+        .entity_mut(skinned)
+        .insert((SkinnedMesh::default(), morph_weights(0.5)));
+    give_context(&mut app, root);
+    app.update();
+    assert_eq!(
+        app.world()
+            .resource::<Assets<Image>>()
+            .get(target)
+            .unwrap()
+            .asset_usage,
+        RenderAssetUsages::RENDER_WORLD
+    );
+    let mut image_events = app
+        .world()
+        .resource::<Events<AssetEvent<Image>>>()
+        .get_cursor_current();
+    app.world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .insert(mesh.id(), loaded);
+    app.world_mut()
+        .send_event(AssetEvent::LoadedWithDependencies { id: mesh.id() });
+    app.update();
+    let meshes = app.world().resource::<Assets<Mesh>>();
+    let loaded = meshes.get(&mesh).unwrap();
+    assert!(loaded.asset_usage.contains(RenderAssetUsages::RENDER_WORLD));
+    assert!(loaded.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX));
+    assert!(loaded.contains_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT));
+    assert!(!image_events
+        .read(app.world().resource::<Events<AssetEvent<Image>>>())
+        .any(|ev| *ev == AssetEvent::Modified { id: target }));
 }
 
 /// What a `MeshRenderer` of `root` draws for `mesh`: `update_mesh`'s call.
@@ -1700,23 +1929,34 @@ fn linked_morph_node(app: &mut App) -> (Entity, Entity) {
     // the weights are not new when the entity is linked: the link itself copies them
     app.update();
 
+    (leaf, link_leaf(app, root, container))
+}
+
+fn link_leaf(app: &mut App, root: Entity, container: Entity) -> Entity {
+    let id = SceneEntityId {
+        id: 513,
+        generation: 0,
+    };
     let linked = app
         .world_mut()
         .spawn((
             SceneEntity {
                 root,
                 scene_id: SceneId(root),
-                id: SceneEntityId {
-                    id: 513,
-                    generation: 0,
-                },
+                id,
             },
             GltfNodeRequest("door/leaf".to_owned()),
             ChildOf(container),
         ))
         .id();
+    // The renderer gives each new scene entity its own ContainerEntity.
+    app.world_mut().entity_mut(linked).insert(ContainerEntity {
+        root,
+        container: linked,
+        container_id: id,
+    });
     app.update();
-    (leaf, linked)
+    linked
 }
 
 fn drawn_weights(app: &App, entity: Entity) -> Option<Vec<f32>> {
