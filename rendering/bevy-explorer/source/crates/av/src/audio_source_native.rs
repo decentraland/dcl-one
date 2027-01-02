@@ -11,7 +11,7 @@ use common::{
 use ipfs::IpfsAssetServer;
 use scene_runner::{ContainingScene, SceneEntity};
 
-use crate::audio_source::{replaces_play, Playing, RetryEmitter};
+use crate::audio_source::{replaces_play, EmitterPlayback, Playing, RetryEmitter};
 
 pub struct AudioSourcePluginImpl;
 
@@ -33,7 +33,7 @@ impl Plugin for AudioSourcePluginImpl {
 
 fn manage_audio_sources(
     mut commands: Commands,
-    query: Query<
+    mut query: Query<
         (
             Entity,
             Ref<AudioEmitter>,
@@ -41,6 +41,7 @@ fn manage_audio_sources(
             Option<&SceneEntity>,
             Option<&RenderLayers>,
             Option<&RetryEmitter>,
+            Option<&mut EmitterPlayback>,
         ),
         // a queued play is revisited until kira has made its instance
         Or<(Changed<AudioEmitter>, With<Playing>, With<RetryEmitter>)>,
@@ -63,7 +64,9 @@ fn manage_audio_sources(
 
     let mut prev_instances = std::mem::take(&mut *instances);
 
-    for (ent, emitter, maybe_gt, maybe_scene_ent, maybe_layers, maybe_retry) in query.iter() {
+    for (ent, emitter, maybe_gt, maybe_scene_ent, maybe_layers, maybe_retry, maybe_playback) in
+        query.iter_mut()
+    {
         commands.entity(ent).try_remove::<RetryEmitter>();
 
         if !emitter.playing {
@@ -74,6 +77,7 @@ fn manage_audio_sources(
             }
 
             commands.entity(ent).try_remove::<Playing>();
+            EmitterPlayback::forget(&mut commands, ent, maybe_playback);
             continue;
         }
 
@@ -93,6 +97,7 @@ fn manage_audio_sources(
                                 .entity(ent)
                                 .try_insert(RetryEmitter)
                                 .try_remove::<Playing>();
+                            EmitterPlayback::forget(&mut commands, ent, maybe_playback);
                             instances.insert(ent, (id, h_instance));
                             continue;
                         }
@@ -147,6 +152,7 @@ fn manage_audio_sources(
         // no play is left, and this write asks for none: the play has ended
         if existing.is_none() && keeps_play && maybe_retry.is_none() {
             commands.entity(ent).try_remove::<Playing>();
+            EmitterPlayback::forget(&mut commands, ent, maybe_playback);
             continue;
         }
 
@@ -155,6 +161,7 @@ fn manage_audio_sources(
 
         let (emitter_volume, panning) =
             pan.emitter_volume_and_panning(&emitter, maybe_gt, maybe_layers);
+        let gain = source_volume * emitter_volume;
 
         match existing {
             None => {
@@ -162,10 +169,12 @@ fn manage_audio_sources(
                 // clip loads; until then the play is queued. A play of the same clip that this
                 // replaces keeps `Playing`, as kira starts the new one this frame.
                 commands.entity(ent).try_insert(RetryEmitter);
+                // nothing is known of a play before its instance exists
+                EmitterPlayback::forget(&mut commands, ent, maybe_playback);
                 let mut new_instance = audio.play(emitter.handle.clone());
 
                 new_instance
-                    .with_volume((source_volume * emitter_volume) as f64)
+                    .with_volume(gain as f64)
                     .with_panning(panning as f64)
                     .with_playback_rate(emitter.playback_speed as f64);
 
@@ -188,19 +197,26 @@ fn manage_audio_sources(
                     instance.set_loop(emitter.r#loop);
                 }
 
-                instance.set_volume(
-                    (source_volume * emitter_volume) as f64,
-                    AudioTween::default(),
-                );
+                instance.set_volume(gain as f64, AudioTween::default());
                 instance.set_panning(panning as f64, AudioTween::default());
+
+                if maybe_scene_ent.is_some() {
+                    EmitterPlayback {
+                        position: instance.state().position().unwrap_or_default(),
+                        gain,
+                    }
+                    .record(&mut commands, ent, maybe_playback);
+                }
             }
         };
     }
 
-    for (_, (_, h_instance)) in prev_instances.drain() {
+    for (ent, (_, h_instance)) in prev_instances.drain() {
         if let Some(mut instance) = instance_assets.remove(h_instance.id()) {
             instance.stop(AudioTween::default());
         }
+        // the emitter is gone, or its entity: so is what was known of its play
+        commands.entity(ent).try_remove::<EmitterPlayback>();
     }
 }
 
@@ -313,6 +329,44 @@ mod tests {
             );
             assert!(!emitter.contains::<Playing>(), "frame {frame}: playing");
         }
+    }
+
+    /// What the backend recorded of a play goes with the play: when the scene stops it, when it
+    /// has ended, and when a new play is queued, of which nothing is known until kira has its
+    /// instance.
+    #[test]
+    fn the_record_of_a_play_goes_when_the_play_is_stopped_ended_or_queued_again() {
+        let mut app = backend();
+        let record = EmitterPlayback {
+            position: 1.0,
+            gain: 0.5,
+        };
+        let emitter = |playing: bool, continues: bool| AudioEmitter {
+            playing,
+            global: true,
+            continues,
+            ..Default::default()
+        };
+        let stopped = app
+            .world_mut()
+            .spawn((emitter(false, false), Playing, record))
+            .id();
+        let ended = app
+            .world_mut()
+            .spawn((emitter(true, true), Playing, record))
+            .id();
+        let queued = app
+            .world_mut()
+            .spawn((emitter(true, false), Playing, record))
+            .id();
+        app.update();
+        for (name, entity) in [("stopped", stopped), ("ended", ended), ("queued", queued)] {
+            assert!(
+                !app.world().entity(entity).contains::<EmitterPlayback>(),
+                "{name}: a play is still read"
+            );
+        }
+        assert!(app.world().entity(queued).contains::<RetryEmitter>());
     }
 
     #[test]

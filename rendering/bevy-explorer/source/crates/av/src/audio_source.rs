@@ -85,6 +85,52 @@ impl Default for LastPropagatedAudioState {
     }
 }
 
+/// What a backend is playing for a scene's clip, which the scene's components do not carry:
+/// where the play is and how loud the engine plays it. A backend writes it while the play has
+/// started ([`Playing`]: kira's instance, the page's graph) and removes it with the play, and
+/// `/media_state` reads it. Only a scene's emitters get one: it changes every frame, and nothing
+/// reads it for an avatar's sounds, an emote's or the UI's.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub(crate) struct EmitterPlayback {
+    /// Seconds into the clip.
+    pub(crate) position: f64,
+    /// The gain sent to the backend, before panning: the clip's volume and its bus's slider
+    /// ([`AudioEmitter::source_volume`], zero while the player is outside the clip's scene) times
+    /// the distance falloff of a clip that is not `global`.
+    pub(crate) gain: f32,
+}
+
+impl EmitterPlayback {
+    /// Records this frame's play: in place once the emitter has a record, so a play costs one
+    /// command, when it starts.
+    pub(crate) fn record(
+        self,
+        commands: &mut Commands,
+        entity: Entity,
+        existing: Option<Mut<EmitterPlayback>>,
+    ) {
+        match existing {
+            Some(mut existing) => {
+                existing.set_if_neq(self);
+            }
+            None => {
+                commands.entity(entity).try_insert(self);
+            }
+        }
+    }
+
+    /// Drops the record of an emitter whose play is over or has not started.
+    pub(crate) fn forget(
+        commands: &mut Commands,
+        entity: Entity,
+        existing: Option<Mut<EmitterPlayback>>,
+    ) {
+        if existing.is_some() {
+            commands.entity(entity).try_remove::<EmitterPlayback>();
+        }
+    }
+}
+
 impl From<PbAudioSource> for AudioSource {
     fn from(value: PbAudioSource) -> Self {
         Self(value)
@@ -558,5 +604,56 @@ mod tests {
             ..again.clone()
         };
         assert!(!replays(&ended, &other));
+    }
+}
+
+#[cfg(test)]
+mod playback_tests {
+    use bevy::prelude::*;
+
+    use super::{EmitterPlayback, Playing};
+
+    /// What the backend reads of each started play this frame: `None` once it is over.
+    #[derive(Resource)]
+    struct Sounding(Option<EmitterPlayback>);
+
+    fn backend_frame(
+        mut commands: Commands,
+        sounding: Res<Sounding>,
+        mut emitters: Query<(Entity, Option<&mut EmitterPlayback>), With<Playing>>,
+    ) {
+        for (entity, existing) in emitters.iter_mut() {
+            match sounding.0 {
+                Some(playback) => playback.record(&mut commands, entity, existing),
+                None => EmitterPlayback::forget(&mut commands, entity, existing),
+            }
+        }
+    }
+
+    #[test]
+    fn a_play_is_recorded_each_frame_and_forgotten_when_it_is_over() {
+        let mut app = App::new();
+        app.insert_resource(Sounding(None))
+            .add_systems(Update, backend_frame);
+        let emitter = app.world_mut().spawn(Playing).id();
+        let frame = |app: &mut App, sounding: Option<EmitterPlayback>| {
+            app.insert_resource(Sounding(sounding));
+            app.update();
+            app.world().get::<EmitterPlayback>(emitter).copied()
+        };
+
+        // no play yet: nothing to forget
+        assert_eq!(frame(&mut app, None), None);
+        let start = EmitterPlayback {
+            position: 0.0,
+            gain: 0.5,
+        };
+        assert_eq!(frame(&mut app, Some(start)), Some(start));
+        let later = EmitterPlayback {
+            position: 0.25,
+            gain: 0.4,
+        };
+        assert_eq!(frame(&mut app, Some(later)), Some(later));
+        assert_eq!(frame(&mut app, None), None);
     }
 }
