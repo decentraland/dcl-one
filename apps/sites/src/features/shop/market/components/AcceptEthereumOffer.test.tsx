@@ -203,6 +203,12 @@ describe("when an email account accepts an offer on Ethereum", () => {
     const signed = listingRow(at, SELLER, { marketplaceAddress: MARKET });
     const older = listingRow(at, SELLER, { marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.ETHEREUM]!.address, tradeId: null });
     const NEEDED = { acceptOffer: { kind: "unknown", needs: "permission" } };
+    // The blocked message can paint before the effect that starts listening for focus.
+    function watchForFocus() {
+      const listen = vi.spyOn(window, "addEventListener");
+      onTestFinished(() => listen.mockRestore());
+      return () => waitFor(() => expect(listen).toHaveBeenCalledWith("focus", expect.any(Function)));
+    }
     const accept = async () => {
       await screen.findByTestId("shop-accept-confirm");
       type("8");
@@ -239,12 +245,14 @@ describe("when an email account accepts an offer on Ethereum", () => {
     ])("should go on to %s once the listing it found as it opened comes down somewhere else", async (_, states, next) => {
       s.listed = () => [signed];
       s.states = states;
+      const waitForFocus = watchForFocus();
       open(await offer());
       expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
       const said: string[] = [];
       const watch = new MutationObserver(() => said.push(document.body.textContent ?? ""));
       watch.observe(document.body, { childList: true, subtree: true, characterData: true });
       onTestFinished(() => watch.disconnect());
+      await waitForFocus();
       s.listed = () => [];
       expect(await onceLookedAt(next)).toBeInTheDocument();
       expect(said.filter((text) => text.includes("We couldn't check this offer"))).toEqual([]);
@@ -253,12 +261,14 @@ describe("when an email account accepts an offer on Ethereum", () => {
 
     it("should ask for nothing on its way back to the review, when it was listed while a transfer of it was awaited", async () => {
       s.rival = { hash: `0x${"ab".repeat(32)}`, earlierTransfer: true };
+      const waitForFocus = watchForFocus();
       open(await offer());
       await screen.findByRole("dialog", { name: "Another transaction is on its way" });
       s.rival = null;
       s.listed = () => [signed];
       fireEvent.click(screen.getByRole("button", { name: "Check again" }));
       expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
+      await waitForFocus();
       s.listed = () => [];
       expect(await onceLookedAt(() => screen.findByTestId("shop-accept-confirm"))).toBeInTheDocument();
       expect(names()).not.toContain("allowSales");
