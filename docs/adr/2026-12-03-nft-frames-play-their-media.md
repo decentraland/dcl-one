@@ -39,6 +39,9 @@ alike):
 - Frames are composited to the full canvas and kept as RGBA in one buffer, their longest side at
   most 512 px and halved before a frame is appended while one animation's frames would pass
   48 MiB. The buffer grows by doubling, never past that budget.
+- At most one fewer decode than the pool has threads runs at once, and one on the web, whose pool
+  has one worker. The rest wait outside the pool, so a collision shape or a glyph on the web waits
+  for one decode, not for every NFT of a gallery.
 - The source is at most 32 MiB, and a canvas side over 4096 px is refused before any frame is
   decoded, with the decoder's own dimension and allocation limits set.
 - An animation with one frame, more than 1000 frames, more than 1000 × 512 × 512 canvas pixels

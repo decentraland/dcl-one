@@ -22,7 +22,10 @@ use super::{
 };
 use crate::{
     update_world::{
-        gltf_container::GltfProcessing, material::PendingMaterial, mesh_renderer::PendingPrimitive,
+        gltf_container::{GltfProcessing, PendingCollider},
+        material::PendingMaterial,
+        mesh_collider::ColliderShapes,
+        mesh_renderer::PendingPrimitive,
     },
     SceneUpdates,
 };
@@ -59,6 +62,8 @@ impl Plugin for InstantiationDebugPanelPlugin {
                         "First materials waiting (slice, primitive or source)",
                         "materialsWaiting",
                     ),
+                    ("Colliders waiting for their shape", "collidersWaiting"),
+                    ("Collision shapes being built", "shapesBuilding"),
                 ],
                 actions: &[],
                 inputs: &[],
@@ -84,6 +89,8 @@ fn instantiation_state(
     charges: Res<InstantiationCharges>,
     primitives_waiting: Query<(), With<PendingPrimitive>>,
     materials_waiting: Query<(), With<PendingMaterial>>,
+    colliders_waiting: Query<(), With<PendingCollider>>,
+    shapes: Res<ColliderShapes>,
 ) {
     if input.take().is_none() {
         return;
@@ -106,6 +113,8 @@ fn instantiation_state(
             "models": models.iter().count(),
             "primitivesWaiting": primitives_waiting.iter().count(),
             "materialsWaiting": materials_waiting.iter().count(),
+            "collidersWaiting": colliders_waiting.iter().count(),
+            "shapesBuilding": shapes.builds_in_flight(),
             "unavailable": {
                 "slice": whole,
                 "processingShare": whole,

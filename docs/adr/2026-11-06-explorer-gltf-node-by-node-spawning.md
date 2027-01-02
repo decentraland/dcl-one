@@ -205,7 +205,8 @@ next frame, and a model stays hidden until both steps are done.
 - Avatars, emote props, the ghost and NFT frames are spawned in slices too, and appear
   correspondingly later.
 - One node is the smallest unit: a single mesh whose collision shape takes longer than the slice
-  still costs that time in one frame. The `spawn_timing` slowest-model line shows when it happens.
+  still costs that time in one frame, unless it is large enough (`ASYNC_SHAPE_TRIANGLES`) for its
+  shape to be built on the async compute pool. The `spawn_timing` slowest-model line shows when it happens.
 - The cost per entity and per node is unchanged: the same work, spread out.
 
 ## Follow-ups
@@ -213,7 +214,6 @@ next frame, and a model stays hidden until both steps are done.
 - The frame-time budget (E2): replace the share of the target frame with a deadline after the
   scene loop, order
   requests nearest first, and gate avatar builds.
-- Collision shapes and mesh hashing off the main thread, as the earlier engine did: the walk-in
-  shows single nodes of about 40 ms.
+- Mesh hashing off the main thread, as the earlier engine did.
 - One archetype move per entity (a `BundleScratch`-like writer), if a measurement shows the
   per-entity cost matters.

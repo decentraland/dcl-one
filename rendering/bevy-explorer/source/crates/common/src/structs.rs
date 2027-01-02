@@ -535,6 +535,13 @@ pub fn server_mode() -> bool {
     SERVER_MODE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether the async compute pool is given a thread of its own. Not on the headless page, which
+/// starts no worker for it (`src/headless/web.rs`). True on the client's page even if its worker's
+/// script did not load, and the engine's thread runs the jobs.
+pub fn async_compute_off_thread() -> bool {
+    !(cfg!(target_arch = "wasm32") && server_mode())
+}
+
 static MULTI_TENANT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Latch this process as a multi-tenant (orchestrated) scene server: every scene has its
