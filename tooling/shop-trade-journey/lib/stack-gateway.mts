@@ -12,6 +12,14 @@ import { CallReverted, readOnly, type startStore } from "./stack-forks.mts";
 import type { Lifetime } from "./stack-life.mts";
 export type Store = Awaited<ReturnType<typeof startStore>>;
 
+export const flagsFixture = Object.freeze({ flags: Object.freeze({ "dapps-shop-marketplace-features": true }), variants: Object.freeze({}) });
+// Sites appends the requested filename. Keep that suffix in the fragment, outside the JSON.
+export const flagsSource = "data:application/json," + encodeURIComponent(JSON.stringify(flagsFixture)) + "#";
+
+export function requireFlags(env: NodeJS.ProcessEnv) {
+  if (env.FEATURE_FLAGS_URL !== flagsSource) throw Error("Missing or altered local flags");
+}
+
 async function listen(life: Lifetime, server: Server, port = 0) {
   server.listen(port, "127.0.0.1");
   life.own(() => { server.close(); server.closeAllConnections(); });
@@ -207,7 +215,7 @@ export async function gateway(life: Lifetime, root: string, reads: number, api: 
       content: { commitHash: revision, healthy: true, publicUrl: origin + "/content" },
       lambdas: { healthy: true, publicUrl: origin + "/lambdas" } });
     if (path === "/lambdas/status") return void json({ currentTime: Date.now() });
-    if (path.startsWith("/feature-flags/")) return void json({ flags: { "dapps-shop-marketplace-features": true }, variants: {} });
+    if (path.startsWith("/feature-flags/")) return void json(flagsFixture);
     const target = /^\/(shop-api|marketplace-api|lambdas|v1|contracts|content|price|profile-images)\//.test(path) ? api : web;
     if (!target && !rpc) return void res.writeHead(403).end();
     proxy(req, res, rpc ? reads : target!, rpc ? url.slice(4) : url);

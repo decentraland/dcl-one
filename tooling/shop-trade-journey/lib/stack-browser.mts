@@ -5,7 +5,6 @@ import { laneCertificate } from "./stack-gateway.mts";
 import { chromium, type Request } from "playwright-core";
 import { hexToString, type Hex } from "viem";
 import { relayPath } from "./stack-send.mts";
-import { declareMarketplace } from "./stack-trade.mts";
 import { tradeJourney, type TradeRun } from "./stack-trade-journey.mts";
 import { purchaseJourney } from "./stack-purchase.mts";
 import { BUY_NEW } from "./cases-new.mts";
@@ -130,7 +129,6 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
         return { result: await signer.ask(url.pathname === "/auth/login", method, params) };
       } catch { store.gate?.refuse(); life.abort(Error("Wallet refused a request")); throw Error("Refused"); }
     });
-    if (trade) await page.addInitScript(declareMarketplace, sites);
     if (!email) await page.addInitScript(PAGE_PROVIDER);
     // Production bundles omit the development RPC override.
     await page.addInitScript(nodes => {

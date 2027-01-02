@@ -11,12 +11,6 @@ import { relayOrigin, relayPath } from "./stack-send.mts";
 export type TradeId = "UC-11b" | "UC-18a";
 type Stop = () => never;
 
-// Sites normally primes the flag file on its server, which is offline in this lane.
-export function declareMarketplace(sites: string) {
-  if (window === window.top && location.origin === sites)
-    Object.assign(window, { __SHOP_FLAGS__: { marketplaceFeatures: true } });
-}
-
 export function tradeSource(id: TradeId, sites: string, collection: string, who: "a" | "b",
     url: string, main: boolean, enabled: boolean, step: number) {
   const part = planFor(id)[step];

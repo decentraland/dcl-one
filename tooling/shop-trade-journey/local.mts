@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { cleanRevision, verifyBuilds } from "./build-local.mts";
 import { startStore } from "./lib/stack-forks.mts";
 import { Lifetime, localFailure, profile } from "./lib/stack-life.mts";
-import { endpoint, gateway } from "./lib/stack-gateway.mts";
+import { endpoint, gateway, flagsSource, requireFlags } from "./lib/stack-gateway.mts";
 import { emailSession, localClient, localLabel, serverLock } from "./lib/stack-email.mts";
 import { visit } from "./lib/stack-browser.mts";
 
@@ -59,13 +59,15 @@ try {
         if (!bound || typeof bound === "string") throw Error();
         extra.push(gate.port, bound.port);
       }
-      const child = spawn("/usr/bin/sandbox-exec", ["-p", profile(port, extra), ...args], {
-        cwd: dir, env: { ...env, SHOP_LOCAL_REVISION: revision, PORT: "0", HOST: "127.0.0.1", READ_PORT: String(port ?? ""),
+      const childEnv = { ...env, SHOP_LOCAL_REVISION: revision, PORT: "0", HOST: "127.0.0.1", READ_PORT: String(port ?? ""),
+          ...(name === "Sites" && { FEATURE_FLAGS_URL: flagsSource }),
           ...(client && name === "Sites" && { THIRDWEB_CLIENT_ID: client }),
           ...(client && gate && { LOCAL_PICTURE: "1" }),
           ...(gate && { WRITE_PORT: String(extra[0]), SPLIT_PORT: String(extra[1]), ...((buying || trade) && { PURCHASE: "1" }),
-            ...(trade && { TRADES: "1", GATEWAY_PORT: String(gatewayPort) }) }) },
-        stdio: ["pipe", "pipe", "pipe"],
+            ...(trade && { TRADES: "1", GATEWAY_PORT: String(gatewayPort) }) }) };
+      if (name === "Sites") requireFlags(childEnv);
+      const child = spawn("/usr/bin/sandbox-exec", ["-p", profile(port, extra), ...args], {
+        cwd: dir, env: childEnv, stdio: ["pipe", "pipe", "pipe"],
       });
       life.watch(child, name);
       child.stdin.on("error", () => life.abort(Error(name + " stopped")));

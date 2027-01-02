@@ -11,10 +11,39 @@ import { buildEnvironment, cleanRevision, fingerprint, verifyBuilds } from "../b
 import { anchors, checked, hex } from "./stack-cache.mts";
 import { loginOnly } from "./stack-browser.mts";
 import { CallReverted } from "./stack-forks.mts";
-import { endpoint } from "./stack-gateway.mts";
+import { endpoint, flagsFixture, flagsSource, requireFlags } from "./stack-gateway.mts";
 import { Lifetime, profile } from "./stack-life.mts";
 import { SEPOLIA_MANA } from "./contracts.mts";
 import { fixtureReads, beaconRoots, word } from "./stack-store.mts";
+
+test("the launcher refuses missing or altered local flags before starting Sites", () => {
+  for (const value of [undefined, "", flagsSource.slice(0, -1), flagsSource.replace("true", "false"), flagsSource + "x"])
+    assert.throws(() => requireFlags({ FEATURE_FLAGS_URL: value }));
+  requireFlags({ FEATURE_FLAGS_URL: flagsSource });
+});
+
+test("Sites reads the gateway flags in its network sandbox", { skip: process.platform !== "darwin" }, () => {
+  // Resolve the Sites aliases for this source-only test. Use the actual loader and native fetch.
+  const source = `
+    import { registerHooks } from "node:module";
+    import { channel } from "node:diagnostics_channel";
+    import { pathToFileURL } from "node:url";
+    channel("net.client.socket").subscribe(() => process.exit(1));
+    registerHooks({ resolve(name, context, next) {
+      if (name === "@shop/discovery/lib/rolloutFlags") return next(pathToFileURL("library/shop/discovery/lib/rolloutFlags.ts").href);
+      if (["./ttl-memo", "./request-deadline"].includes(name)) return next(name + ".ts");
+      return next(name);
+    } });
+    const { flagsAnswer, isUnread } = await import("./apps/sites/src/data/lib/feature-flags.server.ts");
+    for (const app of ["dapps", "builder"]) {
+      const flags = await flagsAnswer(app);
+      if (isUnread(flags)) process.exit(2);
+      console.log(JSON.stringify(flags));
+    }`;
+  const out = execFileSync("/usr/bin/sandbox-exec", ["-p", profile(), process.execPath, "--input-type=module", "-e", source],
+    { cwd: new URL("../../../", import.meta.url), env: { FEATURE_FLAGS_URL: flagsSource }, timeout: 5000 });
+  assert.deepEqual(out.toString().trim().split("\n").map(row => JSON.parse(row)), [flagsFixture, flagsFixture]);
+});
 
 test("the local build ignores inherited Vite settings and refuses ignored environment files", t => {
   const dir = mkdtempSync(join(tmpdir(), "build-env-"));
