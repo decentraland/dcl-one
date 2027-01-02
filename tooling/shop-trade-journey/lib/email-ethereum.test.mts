@@ -739,12 +739,26 @@ it("tries a removal once more, and only if it stopped before anything was sent",
   }
 });
 
+it("the removal of a rental looks at the rentals that were signed, and opens the page for each one left", async () => {
+  for (const id of ["UC-28d", "UC-28e"]) for (const signed of [0, 1]) {
+    let opened = 0;
+    const page = { getByTestId: () => ({ getByRole: () => ({ and: () => ({}) }), locator: () => ({}) }), getByRole: () => ({}) };
+    const wallet = { signed: [], rentals: Array(signed).fill({}), sent: [], submissions: 0 };
+    const steps = CASES.find(s => s.id === id)!.steps({ gas: true, get sites() { opened++; throw new Error("the page didn't open"); }, a: { name: "A", page, wallet, address: SEPOLIA.mana }, b: { name: "B", page, wallet, address: SEPOLIA.mana }, parcels: {} } as never);
+    const removes = steps.find(s => s.name === "A removes the rental listing")!;
+    const run = () => removes.run({ shot: async () => {} } as never);
+    if (signed) await assert.rejects(run(), /didn't open/);
+    else assert.equal(await run(), "There is no open listing");
+    assert.equal(opened, signed * 2);
+  }
+});
+
 describe("claiming the email account's rented parcel", () => {
   it("only takes the one-day terms signed in this run, in either direction", () => {
     const land = { contract: SEPOLIA_LAND, tokenId: "6" };
     const listing = {
       signer: from, contractAddress: land.contract, tokenId: 6n, expiration: 123n, indexes: [1n, 2n, 3n],
-      minDays: [1n, 7n], maxDays: [1n, 7n], pricePerDay: [parseEther("1"), parseEther("1")], target: "0x0", signature: "0x01",
+      minDays: [1n, 7n], maxDays: [1n, 7n], pricePerDay: [parseEther("1"), parseEther("1")], target: "0x0", signature: "0x1b",
     };
     const owner = { address: from, wallet: { rentals: [{ ...land, signature: listing.signature, index: "3", message: listing }] } };
     const tenant = { address: SEPOLIA.mana };
@@ -755,9 +769,15 @@ describe("claiming the email account's rented parcel", () => {
         call: { name: "acceptListing", args: [{ ...listing, ...change }, tenant.address, 0n, 1n, fingerprint] },
       });
       ask({});
-      for (const bad of [{ signature: "0x02" }, { expiration: 124n }, { indexes: [1n, 5n, 3n] },
+      for (const bad of [{ signature: "0x1c" }, { expiration: 124n }, { indexes: [1n, 5n, 3n] },
         { minDays: [1n, 6n] }, { maxDays: [2n, 7n] }, { target: from }, { signer: tenant.address }]) assert.throws(() => ask(bad));
       assert.throws(() => ask({}, "0x01"));
+      for (const [signed, posted] of [["0x00", "0x1b"], ["0x01", "0x1c"]] as const) {
+        owner.wallet.rentals[0]!.signature = signed;
+        ask({ signature: posted });
+        assert.throws(() => ask({ signature: signed }));
+      }
+      owner.wallet.rentals[0]!.signature = listing.signature;
     }
   });
   it("only starts after expiry with the selected parcel in Rentals, and then checks A as lessor", async () => {

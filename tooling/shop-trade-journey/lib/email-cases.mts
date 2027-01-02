@@ -2,6 +2,8 @@
 import { erc721Abi, erc20Abi, formatEther, formatUnits, parseAbi, parseEther } from "viem";
 import { simulateOfferAllowance } from "./email-gate.mts";
 import { sentFromNow } from "./actor.mts";
+import { sent } from "./email-offer.mts";
+import { claimedBack, dayRented, stillForRent } from "./email-rental.mts";
 import { manaPermission, needsGas, startsWith, type Variant } from "./case.mts";
 import { cancelLeftOpen, isSet } from "./direct.mts";
 import { SEPOLIA_LAND, SEPOLIA_MASKS, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
@@ -560,13 +562,14 @@ function listForRent(c: Context, token: () => Token, periods: Period[]): Step {
   };
 }
 
-function removeRental(c: Context, token: () => Token, taken = () => false): Step {
+function removeRental(c: Context, token: () => Token, taken?: (s: StepTools) => Promise<string | undefined>): Step {
   const listings = removals(() => c.a.wallet, "rentals");
   return {
     name: "A removes the rental listing", part: "after", actor: "A",
     ...(c.gas ? { always: true } : {}), asks: [{ maybe: asked => stopsRenting(token())(asked) }],
     async run(s) {
-      if (!listings.left() || taken()) return "There is no open listing";
+      const why = listings.left() ? await taken?.(s) : "There is no open listing";
+      if (why) return why;
       const { page } = c.a;
       const done = ready(page.getByTestId("shop-remove-rental-done"), "Done");
       await listings.remove(async () => {
@@ -752,7 +755,7 @@ export function takeDay(c: Context, token: Token, emailPays: boolean): Stops {
       { signature: string; indexes: bigint[]; expiration: bigint; pricePerDay: bigint[]; minDays: bigint[]; maxDays: bigint[]; target: string }, string, bigint, bigint, string,
     ];
     const signed = owner.wallet.rentals;
-    const match = signed.find(r => r.signature && r.signature.toLowerCase() === listing.signature.toLowerCase());
+    const match = signed.find(r => r.signature && sent(r.signature).toLowerCase() === listing.signature.toLowerCase());
     const message = match?.message;
     const sameTerms = (["indexes", "minDays", "maxDays", "pricePerDay"] as const).every(field => {
       const expected = message?.[field];
@@ -829,13 +832,24 @@ export const emailLessor = needsGas({
   steps(c) {
     let land!: Token;
     let net!: bigint;
-    let taken = false;
+    let kept = false;
     const token = () => land;
-    const terms = [oneDay, { days: 7, perDay: "1" }];
+    const terms = [oneDay];
+    const open = () => stillForRent(c.rental!, land.tokenId, c.a.address);
     return [
       parcel(c, "rental", t => { land = t; }),
       checkFee(c, true, value => { net = value; }),
-      manaPermission(c, c.b, SEPOLIA_RENTALS, "the Rentals contract", false),
+      {
+        name: "B has 1 MANA to pay with, and no permission for the Rentals contract", part: "given", actor: "Chain",
+        async run() {
+          const [mana, allowed] = await Promise.all([
+            c.chain.readContract({ address: SEPOLIA.mana, abi: erc20Abi, functionName: "balanceOf", args: [c.b.address] }),
+            c.chain.readContract({ address: SEPOLIA.mana, abi: erc20Abi, functionName: "allowance", args: [c.b.address, SEPOLIA_RENTALS] }),
+          ]);
+          if (mana < parseEther("1")) throw new Waiting("B needs 1 MANA");
+          if (allowed) throw new Waiting("B already lets the Rentals contract spend MANA");
+        },
+      },
       listForRent(c, token, terms),
       {
         name: "B picks one day and types the total", part: "when", actor: "B",
@@ -847,28 +861,60 @@ export const emailLessor = needsGas({
       {
         name: "B approves exactly 1 MANA", part: "when", actor: "B",
         stops: letsSpendMana(SEPOLIA_RENTALS, "1", "1", SEPOLIA),
-        run: s => approvesRental(c.b, s, false),
+        async run(s) {
+          await open();
+          await approvesRental(c.b, s, false);
+        },
       },
       {
         name: "B pays for one day", part: "when", actor: "B",
-        stops: asked => takeDay(c, land, false)(asked),
+        stops: asked => {
+          const checked = takeDay(c, land, false)(asked);
+          c.rental!.run.asked();
+          return checked;
+        },
         async run(s) {
+          await open();
           await paysRental(c.b, land, oneDay, s);
-          taken = true;
-          gaveLand(c, land);
+        },
+      },
+      {
+        name: "B has the LAND for exactly 24 hours and paid 1 MANA, of which A gets 0.975", part: "then", actor: "Chain",
+        async run(s) {
+          const { run, listing, keep } = c.rental!;
+          const hash = run.hash();
+          if (!hash) throw new Error("B's rent has no transaction hash");
+          const end = await s.wait("the node to have B's rent", () => dayRented(c.chain, { hash, lessor: c.a.address, tenant: c.b.address, land: land.tokenId })
+            .catch((error: Error) => { if (error.message.startsWith("email-rent-")) throw error; return undefined; }), 30_000);
+          keep({ id: listing()!.id!, land: land.tokenId, lessor: c.a.address, hash, end: String(end) });
+          kept = true;
           c.expected!.mana += net;
-          s.note("The LAND stays locked until " + new Date(await rentedUntil(c, land)).toISOString() + " and must then be claimed.");
+          gaveLand(c, land);
+          return "It ends on " + new Date(Number(end) * 1000).toISOString() + ", and must then be claimed";
         },
       },
       renterPage(c.b, token, oneDay, () => rentedUntil(c, land)),
       ...rentedAfter(c, token, { from: c.a, to: c.b, operator: () => c.b.address, days: 1 }),
-      removeRental(c, token, () => taken),
       {
-        name: "The LAND stays in Rentals until A can claim it", part: "then", actor: "Chain",
-        async run() {
-          throw new Waiting("run the claim for this LAND after " + new Date(await rentedUntil(c, land)).toISOString());
+        name: "What B left is written down", part: "after", actor: "B", always: true,
+        async run(s) {
+          const run = c.rental?.run;
+          const hash = run?.hash();
+          const listing = c.rental?.listing();
+          // The check after the rent keeps its end too. This is for a run that stopped between the two.
+          if (hash && listing?.id && !kept) c.rental!.keep({ id: listing.id, land: land.tokenId, lessor: c.a.address, hash });
+          const allowed = await c.chain.readContract({ address: SEPOLIA.mana, abi: erc20Abi, functionName: "allowance", args: [c.b.address, SEPOLIA_RENTALS] });
+          if (allowed) s.note(`B still lets the Rentals contract spend ${formatEther(allowed)} MANA.`);
+          return run?.submitted() ? "B sent its rent" : "B didn't rent";
         },
       },
+      removeRental(c, token, async s => {
+        const { run, listing } = c.rental!;
+        if (await run.stands(c.chain)) return "B sent its rent, so nothing is taken down";
+        // A node may be a block behind. Without an answer the page is tried: it offers no removal of a rented LAND.
+        const now = await s.wait("the contract to say whether it is rented", () => listing()!.state().catch(() => undefined), 30_000).catch(() => "unknown");
+        return now === "rented" ? "Somebody else rented the LAND" : undefined;
+      }),
     ];
   },
 }, "a rental and a claim in two paid runs a day apart");
@@ -917,9 +963,9 @@ function emailClaim(c: Context): Step[] {
     },
     rentalPage(c.a, () => land, "claimed"),
     {
-      name: "A holds that LAND again", part: "then", actor: "Chain",
+      name: "A holds that LAND again, and only A may edit it", part: "then", actor: "Chain",
       async run(s) {
-        if ((await holderOf(c, land)).toLowerCase() !== c.a.address.toLowerCase()) throw new Error("the LAND was not returned to A");
+        if (!await s.wait("the node to have the claim", async () => await claimedBack(c.chain, land.tokenId, c.a.address) || undefined, 30_000)) throw new Error("the LAND was not returned to A");
         await shownAsOwner(c, s, land, c.a);
       },
     },

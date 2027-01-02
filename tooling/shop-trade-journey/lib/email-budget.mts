@@ -9,6 +9,9 @@ import type { Scenario } from "./scenarios.mts";
 import { SEPOLIA } from "./places.mts";
 
 const ceiling = 4_000_000_000n;
+/** UC-30c takes two paid runs, a day apart, and each has its own attempt. */
+export const RENT = "UC-30c-rent", CLAIM = "UC-30c-claim";
+export const paidId = (s: Pick<Scenario, "id" | "paidAs">) => s.paidAs ?? s.id;
 const approveGas = 165_000n;
 // A permission over a collection uses about 136,000, and the account asks for some 30% more.
 const allowGas = 200_000n;
@@ -46,9 +49,9 @@ export async function quoteFits(id: string, chain: ChainClient, budget: bigint) 
 }
 
 /** The listings a case signs, in order. Each one is cancelled before the next, and before the end. */
-const LISTS = new Map([["UC-26d", ["1"]], ["UC-26e", ["1", "1.5"]], ["UC-28d", ["1"]], ["UC-28e", ["1"]]]);
+const LISTS = new Map([["UC-26d", ["1"]], ["UC-26e", ["1", "1.5"]], ["UC-28d", ["1"]], ["UC-28e", ["1"]], [RENT, ["1"]]]);
 /** Whether its listings are for rent, at that price a day. */
-export const listsRent = (id: string) => id === "UC-28d" || id === "UC-28e";
+export const listsRent = (id: string) => id === "UC-28d" || id === "UC-28e" || id === RENT;
 export const listingPrices = (id: string): readonly string[] | undefined => LISTS.get(id);
 /** The page sets a listing's last day when its form opens, and the guard works it out again at the signature. So a case that
  * lists doesn't start, and isn't claimed, within an hour of the moment at which that day changes. */
@@ -73,6 +76,8 @@ const caps = new Map([
   ["UC-26e", 2_400_000_000_000_000n],
   ["UC-28d", 1_600_000_000_000_000n],
   ["UC-28e", 1_600_000_000_000_000n],
+  [RENT, 1_600_000_000_000_000n],
+  [CLAIM, 2_600_000_000_000_000n],
   ["UC-31c", 2_200_000_000_000_000n],
   ["UC-25j", 2_200_000_000_000_000n],
   ["UC-27d", 3_000_000_000_000_000n],
@@ -85,6 +90,7 @@ const SENDS = new Map([
   ["UC-25j", [["approve"], ["accept"]]],
   ["UC-27d", [["setApprovalForAll"], ["accept"]]],
   ["UC-29f", [["approve"], ["acceptListing"]]],
+  [CLAIM, [["claim"]]],
 ]);
 /** Whether `method` can come after the calls already `sent`: each place in the order is used once, and never goes back. */
 export function nextCall(id: string, sent: readonly string[], method: string) {
@@ -98,8 +104,8 @@ export function nextCall(id: string, sent: readonly string[], method: string) {
   return true;
 }
 /** The most gas that the Shop may ask for in each payment, which its permission has to leave in the budget. An accepted offer
- * uses about 650,000 and a rent about 1,085,000, and an email account's transaction asks for some 30% more than it uses. */
-const PAYMENT_GAS = new Map([["accept", 1_000_000n], ["acceptListing", 1_600_000n]]);
+ * uses about 650,000, a rent about 1,085,000 and a claim about 445,000, and an email account's transaction asks for some 30% more than it uses. */
+const PAYMENT_GAS = new Map([["accept", 1_000_000n], ["acceptListing", 1_600_000n], ["claim", 650_000n]]);
 export const paymentGas = (method: string) => PAYMENT_GAS.get(method) ?? 0n;
 /** What has to be left after `method`: the whole payment at the same fee, if that call only gives the permission for it. */
 export function leftForPayment(id: string, method: string, maxFeePerGas: bigint) {
@@ -107,7 +113,7 @@ export function leftForPayment(id: string, method: string, maxFeePerGas: bigint)
   return places.slice(0, -1).some(calls => calls.includes(method)) ? paymentGas(places.at(-1)![0]!) * maxFeePerGas : 0n;
 }
 /** What B may do in a paid case that trades with it: sign one listing or offer, and send its permission and that signature's cancellation. */
-const SELLS = new Map(["UC-25j", "UC-27d", "UC-29f"].map(id => [id, { bound: 1, sent: 2 }]));
+const SELLS = new Map([...["UC-25j", "UC-27d", "UC-29f"].map(id => [id, { bound: 1, sent: 2 }] as const), [RENT, { bound: 2, sent: 2 }]]);
 export const sellsToEmail = (id: string) => SELLS.get(id) ?? { bound: 0, sent: 0 };
 /** Whether the other wallet of an email case signs and sends nothing: always, but where the case trades with it with gas. */
 export const heldBesideEmail = (id: string, gas: boolean) => !(gas && SELLS.has(id));
@@ -123,15 +129,16 @@ export function emailCase(selected: Scenario[], names: string[]) {
   if (!selected.some(s => s.email)) return;
   const [s] = selected;
   if (!s || selected.length !== 1 || names.length !== 1 || names[0] !== s.id || s.on !== SEPOLIA ||
-      !payableEmail(s.id) || s.creator || s.third || s.secondEmail) throw new Error("email-case-not-payable");
+      !payableEmail(paidId(s)) || s.creator || s.third || s.secondEmail) throw new Error("email-case-not-payable");
   return s;
 }
 
 export function emailBudget(selected: Scenario[], names: string[], single?: string, batch?: string) {
   const s = emailCase(selected, names);
   if (!s) return;
-  const limit = configured(single, caps.get(s.id)!);
-  if (configured(batch, 5_400_000_000_000_000n) < limit || (!SENDS.has(s.id) && limit < BigInt(LISTS.get(s.id)?.length ?? 1) * cancellation + permissionGas(s.id) * ceiling))
+  const id = paidId(s);
+  const limit = configured(single, caps.get(id)!);
+  if (configured(batch, 5_400_000_000_000_000n) < limit || (!SENDS.has(id) && limit < BigInt(LISTS.get(id)?.length ?? 1) * cancellation + permissionGas(id) * ceiling))
     throw new Error("email-budget-insufficient");
   return limit;
 }
@@ -142,12 +149,14 @@ export const claims = () => join(userInfo().homedir, ".shop-journey-paid");
 export function claimSelection(selected: Scenario[], names: string[], login: string | undefined, single?: string, batch?: string, dir?: string) {
   const limit = emailBudget(selected, names, single, batch);
   if (limit === undefined) return;
+  const id = paidId(selected[0]!);
+  saleDateHolds(id);
   if (!login?.trim()) throw new Error("the inbox also needs E2E_INBOX_ADDRESS");
-  return reserveAttempt(selected[0]!.id, login, limit, dir);
+  return reserveAttempt(id, login, limit, dir);
 }
 
 export function reserveAttempt(id: string, login: string, limit: bigint, dir = claims()) {
-  if (!/^UC-\d\d[a-z]$/.test(id) || limit <= 0n) throw new Error("email-case-not-payable");
+  if (!(/^UC-\d\d[a-z]$/.test(id) || id === RENT || id === CLAIM) || limit <= 0n) throw new Error("email-case-not-payable");
   const account = createHash("sha256").update(login.trim().toLowerCase()).digest("hex");
   const lock = join(dir, account + ".lock");
   try {

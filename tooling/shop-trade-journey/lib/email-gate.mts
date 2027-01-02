@@ -4,8 +4,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { readJson } from "./response.mts";
 import { TransactionReceiptNotFoundError, erc20Abi, parseEther, verifyTypedData, decodeFunctionData, encodeFunctionData, isAddress, keccak256, parseGwei, parseTransaction, recoverTransactionAddress, serializeTransaction, toHex, type Hex } from "viem";
 import type { APIResponse, BrowserContext, Page, Request, Route } from "playwright-core";
-import { cancellation, listingPrices, listsRent, offerBudget, payableEmail, leftForPayment, nextCall, paymentGas, receiptCost } from "./email-budget.mts";
+import { CLAIM, RENT, cancellation, listingPrices, listsRent, offerBudget, payableEmail, leftForPayment, nextCall, paymentGas, receiptCost } from "./email-budget.mts";
 import { offerTerms, rentalTerms, saleTerms } from "./email-offer.mts";
+import { dayRented, type RentalRun } from "./email-rental.mts";
 import { askedOfWallet } from "./email.mts";
 import type { EmailAudit } from "./email-funds.mts";
 import type { ChainClient } from "./funding.mts";
@@ -58,8 +59,9 @@ async function checkSignature(raw: Hex, tx: Approval, address: Hex) {
     throw new Error("the signature does not match the approved transaction and sender");
 }
 
-export type EmailLimits = { audit?: EmailAudit; caseId?: string; land?: string; mainnets?(): Promise<void>; chain?: ChainClient; clear?(): boolean; nonce: number; budget: bigint; pending(): Promise<number>; lag?: { ms: number; every: number } };
-const listingTerms = (id = "") => listsRent(id) ? rentalTerms : saleTerms;
+export type EmailLimits = { audit?: EmailAudit; /** The rent of UC-30c, or its claim. */ rental?: RentalRun; caseId?: string; land?: string; mainnets?(): Promise<void>; chain?: ChainClient; clear?(): boolean; nonce: number; budget: bigint; pending(): Promise<number>; lag?: { ms: number; every: number } };
+const oneDay: typeof rentalTerms = (body, address, land, price) => rentalTerms(body, address, land, price, ["1"]);
+const listingTerms = (id = "") => id === RENT ? oneDay : listsRent(id) ? rentalTerms : saleTerms;
 export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
   let { nonce, budget } = limits;
   const prices = listingPrices(limits.caseId ?? "");
@@ -94,13 +96,25 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
       await sleep(every);
     }
   }
-  /** The account's own read may be a block behind the receipt that it waited for. */
+  /** The account's own read may be a block behind the receipt that it waited for, or fail because another node is. */
   async function cancelledSale({ terms }: NonNullable<typeof trade>) {
     for (const until = Date.now() + ms;;) {
-      const now = await terms.ended(limits.chain!);
+      const now = await terms.ended(limits.chain!).catch((error: Error) => {
+        if (error.message === "email-sale-owner" || Date.now() >= until) throw error;
+      });
       if (now === "bought" || now === "rented") throw new Error("email-listing-" + now);
       if (now === "cancelled") return;
       if (Date.now() >= until) throw new Error("email-offer-still-open");
+      await sleep(every);
+    }
+  }
+  /** B has sent its rent and nothing was taken down: the run ends with that rental, and no other. */
+  async function rentedToB(rental: RentalRun, land: string) {
+    const hash = rental.hash();
+    if (!limits.chain || !trade?.posted || !hash || !rental.tenant) throw new Error("email-rent-unresolved");
+    for (const until = Date.now() + ms;;) {
+      try { return await dayRented(limits.chain, { hash, lessor: wallet.address, tenant: rental.tenant, land }); }
+      catch (error) { if ((error as Error).message.startsWith("email-rent-") || Date.now() >= until) throw error; }
       await sleep(every);
     }
   }
@@ -117,7 +131,10 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
       closed = true;
       if (busy || signing || trading || approved) throw new Error("email-unresolved-signature");
       await settled();
-      if (trade) {
+      if (limits.caseId === RENT && limits.rental?.submitted() && !cancelling) {
+        await rentedToB(limits.rental, limits.land!);
+        if (limits.audit) delete limits.audit.listing;
+      } else if (trade) {
         if (!limits.chain || !trade.posted || !cancelling) throw new Error("email-cancellation-missing");
         if (prices) await cancelledSale(trade);
         else if ("cancelled" in trade.terms) await trade.terms.cancelled(limits.chain, trade.signature);
@@ -125,8 +142,9 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
         if (limits.audit) { delete limits.audit.expires; delete limits.audit.listing; }
       }
     },
-    /** Whether the run has sent the removal of its rental listing `id`, which the page then asks about until it shows as closed. */
-    removed: (id: string | undefined) => !!id && id === limits.audit?.listing?.id && !!trade?.posted && calls.includes("bumpAssetIndex"),
+    /** Whether the run has sent the removal of its rental listing `id`, or the claim of that rental, which the page then asks about until it shows as closed. */
+    removed: (id: string | undefined) => limits.caseId === CLAIM ? !!id && id === limits.rental?.listing && calls.includes("claim") :
+      !!id && id === limits.audit?.listing?.id && !!trade?.posted && calls.includes("bumpAssetIndex"),
     async offer(body: Fields, sign: () => Promise<Hex>) {
       const step = wallet.allows;
       const chain = limits.chain;
@@ -189,7 +207,7 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
           // A permission is given only if its payment still fits: a case that stops between the two uses up its one try.
           const left = offer ? 0n : leftForPayment(limits.caseId, method, tx.maxFeePerGas);
           if (budget - tx.gas * tx.maxFeePerGas < left) throw new Error("email-payment-budget");
-          if (calls.length && !offer && tx.gas > paymentGas(method)) throw new Error("email-payment-gas");
+          if ((calls.length || method === "claim") && !offer && tx.gas > paymentGas(method)) throw new Error("email-payment-gas");
           await settled();
         }
         if (await nonceMoved() || wallet.allows !== step) throw new Error("the nonce or the step changed");
@@ -276,8 +294,8 @@ function rpc(value: unknown): value is Fields & { method: string; params: unknow
 // The Shop client uses /shop-api/v1. The item and profile lookups use the content API.
 const OFFERS = ["UC-43h", "UC-27c", "UC-27e"];
 const SALES = ["UC-26d", "UC-26e"];
-const RENTALS = ["UC-28d", "UC-28e", "UC-30c"];
-const QUOTES = [...OFFERS, ...SALES, ...RENTALS, "UC-25k", "UC-25j", "UC-27d", "UC-29f", "UC-31c"];
+const RENTALS = ["UC-28d", "UC-28e", "UC-30c", RENT];
+const QUOTES = [CLAIM, ...OFFERS, ...SALES, ...RENTALS, "UC-25k", "UC-25j", "UC-27d", "UC-29f", "UC-31c"];
 const documentPath = /^\/(?:shop(?:\/|$)|auth\/(?:login|quick-setup)$)/;
 const reads = [
   /^\/(?:assets|fonts|images|locales|static)\/[\w./@-]+$/,
@@ -328,7 +346,7 @@ export function requestKind(url: URL, origin: string, method: string, body: unkn
     return reads.some(r => r.test(url.pathname)) ? "public" : "deny";
   }
   if (login && url.href === origin + "/internal/thirdweb-sign" && method === "POST") return "challenge";
-  if (!login && method === "PATCH" && listsRent(id) && refreshed(url, origin)) return "refresh";
+  if (!login && method === "PATCH" && (listsRent(id) || id === CLAIM) && refreshed(url, origin)) return "refresh";
   if (method !== "POST") return "deny";
   const batch = Array.isArray(body) ? body : [body];
   if (node && batch.length && batch.every(q => rpc(q) && [...READS, "eth_chainId", "net_version"].includes(q.method))) return "read";

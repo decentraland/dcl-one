@@ -108,12 +108,12 @@ test("the report says how much gas the email account asked for and used", async 
 
 test("B may trade its LAND in the paid cases that need it alone, and no more than that", async () => {
   const [buys, allows, cancels, more] = ["12", "13", "14", "15"].map(x => ("0x" + x.repeat(32)) as Hex);
-  const after = async (uc: string, sent: Hex[], bound: number, submissions = sent.length) => {
+  const after = async (uc: string, sent: Hex[], bound: number, submissions = sent.length, caseId?: string) => {
     const run = { uc, steps: [{ name: "buy", tx: [...sent, buys!].map(hash => ({ hash, by: "a wallet" })) }] } as unknown as RunRecord;
     const a = { wallet: { address: SEPOLIA.mana, sent: [buys], submissions: 1, lost: 0 }, cut: [], finishEmail: async () => {} };
     const b = { wallet: { sent, submissions, lost: 0, bound: Array(bound).fill({}) }, cut: [] };
     await reconcileEmail(run, a as never, [b] as never, {
-      audit: { attempts: [{ hash: buys!, cost: 10n }] }, expected: { nonce: 4, gas: 20n, mana: 4n, lands: ["1"] },
+      audit: { ...(caseId ? { caseId } : {}), attempts: [{ hash: buys!, cost: 10n }] }, expected: { nonce: 4, gas: 20n, mana: 4n, lands: ["1"] },
       receipt: async hash => ({ transactionHash: hash, from: SEPOLIA.mana, status: "success", gasUsed: 2n, effectiveGasPrice: 3n }),
       final: async () => ({ nonce: async () => 5, gas: async () => 14n, mana: async () => 4n, lands: async () => ["1"] }),
     });
@@ -124,6 +124,8 @@ test("B may trade its LAND in the paid cases that need it alone, and no more tha
   assert.deepEqual(await after("UC-25j", [], 2), ["email-other-actor"]);
   assert.deepEqual(await after("UC-25j", [allows!, cancels!, more!], 1), ["email-other-actor"]);
   assert.deepEqual(await after("UC-25j", [allows!], 1, 2), ["email-other-actor"]);
+  assert.deepEqual(await after("UC-30c", [allows!, cancels!], 2, 2, "UC-30c-rent"), []);
+  for (const run of [undefined, "UC-30c-claim"]) assert.deepEqual(await after("UC-30c", [allows!, cancels!], 2, 2, run), ["email-other-actor"]);
   for (const uc of ["UC-27c", "UC-31c"]) {
     assert.deepEqual(await after(uc, [allows!], 0), ["email-other-actor"]);
     assert.deepEqual(await after(uc, [], 1), ["email-other-actor"]);

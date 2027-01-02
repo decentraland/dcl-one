@@ -17,8 +17,10 @@ import { allSent, leaked, openActor, RELAY_MS, relayFull, signIn, openShop, Emai
 import { amoyCase, rehearse } from "./lib/amoy-limits.mts";
 import { amoyPlan, runAmoy } from "./lib/amoy-run.mts";
 import { emailRentalPhase, onePurchase, type Parcels } from "./lib/email-cases.mts";
+import { keepRent, paidByTenant, paidPhase, rentalRun, takesAttempt } from "./lib/email-rental.mts";
+import { rentalOf } from "./lib/land.mts";
 import { purchaseBudget } from "./lib/purchase-fee.mts";
-import { claimSelection, emailBudget, emailCase, heldBesideEmail, payableEmail, quoteFits, saleDateHolds } from "./lib/email-budget.mts";
+import { CLAIM, RENT, emailCase, heldBesideEmail, paidId, payableEmail } from "./lib/email-budget.mts";
 import { emailDiagnostics } from "./lib/email-gate.mts";
 import { emailFunds, reconcileEmail, type Mainnets } from "./lib/email-funds.mts";
 import { mailFor, type EmailAccount, type Mail } from "./lib/email.mts";
@@ -38,7 +40,7 @@ import { protectWorldBuy } from "./lib/world-settlement.mts";
 import { forbidWorldPayments, localLobby, worldRun } from "./lib/cases-world.mts";
 import { withReceipt } from "./lib/stale-buy.mts";
 import { withRentalClock } from "./lib/cases-ethereum.mts";
-import { AMOY_COUPON_MANAGER } from "./lib/contracts.mts";
+import { AMOY_COUPON_MANAGER, SEPOLIA_LAND } from "./lib/contracts.mts";
 import { hatsBlocked, hatsSelection, madeBy, PREPARE, PREPARE_HATS } from "./lib/creator.mts";
 import { inboxFrom } from "./lib/inbox.mts";
 import { cancelLeftOpen, permissionsNow, putBack } from "./lib/direct.mts";
@@ -86,22 +88,26 @@ type Setup = Pick<Context, "item" | "price" | "topup"> & {
   local: boolean;
   runs: string;
   reconcile?: string;
+  /** The ID of the rental that the paid claim of UC-30c is about. */
+  claiming?: string | undefined;
 } & Pick<Mode, "gas" | "holds">;
 const placeFor = (scenario: Scenario) => scenario.on ?? AMOY;
 
 const startsOn = (s: Scenario) => s.polygonFirst || s.id === "UC-22e" ? SEPOLIA : placeFor(s);
 
-export async function windowSettings(scenario: Scenario, o: Pick<Setup, "at" | "site" | "gas" | "paidEmail" | "mainnets"> & Partial<Pick<Setup, "parcels">>,
+export async function windowSettings(scenario: Scenario, o: Pick<Setup, "at" | "site" | "gas" | "paidEmail" | "mainnets"> & Partial<Pick<Setup, "parcels" | "claiming">>,
   address: Hex, spent: number, read = emailFunds) {
   const on = startsOn(scenario);
   const { chain, maxGas, maxBatchGas, rpc } = o.at[on.name];
   const check = scenario.email && on === SEPOLIA ? await read(chain, o.site.origin, address, o.mainnets) : undefined;
+  if (check) check.audit.caseId = paidId(scenario);
   const budget = Math.min(maxGas, maxBatchGas - spent);
   if (o.paidEmail && (!check || check.expected.gas < o.paidEmail)) throw new Error("email-balance-insufficient");
   const emailGuard = check ? {
     chain, audit: check.audit,
     dry: !o.gas, diagnostics: emailDiagnostics(),
-    caseId: scenario.id, land: o.parcels?.shared, rpc, nonce: check.expected.nonce, pending: check.pending, mainnets: check.mainnets,
+    ...(paidId(scenario) === RENT || paidId(scenario) === CLAIM ? { rental: rentalRun(o.claiming) } : {}),
+    caseId: paidId(scenario), land: paidId(scenario) === RENT ? o.parcels?.rental : o.parcels?.shared, rpc, nonce: check.expected.nonce, pending: check.pending, mainnets: check.mainnets,
     budget: o.paidEmail ?? parseEther(Math.max(0, budget).toFixed(15)),
   } : undefined;
   return { chainId: on.chain.id, check, emailGuard };
@@ -270,7 +276,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
       const [name, key, address] = [x.toUpperCase(), keys[x], addresses[x]];
       if (!names.includes(x)) return { name, key, address } as Person;
       const by = x === "a" && email ? { ...email, emailGuard, signedIn: !scenario.signedOut?.includes(x) } : { key };
-      const window = await openActor(browser, { name, ...by, transport: walletTransport(o.at), chainId, allowedTo: allowedTo(o.item.contract, o.gas, x === "a" ? its : [], !!o.maskGas && x === "a"), sites: origin, ...(scenario.unfilmed || email ? {} : { videoDir: dir }), initScript: COVER_ADDRESSES, singlePage: isolated || scenario.id === "UC-18n", originalPageOnly: store || simulated, transferCase: simulated ? scenario.id : undefined, privateWindow: isolated || simulated || store || !!email || !!scenario.polygonFirst || !!scenario.inWorld, inWorld: scenario.inWorld, holds: isolated || !!scenario.polygonFirst || o.holds || (!!email && x !== "a" && heldBesideEmail(scenario.id, o.gas)) });
+      const window = await openActor(browser, { name, ...by, transport: walletTransport(o.at), chainId, allowedTo: allowedTo(o.item.contract, o.gas, x === "a" ? its : [], !!o.maskGas && x === "a"), sites: origin, ...(scenario.unfilmed || email ? {} : { videoDir: dir }), initScript: COVER_ADDRESSES, singlePage: isolated || scenario.id === "UC-18n", originalPageOnly: store || simulated, transferCase: simulated ? scenario.id : undefined, privateWindow: isolated || simulated || store || !!email || !!scenario.polygonFirst || !!scenario.inWorld, inWorld: scenario.inWorld, holds: isolated || !!scenario.polygonFirst || o.holds || (!!email && x !== "a" && heldBesideEmail(paidId(scenario), o.gas)) });
       if (scenario.polygonFirst || scenario.id === "UC-22e") {
         window.wallet.beforeSwitch = () => {
           window.cut.push("Network switch before choosing payment");
@@ -296,12 +302,13 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
       return actor;
     };
     const [a, b, c] = await Promise.all([open("a"), open("b"), ...(third ? [openThird()] : [])]);
+    const gasLimit = paidByTenant(scenario, o.gas, maxGas, emailGuard?.rental, b.wallet);
     const people = [...[a, b].filter((x) => names.includes(x.name.toLowerCase() as "a")), ...(c ? [c] : [])];
     if (newCards(scenario.id)) purchasePictures(a.page, origin);
     const localPurchase = purchase && { ...purchase, lock: await protectPurchase(b, purchase.run) };
     const known = new Set(o.gas && scenario.id !== PREPARE && scenario.id !== "UC-18n" && !isolated && !scenario.inWorld ? (await Promise.all((email ? (scenario.roles.b ? [b] : []) : [a, b]).map((x) => inbox(x.key, origin)))).flat().map((n) => n.id) : []);
     const creatorAddress = ["UC-02i", "UC-22d", "UC-24c"].includes(scenario.id) && o.keys.third ? address(o.keys.third) : undefined;
-    const context: Context = { creatorAddress, creatorReads: creatorAddress && scenario.id !== "UC-02i" ? (list, search) => signedGet(o.keys.third!, `${origin}/builder-api/v1/${creatorAddress.toLowerCase()}/${list}${search}`) : undefined, worldLocal: o.local, localPurchase, ...purchaseBudget(scenario.id, o.gas ? emailGuard?.budget : undefined), expected: check?.expected, parcels: o.parcels, walletA: address(o.keys.a), grantsPort: o.grantsPort, gas: o.gas, a, b, ...(c ? { third: c } : {}), known, sites: origin, chain, item: o.item, price: o.price, topup: o.topup };
+    const context: Context = { creatorAddress, creatorReads: creatorAddress && scenario.id !== "UC-02i" ? (list, search) => signedGet(o.keys.third!, `${origin}/builder-api/v1/${creatorAddress.toLowerCase()}/${list}${search}`) : undefined, worldLocal: o.local, localPurchase, ...purchaseBudget(scenario.id, o.gas ? emailGuard?.budget : undefined), expected: check?.expected, parcels: o.parcels, ...(emailGuard?.rental ? { rental: { run: emailGuard.rental, listing: () => check!.audit.listing, keep: keepRent } } : {}), walletA: address(o.keys.a), grantsPort: o.grantsPort, gas: o.gas, a, b, ...(c ? { third: c } : {}), known, sites: origin, chain, item: o.item, price: o.price, topup: o.topup };
     if (scenario.id === "UC-05f" && o.gas && !o.holds && !b.mail && !b.wallet.holds &&
         b.key === keys.b && b.address === addresses.b && b.wallet.address.toLowerCase() === b.address.toLowerCase()) {
       const email = tellsAt();
@@ -357,7 +364,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
       steps: [],
     };
     measureRun(context, run, o.measure, o.local);
-    const evidence = new Evidence(dir, run, (txs) => readFees(chain, txs), maxGas);
+    const evidence = new Evidence(dir, run, (txs) => readFees(chain, txs), gasLimit);
     if (email || scenario.unfilmed) for (const x of people) untraced.add(x.page);
     await evidence.film(people, reason => {
       o.reconcile = reason;
@@ -450,7 +457,7 @@ export function chosen(args: string[], picks: Picks, paid: boolean, plan: boolea
   });
   if (paid) {
     onePurchase(selected.map(s => s.id));
-    if (plan && selected.some(s => s.email && payableEmail(s.id))) emailCase(selected, args);
+    if (plan && selected.some(s => s.email && payableEmail(paidId(s)))) emailCase(selected, args);
     if (selected.length > 1) maskBatch(selected, false);
   }
   return selected;
@@ -522,7 +529,7 @@ async function main(): Promise<boolean> {
   const localShop = env.E2E_LOCAL_SHOP === "1" || ["127.0.0.1", "localhost", "[::1]"].includes(new URL(target).hostname);
   const named = !localShop && (gas || plan) && !Object.keys(picks).length ? deployedCards(cases, names) : cases;
   const omitted: Omitted[] = [];
-  const selected = chosen(names, picks, gas || plan, plan, named, omitted);
+  const selected = chosen(names, picks, gas || plan, plan, named, omitted).map(s => paidPhase(s, env.E2E_EMAIL_RENTAL_PHASE));
   for (const { id, why } of omitted) console.log(id + " left out — " + why);
   if (!selected.length) throw new Error("No case remains in this selection");
   if (gas && selected.some(s => cancelledLocal(s.id)) && (!isolated || selected.length !== 1))
@@ -530,11 +537,11 @@ async function main(): Promise<boolean> {
   privateRun = selected.some(s => s.email);
   const mail = privateRun && !plan ? inboxFrom(env) : null;
   const mailed = mail && mailFor(mail, "buyer");
-  if (gas && selected.length === 1 && payableEmail(selected[0]!.id)) {
-    saleDateHolds(selected[0]!.id);
-    await quoteFits(selected[0]!.id, nodes.Sepolia.chain, emailBudget(selected, names, env.E2E_MAX_ETH, env.E2E_MAX_BATCH_ETH)!);
-  }
-  using payment = gas ? claimSelection(selected, names, mailed?.address, env.E2E_MAX_ETH, env.E2E_MAX_BATCH_ETH) : undefined;
+  const attempt = gas ? await takesAttempt(selected, names, mailed?.address, {
+    single: env.E2E_MAX_ETH, batch: env.E2E_MAX_BATCH_ETH, chain: nodes.Sepolia.chain, land: env.E2E_EMAIL_RENTED_LAND,
+    tenant: () => privateKeyToAccount(keyFrom(env, "E2E_BUYER_KEY")).address, shown: () => rentalOf(target, { contract: SEPOLIA_LAND, tokenId: env.E2E_EMAIL_RENTED_LAND! }),
+  }) : undefined;
+  using payment = attempt?.payment;
   if (selected.some(s => s.polygonFirst && (gas || (plan && s.sends))) && (selected.length !== 1 || names.join() !== "UC-18n"))
     throw new Error("The isolated local relay needs UC-18n by itself");
   const masks = (gas || plan) && selected.some(tradesMasks);
@@ -553,7 +560,7 @@ async function main(): Promise<boolean> {
     grantsPort: env.E2E_LOCAL_GRANTS_PORT,
     measure: env.E2E_MEASURE === "1",
     local: localShop,
-    configuredOrigin: env.E2E_REMOTE_ORIGIN, paidEmail: payment?.limit,
+    configuredOrigin: env.E2E_REMOTE_ORIGIN, claiming: attempt?.claiming, paidEmail: payment?.limit,
     parcels: { shared: env.E2E_EMAIL_LAND, bought: env.E2E_EMAIL_BOUGHT_LAND, rental: env.E2E_EMAIL_RENTED_LAND },
     mainnets: { ethereum: env.E2E_RPC_MAINNET, polygon: env.E2E_RPC_POLYGON },
     item: parseItem(env.E2E_ITEM),

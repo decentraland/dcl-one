@@ -115,17 +115,16 @@ const rentals = parseAbi([
 ]);
 
 /** The page sends a rental's signature with a last byte of 27 or 28, also when the signer answered 0 or 1. */
-const sent = (signature: Hex) => signature.replace(/0([01])$/, (_, v) => v === "0" ? "1b" : "1c");
+export const sent = (signature: Hex) => signature.replace(/0([01])$/, (_, v) => v === "0" ? "1b" : "1c");
 
-/** The rental of exactly this LAND, to anyone, for 1 or 7 days at this MANA a day, until the end of the day that the page's form starts with. */
-export function rentalTerms(body: Record<string, unknown>, address: Hex, tokenId: string | undefined, price: string) {
+/** The rental of exactly this LAND, to anyone, for one of these `days` at this MANA a day, until the end of the day that the page's form starts with. */
+export function rentalTerms(body: Record<string, unknown>, address: Hex, tokenId: string | undefined, price: string, days = ["1", "7"]) {
   const signer = address.toLowerCase();
   const indexes = (body.typedData as { message?: { indexes?: unknown } } | undefined)?.message?.indexes;
   if (!tokenId || !Array.isArray(indexes) || indexes.length !== 3 || !indexes.every(v => typeof v === "string" && /^(0|[1-9]\d{0,77})$/.test(v)) ||
       typeof body.token !== "string" || !body.token) throw new Error("email-offer-checks");
   const expires = rentalEnds(Date.now());
   const perDay = String(parseEther(price));
-  const days = ["1", "7"];
   const data = {
     domain: { name: "Rentals", version: "1", chainId, verifyingContract: SEPOLIA_RENTALS }, types: { Listing: LISTING }, primaryType: "Listing",
     message: { signer, contractAddress: SEPOLIA_LAND, tokenId, expiration: String(expires), indexes, pricePerDay: days.map(() => perDay), maxDays: days, minDays: days, target: zeroAddress },

@@ -28,7 +28,7 @@ const GAS = {
   "relayed: pay with Credits": [677_000, 780_000, true], "relayed: pay for two with Credits": [893_000, 1_000_000, false], "pay with Credits": [480_000, 580_000, false],
   "allow MANA": [46_000, 60_000, false], "allow items": [47_000, 60_000, false], "disallow": [30_000, 50_000, false], "cancel": [72_000, 100_000, false], "transfer": [158_000, 185_000, true],
   "take a LAND's listing or offer": [650_000, Number(paymentGas("accept")), false], "transfer a LAND": [130_000, 220_000, false],
-  "rent": [1_085_000, Number(paymentGas("acceptListing")), false], "take a rental down": [39_000, 180_000, false], "claim": [140_000, 230_000, false],
+  "rent": [1_085_000, Number(paymentGas("acceptListing")), false], "take a rental down": [39_000, 180_000, false], "claim": [230_000, 480_000, false],
   "register a NAME": [280_000, 450_000, false],
   "relayed: open sales": [110_000, 160_000, false], "close sales": [45_000, 80_000, false], "relayed: issue": [180_000, 260_000, false], "end a discount": [70_000, 110_000, false],
 } as const satisfies Record<string, readonly [number, number, boolean]>;
@@ -481,12 +481,12 @@ export const SENDS: Record<string, (p: Pages) => void> = {
   "UC-30c": p => {
     p.given("B", "rentals", false);
     p.send("use case", "email account", "Authorizes the Rentals contract for LAND if needed", "allow items");
-    p.sign("email account", "Lists the selected LAND for rent", "Anyone may rent it for one or seven days at 1 MANA a day until removal or expiry.");
+    p.sign("email account", "Lists the selected LAND for rent", "Anyone may rent it for one day at 1 MANA until removal or expiry.");
     p.allows("B", "rentals", { relay: false, exactly: "1 MANA" });
     p.send("use case", "B", "Rents the selected LAND for a day", "rent");
     p.pays("B", "the email account", 1 - FEE);
     p.pays("B", "the Rentals contract", FEE);
-    p.entry.stays.push("The LAND stays locked for 24 hours from the rental block, then until the email account claims it in a separate run. Rentals keeps permission for future listings.");
+    p.entry.stays.push("If B sends no rent, the email account takes the listing down and pays the gas. The LAND stays locked for 24 hours from the rental block, with B allowed to publish on it, then until the email account claims it in a separate run. Rentals keeps permission for future listings.");
   },
   "UC-28d": emailRentsOut,
   "UC-28e": emailRentsOut,
