@@ -71,7 +71,7 @@ async function balances(chain: ChainClient, sites: string, address: Hex) {
   };
 }
 
-export type EmailAudit = { attempts: { hash: Hex; cost: bigint; gas?: bigint }[]; expires?: number; published?: boolean;
+export type EmailAudit = { /** The case, or which of its two paid runs. */ caseId?: string; attempts: { hash: Hex; cost: bigint; gas?: bigint }[]; expires?: number; published?: boolean;
   /** The listing that this run has signed, until the chain shows it cancelled. */
   listing?: { price: string; expires: number; rent?: true; published?: boolean; id?: string; state(): Promise<"bought" | "rented" | "cancelled" | "open"> } };
 export async function emailFunds(chain: ChainClient, sites: string, address: Hex, mainnets: Mainnets) {
@@ -93,7 +93,7 @@ type FinalChecks = Pick<Awaited<ReturnType<typeof emailFunds>>, "audit" | "expec
 };
 
 // Never let one failure prevent the other end reads. Only fixed codes and confirmed costs reach the report.
-export async function reconcileEmail(run: RunRecord, a: Actor, others: Actor[], check: FinalChecks, id = run.uc) {
+export async function reconcileEmail(run: RunRecord, a: Actor, others: Actor[], check: FinalChecks) {
   const failures: string[] = [];
   const { audit, expected } = check;
   const { wallet } = a;
@@ -115,7 +115,7 @@ export async function reconcileEmail(run: RunRecord, a: Actor, others: Actor[], 
       run.emailListing = { price, until: new Date(expires * 1000).toISOString(), published: !!published, state: now, ...(rent ? { rent } : {}), ...(id ? { id } : {}) };
     }
   }
-  const may = sellsToEmail(id);
+  const may = sellsToEmail(audit.caseId ?? run.uc);
   const theirs = new Set<string>();
   for (const x of others) {
     for (const hash of x.wallet.sent) theirs.add(hash);

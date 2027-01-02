@@ -17,10 +17,10 @@ import { allSent, leaked, openActor, RELAY_MS, relayFull, signIn, openShop, Emai
 import { amoyCase, rehearse } from "./lib/amoy-limits.mts";
 import { amoyPlan, runAmoy } from "./lib/amoy-run.mts";
 import { emailRentalPhase, onePurchase, type Parcels } from "./lib/email-cases.mts";
-import { keepRent, paidPhase, readyToClaim, rentalRun, rentRecord, tenantGas } from "./lib/email-rental.mts";
+import { keepRent, paidByTenant, paidPhase, rentalRun, takesAttempt } from "./lib/email-rental.mts";
 import { rentalOf } from "./lib/land.mts";
 import { purchaseBudget } from "./lib/purchase-fee.mts";
-import { claimSelection, CLAIM, RENT, emailBudget, emailCase, heldBesideEmail, paidId, payableEmail, quoteFits } from "./lib/email-budget.mts";
+import { CLAIM, RENT, emailCase, heldBesideEmail, paidId, payableEmail } from "./lib/email-budget.mts";
 import { emailDiagnostics } from "./lib/email-gate.mts";
 import { emailFunds, reconcileEmail, type Mainnets } from "./lib/email-funds.mts";
 import { mailFor, type EmailAccount, type Mail } from "./lib/email.mts";
@@ -100,6 +100,7 @@ export async function windowSettings(scenario: Scenario, o: Pick<Setup, "at" | "
   const on = startsOn(scenario);
   const { chain, maxGas, maxBatchGas, rpc } = o.at[on.name];
   const check = scenario.email && on === SEPOLIA ? await read(chain, o.site.origin, address, o.mainnets) : undefined;
+  if (check) check.audit.caseId = paidId(scenario);
   const budget = Math.min(maxGas, maxBatchGas - spent);
   if (o.paidEmail && (!check || check.expected.gas < o.paidEmail)) throw new Error("email-balance-insufficient");
   const emailGuard = check ? {
@@ -301,10 +302,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
       return actor;
     };
     const [a, b, c] = await Promise.all([open("a"), open("b"), ...(third ? [openThird()] : [])]);
-    if (o.gas && paidId(scenario) === RENT) {
-      emailGuard!.rental!.watch(b.wallet);
-      b.wallet.reserveGas = tenantGas(SEPOLIA.chain.id);
-    }
+    const gasLimit = paidByTenant(scenario, o.gas, maxGas, emailGuard?.rental, b.wallet);
     const people = [...[a, b].filter((x) => names.includes(x.name.toLowerCase() as "a")), ...(c ? [c] : [])];
     if (newCards(scenario.id)) purchasePictures(a.page, origin);
     const localPurchase = purchase && { ...purchase, lock: await protectPurchase(b, purchase.run) };
@@ -366,7 +364,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
       steps: [],
     };
     measureRun(context, run, o.measure, o.local);
-    const evidence = new Evidence(dir, run, (txs) => readFees(chain, txs), maxGas);
+    const evidence = new Evidence(dir, run, (txs) => readFees(chain, txs), gasLimit);
     if (email || scenario.unfilmed) for (const x of people) untraced.add(x.page);
     await evidence.film(people, reason => {
       o.reconcile = reason;
@@ -411,7 +409,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
           appendLate(r, "Unexpected wallet or relay request during the Store purchase");
         if (scenario.polygonFirst && people.some(x => x.cut.length || x.wallet.submissions || x.wallet.bound.length))
           appendLate(r, "Unexpected wallet or relay request during the Polygon check");
-        if (check) await reconcileEmail(r, a, people.filter(x => x !== a), check, paidId(scenario));
+        if (check) await reconcileEmail(r, a, people.filter(x => x !== a), check);
         if (balances) r.unsent = await nothingSent(balances, leaked(people));
         if (o.gas) r.spend = spendOf(r, [...(on === AMOY ? ["the relay"] : []), "the treasury"]).map((s) => (s.payer === "the relay" ? { ...s, ...around } : s));
       });
@@ -539,12 +537,11 @@ async function main(): Promise<boolean> {
   privateRun = selected.some(s => s.email);
   const mail = privateRun && !plan ? inboxFrom(env) : null;
   const mailed = mail && mailFor(mail, "buyer");
-  const claiming = gas && selected.length === 1 && paidId(selected[0]!) === CLAIM ? await readyToClaim(rentRecord(), env.E2E_EMAIL_RENTED_LAND, privateKeyToAccount(keyFrom(env, "E2E_BUYER_KEY")).address,
-    nodes.Sepolia.chain, () => rentalOf(target, { contract: SEPOLIA_LAND, tokenId: env.E2E_EMAIL_RENTED_LAND! })) : undefined;
-  if (gas && selected.length === 1 && payableEmail(paidId(selected[0]!))) {
-    await quoteFits(paidId(selected[0]!), nodes.Sepolia.chain, emailBudget(selected, names, env.E2E_MAX_ETH, env.E2E_MAX_BATCH_ETH)!);
-  }
-  using payment = gas ? claimSelection(selected, names, mailed?.address, env.E2E_MAX_ETH, env.E2E_MAX_BATCH_ETH) : undefined;
+  const attempt = gas ? await takesAttempt(selected, names, mailed?.address, {
+    single: env.E2E_MAX_ETH, batch: env.E2E_MAX_BATCH_ETH, chain: nodes.Sepolia.chain, land: env.E2E_EMAIL_RENTED_LAND,
+    tenant: () => privateKeyToAccount(keyFrom(env, "E2E_BUYER_KEY")).address, shown: () => rentalOf(target, { contract: SEPOLIA_LAND, tokenId: env.E2E_EMAIL_RENTED_LAND! }),
+  }) : undefined;
+  using payment = attempt?.payment;
   if (selected.some(s => s.polygonFirst && (gas || (plan && s.sends))) && (selected.length !== 1 || names.join() !== "UC-18n"))
     throw new Error("The isolated local relay needs UC-18n by itself");
   const masks = (gas || plan) && selected.some(tradesMasks);
@@ -563,7 +560,7 @@ async function main(): Promise<boolean> {
     grantsPort: env.E2E_LOCAL_GRANTS_PORT,
     measure: env.E2E_MEASURE === "1",
     local: localShop,
-    configuredOrigin: env.E2E_REMOTE_ORIGIN, claiming: claiming?.id, paidEmail: payment?.limit,
+    configuredOrigin: env.E2E_REMOTE_ORIGIN, claiming: attempt?.claiming, paidEmail: payment?.limit,
     parcels: { shared: env.E2E_EMAIL_LAND, bought: env.E2E_EMAIL_BOUGHT_LAND, rental: env.E2E_EMAIL_RENTED_LAND },
     mainnets: { ethereum: env.E2E_RPC_MAINNET, polygon: env.E2E_RPC_POLYGON },
     item: parseItem(env.E2E_ITEM),

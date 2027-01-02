@@ -108,10 +108,10 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
       await sleep(every);
     }
   }
-  /** B has sent its rent, so nothing is taken down: the run ends with that rental, and no other. */
+  /** B has sent its rent and nothing was taken down: the run ends with that rental, and no other. */
   async function rentedToB(rental: RentalRun, land: string) {
     const hash = rental.hash();
-    if (!limits.chain || !trade?.posted || cancelling || !hash || !rental.tenant) throw new Error("email-rent-unresolved");
+    if (!limits.chain || !trade?.posted || !hash || !rental.tenant) throw new Error("email-rent-unresolved");
     for (const until = Date.now() + ms;;) {
       try { return await dayRented(limits.chain, { hash, lessor: wallet.address, tenant: rental.tenant, land }); }
       catch (error) { if ((error as Error).message.startsWith("email-rent-") || Date.now() >= until) throw error; }
@@ -131,7 +131,7 @@ export function guardEmail(wallet: TestnetWallet, limits: EmailLimits) {
       closed = true;
       if (busy || signing || trading || approved) throw new Error("email-unresolved-signature");
       await settled();
-      if (limits.caseId === RENT && limits.rental?.submitted()) {
+      if (limits.caseId === RENT && limits.rental?.submitted() && !cancelling) {
         await rentedToB(limits.rental, limits.land!);
         if (limits.audit) delete limits.audit.listing;
       } else if (trade) {

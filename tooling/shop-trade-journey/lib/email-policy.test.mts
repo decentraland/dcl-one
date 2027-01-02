@@ -677,11 +677,18 @@ test("the rent of UC-30c is listed for one day only, and ends with B's rental or
   await unrented.at.remove();
   unrented.at.state.index++;
   await unrented.at.gate.finish();
-  // A removal beside B's rent is never a good end.
+  // B's rent was sent and came to nothing: the removal ends it. If B does hold the LAND, the removal is no good end.
+  const failed = await start();
+  await failed.at.remove();
+  failed.run.watch({ address: SEPOLIA.marketplace, sent: [], submissions: 0, lost: 0 } as never);
+  failed.run.asked();
+  failed.run.watch({ address: SEPOLIA.marketplace, sent: [], submissions: 1, lost: 0 } as never);
+  failed.at.state.index++;
+  await failed.at.gate.finish();
   const both = await start();
   await both.at.remove();
   taken(both.at, both.run);
-  await assert.rejects(both.at.gate.finish(), /email-rent-unresolved/);
+  await assert.rejects(both.at.gate.finish(), /email-listing-rented/);
 });
 
 test("the claim of UC-30c sends one claim of exactly this LAND, and nothing else", async () => {

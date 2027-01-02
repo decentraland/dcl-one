@@ -1,9 +1,9 @@
 // UC-30c takes two paid runs, a day apart: an email account rents its LAND out to B, and then claims it back.
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { erc20Abi, erc721Abi, parseAbi, parseEther, parseEventLogs, zeroAddress, type Hex } from "viem";
+import { erc20Abi, erc721Abi, formatEther, parseAbi, parseEther, parseEventLogs, zeroAddress, type Hex } from "viem";
 import { SEPOLIA_LAND, SEPOLIA_RENTALS } from "./contracts.mts";
-import { CLAIM, RENT, claims } from "./email-budget.mts";
+import { CLAIM, RENT, claimSelection, claims, emailBudget, paidId, payableEmail, quoteFits } from "./email-budget.mts";
 import type { ChainClient } from "./funding.mts";
 import { SEPOLIA } from "./places.mts";
 import type { Context, Scenario } from "./scenarios.mts";
@@ -54,17 +54,27 @@ export async function readyToClaim(record: RentRecord, land: string | undefined,
     chain.readContract({ address: SEPOLIA_RENTALS, abi, functionName: "getRental", args: [SEPOLIA_LAND, id], blockNumber }),
     shown(),
   ]);
-  if (!same(holder, SEPOLIA_RENTALS) || !same(lessor, record.lessor) || !same(renter, tenant)) throw new Error("email-rent-other");
+  if (!same(holder, SEPOLIA_RENTALS) || !same(lessor, record.lessor) || !same(renter, tenant) || (record.end && record.end !== String(end))) throw new Error("email-rent-other");
   if (!end || timestamp <= end) throw new Error("email-rent-running");
   if (!row || row.id !== record.id || row.status !== "executed" || !same(row.lessor ?? "", record.lessor) || !same(row.tenant ?? "", tenant))
     throw new Error("email-rent-unlisted");
   return record;
 }
 
+/** Takes the only attempt of a paid email case. Everything that could still refuse the run comes first, and leaves it unclaimed. */
+export async function takesAttempt(selected: Scenario[], names: string[], login: string | undefined, { single, batch, chain, land, tenant, shown, dir }: {
+  single: string | undefined; batch: string | undefined; chain: ChainClient; land: string | undefined; tenant: () => string; shown: () => Promise<Listed>; dir?: string }) {
+  const id = selected.length === 1 ? paidId(selected[0]!) : "";
+  const claiming = id === CLAIM ? (await readyToClaim(rentRecord(dir), land, tenant(), chain, shown)).id : undefined;
+  if (payableEmail(id)) await quoteFits(id, chain, emailBudget(selected, names, single, batch)!);
+  return { claiming, payment: claimSelection(selected, names, login, single, batch, dir) };
+}
+
 /** What B has done about the rent, from its wallet's own counts: a call that was asked for may never have been sent. */
 export function rentalRun(listing?: string) {
   let wallet: Pick<TestnetWallet, "sent" | "submissions" | "lost"> | undefined;
   let at: number | undefined;
+  let before = 0;
   const submitted = () => at !== undefined && wallet!.submissions > at;
   return {
     /** The rental that the claim is about. */
@@ -72,8 +82,15 @@ export function rentalRun(listing?: string) {
     tenant: undefined as Hex | undefined,
     watch(tenant: TestnetWallet) { wallet = tenant; this.tenant = tenant.address; },
     /** B's wallet is being asked to rent. Nothing it sent before counts. */
-    asked() { if (!submitted()) at = wallet!.submissions; },
-    hash: () => submitted() && !wallet!.lost && wallet!.sent.length === wallet!.submissions ? wallet!.sent[at!] : undefined,
+    asked() { if (!submitted()) { at = wallet!.submissions; before = wallet!.sent.length; } },
+    hash: () => submitted() && !wallet!.lost ? wallet!.sent[before] : undefined,
+    /** Whether B has the LAND, or may have it: not if its rent was never sent, if the node refused it, or if it reverted. */
+    async stands(chain: ChainClient) {
+      if (!submitted() || (!wallet!.lost && wallet!.sent.length === before)) return false;
+      const hash = this.hash();
+      const receipt = hash && await chain.getTransactionReceipt({ hash }).catch(() => undefined);
+      return receipt?.status !== "reverted";
+    },
   };
 }
 export type RentalRun = ReturnType<typeof rentalRun>;
@@ -125,11 +142,20 @@ export async function claimedBack(chain: ChainClient, land: string, lessor: stri
   return same(holder, lessor) && operator === zeroAddress;
 }
 
+const TENANT = 7_100_000_000_000_000n;
+/** B pays its own gas in the rent, on top of the account's. Returns the gas, whoever pays it, past which the run starts no further step. */
+export function paidByTenant(s: Scenario, gas: boolean, maxGas: number, run: RentalRun | undefined, tenant: TestnetWallet) {
+  if (!gas || paidId(s) !== RENT) return maxGas;
+  run!.watch(tenant);
+  tenant.reserveGas = tenantGas(SEPOLIA.chain.id);
+  return maxGas + Number(formatEther(TENANT));
+}
+
 /** B's gas in the rent, apart from the account's: its approval and its rent, each once and each with its own limit. */
-export function tenantGas(chainId: number, most = 7_100_000_000_000_000n): NonNullable<TestnetWallet["reserveGas"]> {
+export function tenantGas(chainId: number, most = TENANT): NonNullable<TestnetWallet["reserveGas"]> {
   let spent = 0n, times = 0;
   return (chain, gas, price) => {
     spent += gas * price;
-    if (chain !== chainId || ++times > 2 || price > 4_000_000_000n || gas > 1_600_000n || spent > most) throw new Error("B's gas is over its limit for the rent");
+    if (chain !== chainId || ++times > 2 || price > 4_000_000_000n || gas > (times === 1 ? 150_000n : 1_600_000n) || spent > most) throw new Error("B's gas is over its limit for the rent");
   };
 }

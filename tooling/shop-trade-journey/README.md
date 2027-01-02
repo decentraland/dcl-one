@@ -450,7 +450,7 @@ and `UC-30c-claim`, and is used once. The LAND is the one in `E2E_EMAIL_RENTED_L
 
 - **`rent`:** the email account lists the LAND for one day at 1 MANA, and B rents it. B needs 1 MANA, no permission for the
   Rentals contract, and ETH for its approval and its rent, which have their own limit of 0.0071 ETH. The run passes only if the
-  contract shows B's rental, for 24 hours from its block, paid once. If B sent no rent, the account takes the listing down.
+  contract shows B's rental, for 24 hours from its block, paid once. If B sent no rent, or it was refused or reverted, the account takes the listing down.
   Anyone on Sepolia can rent the LAND first: it then stays rented for that day, and the run fails. While it is rented, B can publish on it.
 - **`claim`:** the email account takes the LAND back with one transaction of at most 650,000 gas. `UC-30c-rent.json`, beside the claim
   files, keeps which rental it is. The run stops before using its attempt unless that rental has ended on chain and the Shop

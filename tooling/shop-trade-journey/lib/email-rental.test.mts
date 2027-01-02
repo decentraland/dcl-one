@@ -7,7 +7,8 @@ import { encodeAbiParameters, encodeEventTopics, erc20Abi, parseEther, zeroAddre
 import { CASES } from "./cases.mts";
 import { SEPOLIA_LAND, SEPOLIA_RENTALS } from "./contracts.mts";
 import { CLAIM, RENT, claimSelection, emailBudget, heldBesideEmail, listsRent, nextCall, paidId, payableEmail, paymentGas, sellsToEmail } from "./email-budget.mts";
-import { claimedBack, dayRented, keepRent, paidPhase, readyToClaim, rentalRun, rentRecord, stillForRent, tenantGas } from "./email-rental.mts";
+import { emailFailure } from "./email-failure.mts";
+import { claimedBack, dayRented, keepRent, paidByTenant, paidPhase, readyToClaim, rentalRun, rentRecord, stillForRent, takesAttempt, tenantGas } from "./email-rental.mts";
 import { SEPOLIA } from "./places.mts";
 
 const lessor = "0x00000000000000000000000000000000000000a1", tenant = "0x00000000000000000000000000000000000000b2", collector = "0x00000000000000000000000000000000000000c3";
@@ -16,7 +17,8 @@ const id = "00000000-0000-4000-8000-000000000001";
 const scenario = CASES.find(s => s.id === "UC-30c")!;
 const inDir = (use: (dir: string) => unknown) => { const dir = mkdtempSync(join(tmpdir(), "scenario-")); try { use(dir); } finally { rmSync(dir, { recursive: true, force: true }); } };
 
-test("each run of the case has its own attempt and its own budget, and no other name has one", () => inDir(dir => {
+test("each run of the case has its own attempt and its own budget, and no other name has one", t => inDir(dir => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(2027, 0, 10, 12) });
   assert.equal(paidId(scenario), "UC-30c");
   for (const phase of [undefined, "", "Rent", "other"]) assert.equal(paidPhase(scenario, phase), scenario);
   assert.equal(paidPhase(CASES.find(s => s.id === "UC-29f")!, "rent").paidAs, undefined);
@@ -97,6 +99,9 @@ test("B's rent counts from the moment its wallet is asked for it, and only once 
   wallet.sent.pop();
   assert.deepEqual(seen(), [true, undefined]);
   wallet.sent.push("0xb0");
+  // One that the node refused leaves no hash, and the next one that is sent is the rent.
+  wallet.submissions++;
+  assert.deepEqual(seen(), [true, "0xb0"]);
   wallet.lost++;
   assert.deepEqual(seen(), [true, undefined]);
 });
@@ -132,10 +137,14 @@ test("after the claim the account holds the LAND and nobody else may edit it", a
 test("B's gas in the rent has its own limits", () => {
   const sepolia = SEPOLIA.chain.id, gwei = 1_000_000_000n;
   const gas = tenantGas(sepolia);
-  gas(sepolia, 165_000n, 4n * gwei, false);
+  gas(sepolia, 150_000n, 4n * gwei, false);
+  assert.throws(() => tenantGas(sepolia)(sepolia, 150_001n, 1n, false), /over its limit/);
   gas(sepolia, 1_600_000n, 4n * gwei, false);
+  const over = tenantGas(sepolia);
+  over(sepolia, 1n, 1n, false);
+  assert.throws(() => over(sepolia, 1_600_001n, 1n, false), /over its limit/);
   assert.throws(() => gas(sepolia, 1n, 1n, false), /over its limit/);
-  for (const [chain, used, price] of [[80_002, 1n, 1n], [sepolia, 1_600_001n, 1n], [sepolia, 1n, 4n * gwei + 1n]] as const) assert.throws(() => tenantGas(sepolia)(chain, used, price, false), /over its limit/);
+  for (const [chain, used, price] of [[80_002, 1n, 1n], [sepolia, 1n, 4n * gwei + 1n]] as const) assert.throws(() => tenantGas(sepolia)(chain, used, price, false), /over its limit/);
   assert.throws(() => tenantGas(sepolia, 9n)(sepolia, 10n, 1n, false), /over its limit/);
 });
 
@@ -154,13 +163,92 @@ test("B only approves and pays while this run's listing is open, and once its ID
   for (const name of ["B approves exactly 1 MANA", "B pays for one day"]) await assert.rejects(steps.find(s => s.name === name)!.run({ shot: async () => {} } as never), /asked first/);
 });
 
-test("the listing isn't taken down once B has sent its rent or somebody else holds it", async () => {
-  for (const [submitted, state, removes] of [[true, "open", false], [false, "rented", false], [false, "open", true]] as const) {
+test("the listing stays only while B's rent holds or may hold the LAND, or somebody else rented it", async () => {
+  for (const [what, b, receipt, states, says] of [
+    ["B rented it", { submissions: 2, sent: ["0xa0", "0xb0"] }, "success", ["open"], /B sent its rent/],
+    ["the receipt isn't there yet", { submissions: 2, sent: ["0xa0", "0xb0"] }, null, ["open"], /B sent its rent/],
+    ["the reply was lost", { submissions: 2, sent: ["0xa0"], lost: 1 }, null, ["open"], /B sent its rent/],
+    ["somebody else rented it", { submissions: 1, sent: ["0xa0"] }, null, ["rented"], /Somebody else/],
+    ["somebody else did, and a node was late", { submissions: 1, sent: ["0xa0"] }, null, [null, "rented"], /Somebody else/],
+    ["B's rent reverted", { submissions: 2, sent: ["0xa0", "0xb0"] }, "reverted", ["open"], null],
+    ["the node refused B's rent", { submissions: 2, sent: ["0xa0"] }, null, ["open"], null],
+    ["B sent nothing", { submissions: 1, sent: ["0xa0"] }, null, ["open"], null],
+    ["no node answers", { submissions: 1, sent: ["0xa0"] }, null, [null], null],
+  ] as [string, { submissions: number; sent: string[]; lost?: number }, string | null, (string | null)[], RegExp | null][]) {
+    const tenantWallet = { address: tenant, sent: ["0xa0"], submissions: 1, lost: 0 };
+    const run = rentalRun();
+    run.watch(tenantWallet as never);
+    run.asked();
+    Object.assign(tenantWallet, b);
     const wallet = { rentals: [{}], signed: [], sent: [], submissions: 0 };
-    const steps = scenario.steps({ gas: true, get sites() { throw new Error("page opened"); }, a: { name: "A", address: lessor, wallet, page: { getByTestId: () => ({ getByRole: () => ({ and: () => ({}) }), locator: () => ({}) }), getByRole: () => ({}) } },
-      b: { name: "B", address: tenant }, rental: { run: { submitted: () => submitted }, listing: () => ({ state: async () => state }) } } as never);
-    const run = () => steps.find(s => s.name === "A removes the rental listing")!.run({ shot: async () => {} } as never);
-    if (removes) await assert.rejects(run(), /page opened|undefined/);
-    else assert.equal(await run(), "There is no open listing");
+    let asked = 0, opened = 0;
+    const state = async () => { const now = states[Math.min(asked++, states.length - 1)]; if (!now) throw new Error("block not found"); return now; };
+    const locator = { getByRole: () => ({ and: () => ({}) }), locator: () => ({}) };
+    const steps = scenario.steps({ gas: true, get sites() { opened++; throw new Error("the page didn't open"); }, a: { name: "A", address: lessor, wallet, page: { getByTestId: () => locator, getByRole: () => ({}) } },
+      b: { name: "B", address: tenant }, rental: { run, listing: () => ({ state }) },
+      chain: { getTransactionReceipt: async () => { if (!receipt) throw new Error("not found"); return { status: receipt }; } } } as never);
+    const wait = async (_: string, probe: () => Promise<unknown>) => { for (let i = 0; i < 3; i++) { const now = await probe(); if (now !== undefined) return now; } throw new Error("timed out"); };
+    const result = await steps.find(s => s.name === "A removes the rental listing")!.run({ shot: async () => {}, wait } as never).then(String, (e: Error) => e);
+    if (says) assert.match(String(result), says, what);
+    else assert.ok(result instanceof Error && opened === 2, what);
+    if (says) assert.equal(opened, 0, what);
+  }
+});
+
+test("everything that can refuse a paid run comes before its attempt is taken", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(2027, 0, 10, 12) });
+  const dir = mkdtempSync(join(tmpdir(), "scenario-"));
+  try {
+    const fees = { base: "0x1" };
+    let now = 10n;
+    const chain = {
+      request: async ({ method }: { method: string }) => method === "eth_feeHistory" ? { baseFeePerGas: ["0x1", fees.base] } : "0x1",
+      getBlock: async () => ({ number: 7n, timestamp: now }),
+      readContract: async ({ functionName }: { functionName: string }) => functionName === "ownerOf" ? SEPOLIA_RENTALS : [lessor, tenant, 10n],
+    };
+    const take = (phase: string, single: string) => takesAttempt([paidPhase(scenario, phase)], ["UC-30c"], "buyer@example.com", { single, batch: "0.0054", chain: chain as never, land: "6", tenant: () => tenant,
+      shown: async () => ({ id, status: "executed", lessor, tenant }), dir });
+    const files = () => readdirSync(dir).sort();
+    await assert.rejects(take("claim", "0.0026"), /email-rent-record/);
+    fees.base = "0xffffffffff";
+    await assert.rejects(take("rent", "0.0016"), /email-quote-near-limit/);
+    assert.deepEqual(files(), []);
+    fees.base = "0x1";
+    { const { claiming, payment } = await take("rent", "0.0016"); using _ = payment; assert.equal(claiming, undefined); }
+    keepRent({ id, land: "6", lessor, hash, end: "10" }, dir);
+    const before = files();
+    await assert.rejects(take("claim", "0.0026"), /email-rent-running/);
+    now = 11n;
+    fees.base = "0xffffffffff";
+    await assert.rejects(take("claim", "0.0026"), /email-quote-near-limit/);
+    keepRent({ id, land: "6", lessor, hash, end: "9" }, dir);
+    fees.base = "0x1";
+    await assert.rejects(take("claim", "0.0026"), /email-rent-other/);
+    assert.deepEqual(files(), before);
+    keepRent({ id, land: "6", lessor, hash, end: "10" }, dir);
+    { const { claiming, payment } = await take("claim", "0.0026"); using _ = payment; assert.equal(claiming, id); }
+    assert.ok(files().includes(CLAIM));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("B's gas is added to what the run may spend, and only in the paid rent", () => {
+  const wallet = () => ({ address: tenant, sent: [], submissions: 0, lost: 0, reserveGas: undefined as unknown });
+  const run = rentalRun();
+  const b = wallet();
+  assert.ok(Math.abs(paidByTenant(paidPhase(scenario, "rent"), true, 0.0016, run, b as never) - 0.0087) < 1e-12);
+  assert.equal(run.tenant, tenant);
+  assert.equal(typeof b.reserveGas, "function");
+  for (const [phase, gas] of [["rent", false], ["claim", true], ["", true]] as const) {
+    const other = wallet();
+    assert.equal(paidByTenant(paidPhase(scenario, phase), gas, 0.0016, undefined, other as never), 0.0016);
+    assert.equal(other.reserveGas, undefined);
+  }
+});
+
+test("a claim that can't start says why, and that its attempt is still there", () => {
+  for (const [code, why] of [["record", /record of the rent/], ["land", /E2E_EMAIL_RENTED_LAND/], ["other", /recorded rental/], ["running", /hasn't ended/], ["unlisted", /Shop doesn't show/]] as const) {
+    const says = emailFailure(new Error("email-rent-" + code), undefined, "email-setup-failed");
+    assert.match(says, why);
+    assert.match(says, /was not claimed/);
   }
 });

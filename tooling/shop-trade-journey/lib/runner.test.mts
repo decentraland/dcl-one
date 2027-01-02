@@ -44,7 +44,7 @@ test("the email guard follows the starting network even when the transfer settle
   assert.equal(lists.emailGuard?.land, "7");
   for (const [phase, land, caseId, listing] of [["rent", "8", "UC-30c-rent", undefined], ["claim", "7", "UC-30c-claim", "the id"]] as const) {
     const { emailGuard: guard } = await windowSettings(paidPhase(row("UC-30c"), phase), { site: { origin }, at, gas: false, parcels: { shared: "7", rental: "8" }, claiming: listing } as never, SEPOLIA.mana, 0, async () => funds as never);
-    assert.deepEqual([guard?.land, guard?.caseId, guard?.rental?.listing], [land, caseId, listing]);
+    assert.deepEqual([guard?.land, guard?.caseId, guard?.rental?.listing, guard?.audit?.caseId], [land, caseId, listing, caseId]);
   }
   assert.equal(lists.emailGuard?.rental, undefined);
   const context = {

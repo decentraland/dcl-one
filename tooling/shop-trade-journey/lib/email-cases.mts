@@ -562,13 +562,14 @@ function listForRent(c: Context, token: () => Token, periods: Period[]): Step {
   };
 }
 
-function removeRental(c: Context, token: () => Token, taken: () => Promise<boolean> = async () => false): Step {
+function removeRental(c: Context, token: () => Token, taken?: (s: StepTools) => Promise<string | undefined>): Step {
   const listings = removals(() => c.a.wallet, "rentals");
   return {
     name: "A removes the rental listing", part: "after", actor: "A",
     ...(c.gas ? { always: true } : {}), asks: [{ maybe: asked => stopsRenting(token())(asked) }],
     async run(s) {
-      if (!listings.left() || await taken()) return "There is no open listing";
+      const why = listings.left() ? await taken?.(s) : "There is no open listing";
+      if (why) return why;
       const { page } = c.a;
       const done = ready(page.getByTestId("shop-remove-rental-done"), "Done");
       await listings.remove(async () => {
@@ -907,7 +908,13 @@ export const emailLessor = needsGas({
           return run?.submitted() ? "B sent its rent" : "B didn't rent";
         },
       },
-      removeRental(c, token, async () => !!c.rental?.run.submitted() || await c.rental?.listing()?.state() === "rented"),
+      removeRental(c, token, async s => {
+        const { run, listing } = c.rental!;
+        if (await run.stands(c.chain)) return "B sent its rent, so nothing is taken down";
+        // A node may be a block behind. Without an answer the page is tried: it offers no removal of a rented LAND.
+        const now = await s.wait("the contract to say whether it is rented", () => listing()!.state().catch(() => undefined), 30_000).catch(() => "unknown");
+        return now === "rented" ? "Somebody else rented the LAND" : undefined;
+      }),
     ];
   },
 }, "a rental and a claim in two paid runs a day apart");
