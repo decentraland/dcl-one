@@ -56,7 +56,8 @@ export async function removeAssetFiles(
 
 const batchRemovalSupport = new WeakMap<RemoveAssetsClient, Promise<boolean>>();
 
-function supportsBatchRemoval(dataLayer: RemoveAssetsClient): Promise<boolean> {
+/** Whether the host removes in batches, and so joins file changes in quick succession in one undo step. */
+export function supportsBatchRemoval(dataLayer: RemoveAssetsClient): Promise<boolean> {
   let support = batchRemovalSupport.get(dataLayer);
   if (!support) {
     support = dataLayer.removeAssets({ paths: [] }).then(

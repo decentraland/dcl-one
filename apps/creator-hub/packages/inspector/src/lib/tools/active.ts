@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 
 import type { SdkContextValue } from '../sdk/context';
 import { getActiveDataLayer, getAssetCatalog } from '../../redux/data-layer';
+import { removeAssetFiles, supportsBatchRemoval } from '../data-layer/remove-assets';
 import { store } from '../../redux/store';
 import type { ToolDataLayer } from './context';
 import { createToolContext } from './context';
@@ -18,6 +19,12 @@ export type ActiveTool = {
   state: unknown;
   perform(action: unknown): Promise<void>;
 };
+
+/**
+ * Files deleted per call. Hosts that don't know `editFollows` close an undo step 100 ms after its
+ * last file change, so a long deletion goes in calls that each keep the step open.
+ */
+const REMOVE_BATCH = 32;
 
 let active: ActiveTool | null = null;
 let session: ToolSession | null = null;
@@ -99,6 +106,22 @@ export function dataLayerFor(): ToolDataLayer {
       return dataLayer.importAsset(req);
     },
     saveFile: req => dataLayer.saveFile(req),
+    removeReplaced: async ({ filePaths }) => {
+      const removed: string[] = [];
+      // An older host would replace the write's undo entry with the deletion's.
+      if (!(await supportsBatchRemoval(dataLayer))) return { removed };
+      for (let i = 0; i < filePaths.length; i += REMOVE_BATCH) {
+        const batch = filePaths.slice(i, i + REMOVE_BATCH);
+        const result = await removeAssetFiles(dataLayer, batch, { editFollows: true });
+        for (const path of result.removed) unlisted.delete(path);
+        removed.push(...result.removed);
+        if (result.error) {
+          console.warn('Could not delete the files an edit replaced', result.error);
+          break;
+        }
+      }
+      return { removed };
+    },
     // An "orphan" may still be what an undo step points back to (a chunk replaced by a stroke
     // before the tool was closed and opened again, or, on a WS host, before an editor reload),
     // and the host deletes it for good: only while there is no undo history is one safe to delete.

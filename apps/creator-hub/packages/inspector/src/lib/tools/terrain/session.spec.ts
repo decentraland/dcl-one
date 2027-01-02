@@ -166,6 +166,10 @@ describe('the terrain session with model previews', () => {
         for (const [path, bytes] of content) write(path, bytes);
         return {};
       }),
+      removeReplaced: vi.fn(async req => {
+        remove(req);
+        return { removed: req.filePaths };
+      }),
       removeFiles: vi.fn(async req => remove(req)),
       discardFiles: vi.fn(async req => remove(req)),
       saveFile: vi.fn(async ({ path, content }) => write(path, content)),
@@ -343,20 +347,85 @@ describe('the terrain session with model previews', () => {
     session.dispose();
   });
 
-  it('should keep a replaced chunk on disk, so one undo always finds its model', async () => {
-    const session = await start();
-    const before = chunkFiles();
-    pointer('move', 8, 8);
-    pointer('down', 8, 8);
-    await until(() => surface.setPreviewModel.mock.calls.length > 1);
-    pointer('up', 8, 8);
-    await until(
-      () => surface.setPreviewModel.mock.calls.at(-1)?.[1] === null && !session.getState().saving,
-    );
+  describe('when an edit replaces baked files', () => {
+    const baked = () => chunkFiles().filter(p => p.endsWith('.glb'));
 
-    expect(chunkFiles().length).toBeGreaterThan(before.length);
-    for (const path of before) expect(files.has(path)).toBe(true);
-    session.dispose();
+    it('should keep only the files the scene shows, however many edits', async () => {
+      const session = await start();
+      for (let i = 0; i < 3; i++) await stroke(session, 8, 8, 150);
+      await session.perform({ type: 'fill', height: 2 });
+
+      expect(new Set(baked())).toEqual(chunkSrcs());
+      expect(session.getState().error).toBeNull();
+      await session.dispose();
+    });
+
+    it('should write a file again when an edit brings its shape back', async () => {
+      const session = await start();
+      await session.perform({ type: 'fill', height: 2 });
+      const [at2] = baked();
+      await session.perform({ type: 'fill', height: 3 });
+      expect(files.has(at2)).toBe(false);
+      await session.perform({ type: 'fill', height: 2 });
+
+      expect(baked()).toEqual([at2]);
+      await session.dispose();
+    });
+
+    it('should keep one that another entity of the scene shows', async () => {
+      const session = await start();
+      const [src] = baked();
+      const copy = addChild(engine)(engine.RootEntity, 'Copy');
+      (engine.getComponent(GLTF) as any).create(copy, { src });
+      await session.perform({ type: 'fill', height: 2 });
+
+      expect(files.has(src)).toBe(true);
+      expect(baked()).toHaveLength(2);
+      await session.dispose();
+    });
+
+    it('should delete them all with the terrain, and keep what it was made from', async () => {
+      const session = await start('valley');
+      await session.perform({ type: 'remove' });
+
+      expect(baked()).toEqual([]);
+      expect(files.has(sourcePath({ x: 0, y: 0 }))).toBe(true);
+      await session.dispose();
+    });
+
+    it('should save the edit all the same when they can not be deleted', async () => {
+      const session = await start();
+      const [src] = baked();
+      dataLayer.removeReplaced.mockRejectedValueOnce(new Error('busy'));
+      await session.perform({ type: 'fill', height: 2 });
+
+      expect(session.getState().error).toBeNull();
+      expect(chunkSrcs().has(src)).toBe(false);
+      for (const shown of chunkSrcs()) expect(files.has(shown)).toBe(true);
+      await session.dispose();
+    });
+  });
+
+  it('should sweep unused baked files at each opening, and nothing else', async () => {
+    await (await start()).dispose();
+    const used = [...chunkSrcs()];
+    for (const name of ['0_0.deadbeef.glb', 'water-pond.deadbeef.glb', 'mine.glb']) {
+      write(`${CHUNK_DIR}/${name}`, new Uint8Array([1]));
+    }
+    // The editor skips the sweep while an undo step could need a file.
+    dataLayer.removeFiles.mockImplementationOnce(async () => undefined);
+    const first = await reopen();
+    await first.settled?.();
+    expect(files.has(`${CHUNK_DIR}/0_0.deadbeef.glb`)).toBe(true);
+    await first.dispose();
+
+    const second = await reopen();
+    await second.settled?.();
+    expect(chunkFiles().filter(p => p.endsWith('.glb'))).toEqual([
+      ...used,
+      `${CHUNK_DIR}/mine.glb`,
+    ]);
+    await second.dispose();
   });
 
   it('should still save a stroke when the tool closes right after it', async () => {

@@ -25,6 +25,7 @@ import {
   SETTINGS_PATH,
   encodeParcel,
   encodeSettings,
+  isBakedPath,
   parcelOfChunkPath,
   quantizeParcels,
   sourcePath,
@@ -42,6 +43,7 @@ import {
   scatterKey,
   chunkValue,
 } from './state';
+import type { GltfValue } from './state';
 import type { Shared, SaveWhat, SaveSnapshot } from './shared';
 
 /** The terrain session's saving: baking chunks, scatter, water and grass into one commit. */
@@ -480,6 +482,46 @@ export function installSave(shared: Shared): void {
     ];
   };
 
+  /** The baked files that entities show now and none will once the edits are applied. */
+  const replacedFiles = async (ecs: EcsEdit[]): Promise<string[]> => {
+    if (ecs.length === 0) return [];
+    const shown = new Map<Entity, string>();
+    for (const { entity, value } of await ctx.scene.query<GltfValue>(GLTF)) {
+      shown.set(entity, value.src);
+    }
+    const before = new Set([...shown.values()].filter(isBakedPath));
+
+    const gone = new Set<Entity>();
+    const created: unknown[] = [];
+    for (const edit of ecs) {
+      if (edit.op === 'removeEntity') gone.add(edit.entity);
+      else if (edit.op === 'createEntity') created.push(edit.components?.[GLTF]);
+      else if (edit.component === GLTF) {
+        if (typeof edit.entity === 'number') {
+          shown.set(edit.entity, (edit.value as GltfValue).src);
+        } else created.push(edit.value);
+      }
+    }
+    if (gone.size > 0) {
+      // An entity goes with everything under it.
+      const children = new Map<Entity, Entity[]>();
+      for (const { entity, value } of await ctx.scene.query<{ parent?: Entity }>(TRANSFORM)) {
+        if (value.parent === undefined) continue;
+        const siblings = children.get(value.parent);
+        if (siblings) siblings.push(entity);
+        else children.set(value.parent, [entity]);
+      }
+      // A set also visits what is added to it on the way.
+      for (const entity of gone) {
+        shown.delete(entity);
+        for (const child of children.get(entity) ?? []) gone.add(child);
+      }
+    }
+    const after = new Set(shown.values());
+    for (const value of created) if (value) after.add((value as GltfValue).src);
+    return [...before].filter(path => !after.has(path));
+  };
+
   /** Commit, then learn the ids of entities the commit created. */
   const commit = async (edits: { files?: Record<string, Uint8Array>; ecs?: EcsEdit[] }) => {
     // The session doesn't know what the scene holds: saves still queued would write over it.
@@ -492,12 +534,15 @@ export function installSave(shared: Shared): void {
     const written = encodeSettings(shared.settings, newRevision());
     shared.settingsText = textOf(written);
     const lift = await spawnLift(edits.files);
+    const remove = (await replacedFiles(edits.ecs ?? [])).filter(path => !edits.files?.[path]);
     try {
-      await ctx.commit({
+      const { removed } = await ctx.commit({
         ...edits,
         ...(lift.length > 0 ? { ecs: [...(edits.ecs ?? []), ...lift] } : {}),
         files: { ...edits.files, [SETTINGS_PATH]: written },
+        remove,
       });
+      shared.forgetFiles(removed);
     } catch (e) {
       // What the session took as saved (chunk files, models) may not be: read the scene
       // again, so the next edit writes everything it needs instead of skipping it.

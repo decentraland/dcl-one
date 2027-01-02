@@ -143,6 +143,8 @@ export interface Shared {
   random: () => number;
   /** Files of the terrain folder on disk or written by this session (a commit needn't repeat them). */
   knownFiles: Set<string>;
+  /** Note files deleted from the scene folder, so an edit that bakes one again writes it. */
+  forgetFiles: (paths: Iterable<string>) => void;
   /** The ground before a Generate preview, and the recipe previewed. */
   generateBackup: { heights: Float32Array; paint: Uint8Array; recipe: GenerateRecipe } | null;
   hideForGenerate: (hide: boolean) => void;

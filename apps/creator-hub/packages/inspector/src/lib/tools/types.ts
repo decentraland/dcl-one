@@ -35,7 +35,15 @@ export type ToolCommit = {
   /** Scene-relative path → new content. All files land in one undoable write. */
   files?: Record<string, Uint8Array>;
   ecs?: EcsEdit[];
+  /**
+   * Files that `ecs` stops using, deleted in the same undo step: undoing it brings them back.
+   * Name only files nothing in the scene uses once `ecs` is applied.
+   */
+  remove?: string[];
 };
+
+/** `removed`: the files of `remove` deleted. Ones the undo step could not hold stay on disk. */
+export type ToolCommitResult = { removed: string[] };
 
 /** An asset-pack model a tool may offer, e.g. a tree for a scatter brush. */
 export type ToolCatalogModel = {
@@ -103,8 +111,8 @@ export interface ToolContext {
     set(entities: Entity[]): Promise<void>;
     onChange(cb: () => void): Unsubscribe;
   } | null;
-  /** Write files and apply ECS edits as one undo step. */
-  commit(commit: ToolCommit): Promise<void>;
+  /** Write and delete files and apply ECS edits as one undo step. */
+  commit(commit: ToolCommit): Promise<ToolCommitResult>;
   /** The viewport's tool pieces, or null when the active viewport can't host tools. */
   readonly surface: RendererToolSurface | null;
 }
