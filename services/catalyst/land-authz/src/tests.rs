@@ -1610,6 +1610,23 @@ async fn rights_batch_matches_the_per_leg_reading() {
     );
     assert!(p2.flags_for(CARL).update_operator, "the estate's");
     assert!(!p3.flags_for(CARL).update_operator);
+    assert_eq!(p3.subject.deploy_update_operators, vec![DANA, CARL]);
+    for (wallet, granted) in [(DANA, true), (CARL, true), (BOB, false)] {
+        assert_eq!(
+            p3.deploy_flags_for(wallet).update_operator,
+            granted,
+            "a deploy accepts the parcel's own and its estate's: {wallet}"
+        );
+    }
+    assert_eq!(
+        p1.subject.deploy_update_operators,
+        p1.subject
+            .update_operator
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        "a parcel outside an estate has only its own"
+    );
     let p4 = batch[4].as_ref().unwrap();
     assert_eq!(p4.subject.owner, "");
     assert_eq!(p4.subject.registry, LAND);
@@ -2493,6 +2510,63 @@ fn fixture_chain() -> (Arc<FakeChain>, usize) {
     }
     let n = logs.len();
     (FakeChain::new(s + 1_000, logs, 12, 1_000_000), n)
+}
+
+/// A deploy accepts the update operator of the parcel and of its estate, and
+/// the batch route answers what a deploy accepts. The single route names one.
+#[tokio::test]
+async fn the_batch_route_accepts_the_update_operators_of_a_parcel_and_its_estate() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let land = land_token(7, 9);
+    let chain = FakeChain::new(
+        START + 100,
+        vec![
+            transfer(START, 0, ESTATE, ZERO_ADDR, ALICE, "500"),
+            transfer(START, 1, LAND, ZERO_ADDR, ESTATE, &land),
+            add_land(START, 2, "500", &land),
+            update_operator(START + 1, 0, ESTATE, "500", CARL),
+            update_operator(START + 2, 0, LAND, &land, DANA),
+        ],
+        100,
+        u64::MAX,
+    );
+    let settings = Settings {
+        rpc_url: Some(serve(chain).await),
+        index_enabled: true,
+        ..Settings::for_tests()
+    };
+    let state = state_over(db.pool.clone(), settings);
+    let (_jobs, ctx) = job_ctx().await;
+    assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
+    let app = router(state);
+    for (wallet, batch, single) in [(DANA, true, true), (CARL, true, false), (BOB, false, false)] {
+        let expected = |update_operator: bool| json!({ "owner": false, "operator": false, "updateOperator": update_operator, "updateManager": false, "approvedForAll": false });
+        let (status, _, body) = post_json(
+            &app,
+            &format!("/lambdas/users/{wallet}/parcels/permissions"),
+            json!({ "parcels": ["7,9"] }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["elements"][0]["permissions"],
+            expected(batch),
+            "{wallet}"
+        );
+        let (status, _, body) = get_json(
+            &app,
+            &format!("/lambdas/users/{wallet}/parcels/7/9/permissions"),
+        )
+        .await;
+        assert_eq!(
+            (status, body),
+            (StatusCode::OK, expected(single)),
+            "{wallet}"
+        );
+    }
+    db.drop().await;
 }
 
 #[tokio::test]

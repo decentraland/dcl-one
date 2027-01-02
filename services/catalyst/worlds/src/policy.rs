@@ -637,21 +637,27 @@ impl Policy {
             let Some(mut snapshot) = land.ready_snapshot().await else {
                 return Err(AuthorityNotEstablished::land_index_not_ready());
             };
+            // No reader of the document uses the order of the grants.
             let rights = land
                 .store()
-                .rights_on(&mut snapshot.tx, parcel.x, parcel.y)
+                .deploy_rights_batch_on(&mut snapshot.tx, &[(parcel.x, parcel.y)])
                 .await
-                .map_err(|e| store_unavailable("land_authz store", &e))?;
-            // The deploy column: a parcel's cleared update-operator leg (the
-            // zero address lamb2's `/operators` answers) falls back to its
-            // estate's, so storage management and the comms protected set
-            // keep the estate's update operator, as `can_deploy` does.
-            return Ok(Some(Arc::new(rights.map(|r| LandOperators {
-                owner: r.subject.owner,
-                operator: r.subject.operator,
-                update_operator: r.subject.deploy_update_operator,
-                update_managers: r.operators.update_managers,
-                approved_for_all: r.operators.approved_for_all,
+                .map_err(|e| store_unavailable("land_authz store", &e))?
+                .pop()
+                .flatten();
+            // The deploy column, as `can_deploy` reads it: no cleared leg
+            // (the zero address lamb2's `/operators` answers), and the
+            // estate's update operator beside the parcel's own. The document
+            // has one such field, and its readers ask only who is in it.
+            return Ok(Some(Arc::new(rights.map(|r| {
+                let mut updaters = r.subject.deploy_update_operators.into_iter();
+                LandOperators {
+                    owner: r.subject.owner,
+                    operator: r.subject.operator,
+                    update_operator: updaters.next(),
+                    update_managers: updaters.chain(r.operators.update_managers).collect(),
+                    approved_for_all: r.operators.approved_for_all,
+                }
             }))));
         }
         match self.land_operators.as_ref() {

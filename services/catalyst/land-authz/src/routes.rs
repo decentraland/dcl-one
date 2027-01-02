@@ -226,9 +226,9 @@ fn with_source(mut resp: Response, source: &'static str) -> Response {
 }
 
 /// `GET /lambdas/users/{address}/parcels/{x}/{y}/permissions`: five
-/// booleans, never `null`, from the index (the flags
-/// [`can_deploy`](super::can_deploy) decides from); the envelope before it
-/// is ready.
+/// booleans, never `null`, from the index; the envelope before it is ready.
+/// As in lamb2, a parcel's own update operator hides its estate's, which
+/// [`can_deploy`](super::can_deploy) and the batch route accept too.
 async fn parcel_permissions(
     State(state): State<SharedState>,
     Path((address, x, y)): Path<(String, String, String)>,
@@ -361,9 +361,10 @@ pub(crate) fn parse_batch_parcels(entries: &[String]) -> Result<Vec<(i32, i32)>,
     Ok(parcels)
 }
 
-/// `POST /lambdas/users/{address}/parcels/permissions`: the batch analogue,
-/// one index round trip for the set; a parcel with no row answers
-/// `"permissions": null`, the batch reading of the single route's 404.
+/// `POST /lambdas/users/{address}/parcels/permissions`: the flags
+/// [`can_deploy`](super::can_deploy) decides from, one index round trip for
+/// the set; a parcel with no row answers `"permissions": null`, the batch
+/// reading of the single route's 404.
 async fn parcels_permissions_batch(
     State(state): State<SharedState>,
     Path(address): Path<String>,

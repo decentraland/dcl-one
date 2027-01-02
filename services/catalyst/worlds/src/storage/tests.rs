@@ -4234,9 +4234,10 @@ async fn genesis_logs_permissions_follow_the_active_pointer() {
 /// A parcel inside an estate whose own update-operator leg was cleared on
 /// chain (stored as the zero address, which lamb2's `/operators` answers)
 /// still names the estate's update operator in the LAND document storage
-/// management and the comms protected set read, never the zero address.
+/// management and the comms protected set read, never the zero address. An
+/// update operator of the parcel's own does not take the estate's out.
 #[tokio::test]
-async fn land_document_keeps_the_estate_update_operator_over_a_cleared_leg() {
+async fn land_document_keeps_the_estate_update_operator_beside_the_parcels_leg() {
     let Some(fixture) = CollaboratorLandFixture::new().await else {
         return;
     };
@@ -4264,6 +4265,24 @@ async fn land_document_keeps_the_estate_update_operator_over_a_cleared_leg() {
         Some(estate_updater.as_str())
     );
     assert!(document.addresses().all(|a| a != zero));
+
+    let parcel_updater = address();
+    sqlx::query("UPDATE land_authz.token_right SET update_operator = $1 WHERE x = 7 AND y = 9")
+        .bind(parcel_updater.as_str())
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    let document = state
+        .policy
+        .land_document(Parcel::parse("7,9").unwrap())
+        .await
+        .unwrap()
+        .expect("the land-authz index answers");
+    let document = document.as_ref().as_ref().expect("an indexed parcel");
+    for updater in [&parcel_updater, &estate_updater] {
+        assert!(document.manages(updater), "{updater:?}");
+    }
+    assert!(!document.manages(&address()));
     fixture.close().await;
 }
 
