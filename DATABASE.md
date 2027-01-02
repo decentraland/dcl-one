@@ -11795,13 +11795,85 @@ pass claims the projection again and acts.
   checkpoint hash is not the source's at that height. Then the cursor stays
   in quarantine with the reason, and nothing is deleted, not even the
   notification producers' positions. A source that does not answer decides
-  nothing. A database for another chain begins empty:
+  nothing. A database for another chain begins empty.
+
+  A rebuild deletes the history before it reads it again, so every node behind
+  the RPC endpoint must still serve the logs from the start block on. Check
+  that before the request.
+
+  This request keeps the start block. To start at an earlier one, use the
+  statement under *A changed filter* instead.
 
   ```sql
   UPDATE shop.chain_cursor SET rebuild_requested_at = timezone('UTC', now()),
          folded_block = NULL, folded_at = NULL, owner_generation = owner_generation + 1
    WHERE indexer = '<indexer>' AND network = '<network>';
   ```
+
+- *A changed filter*. `filter` names the contracts and topics that the
+  history was read with (`chain_walk::filter_id`). The index writes it when
+  it starts to read from the first block: for a cursor that has read nothing,
+  in a rebuild, and in a reorg recovery that goes back to the start. Each
+  claim of a cursor that has read nothing, and each such recovery, also sets
+  `full_history`: whether the cursor starts no later than the first block of
+  the running index. Step
+  `0153_shop_chain_cursor_filter` named the histories that existed before the
+  column. The step cannot tell a history whose own repair was unfinished: it
+  named that one too. Nothing else writes it. When the index asks for others, or a
+  history has no name, `CatalystIndexFilterChanged` fires and the index goes
+  on walking and serving, but the blocks it had already read can lack logs.
+  The release that changes a filter says which of these applies:
+  - *Rebuild*. Request it as above. It writes the name. But a contract older
+    than the others also moves the block where the walk starts. The request
+    above is then refused, which stops the index, and a cursor that has read
+    nothing walks but never publishes. Name the earlier start in the request:
+
+    ```sql
+    UPDATE shop.chain_cursor SET start_block = <start block>,
+           last_block = CASE WHEN last_block < start_block THEN <start block> - 1 ELSE last_block END,
+           rebuild_requested_at = timezone('UTC', now()),
+           folded_block = NULL, folded_at = NULL, owner_generation = owner_generation + 1
+     WHERE indexer = '<indexer>' AND network = '<network>';
+    ```
+
+    `<start block>` is the first block of the index in that release, or the
+    node's `MARKETPLACE_INDEX_START_BLOCK_ETHEREUM` or `_MATIC`. A refused request
+    names it in `quarantine_reason`. This statement also replaces that request:
+    after a refusal, send it again with that block. Do not use *Revalidate*,
+    which keeps the refused start. Do not name a later start either, because
+    the rows before it stay.
+  - *Repair*. A repair that reads the missing logs does not write the name.
+    The release writes it once its repairs cover the whole difference: every
+    added contract and topic, from the first block of the index in that release
+    to the last block already read. That first block can be earlier than the
+    cursor's start, so the write moves the start too. With a late start, a
+    reorg recovery that goes back to it would stop the publication:
+
+    ```sql
+    UPDATE shop.chain_cursor SET filter = '<new name>', start_block = LEAST(start_block, <start block>)
+     WHERE indexer = '<indexer>' AND network = '<network>' AND filter = '<old name>';
+    ```
+
+  - *Only fewer contracts or topics*. The history lacks nothing. Write the
+    name with no rebuild:
+
+    ```sql
+    UPDATE shop.chain_cursor SET filter = '<new name>'
+     WHERE indexer = '<indexer>' AND network = '<network>' AND filter = '<old name>';
+    ```
+
+  The error in the log of the index gives both names, `stored` and `filter`.
+  Naming the old one keeps the write from covering another change.
+
+  A history has no name when a binary from before the column created its row
+  after the step, or when the step could not tell how it was read: no chain
+  was bound to the cursor, or it was the legacy Sepolia trade cursor, which has
+  its own procedure below. Request a rebuild. If you know that the history was
+  read with the contracts and topics of the running release, write the name
+  with `filter IS NULL` as the condition.
+  Contracts found while walking (the collections) are not part of the name.
+  The name does not see a rollback: if a release that asks for fewer logs ran
+  after the rebuild, request another one once the newer release is back.
 
 - *Rebuild a quarantined legacy Sepolia trade cursor*. Use this when the
   legacy V2-start cursor was quarantined and Revalidate cannot prove its

@@ -12749,6 +12749,9 @@ mod supervisor {
         fn start_block(&self) -> u64 {
             self.inner().start_block()
         }
+        fn fixed_reads(&self) -> Vec<chain_walk::FixedRead> {
+            self.inner().fixed_reads()
+        }
         async fn groups(
             &self,
             pool: &PgPool,
@@ -17623,6 +17626,236 @@ mod recovery {
         db.drop().await;
     }
 
+    /// A cursor keeps the filter its history was read with, or that nobody
+    /// recorded one, while the index goes on serving. A rebuild, which reads
+    /// it all again, changes it.
+    #[tokio::test]
+    async fn a_cursor_names_the_filter_its_history_was_read_with() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let (_, url) = chain_of(1_000, vec![], 10_000).await;
+        let st = state_over(db.pool.clone(), &url, index_settings(1_000, 10), false);
+        let filter = || async {
+            sqlx::query_scalar::<_, Option<String>>("SELECT filter FROM shop.chain_cursor")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap()
+        };
+        let set = |change: &'static str| {
+            let pool = db.pool.clone();
+            async move {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "UPDATE shop.chain_cursor SET {change}"
+                )))
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+        let current = Some(chain_walk::filter_id(&MANA));
+        assert!(publish(&st, &url, &MANA).await.published);
+        assert_eq!(filter().await, current);
+
+        set("filter = 'another'").await;
+        assert!(publish(&st, &url, &MANA).await.published);
+        assert_eq!(filter().await.as_deref(), Some("another"));
+
+        set("rebuild_requested_at = timezone('UTC', now())").await;
+        assert!(pass(&st, &url, &MANA).await.rebuilt);
+        assert_eq!(filter().await, current);
+
+        assert!(publish(&st, &url, &MANA).await.published);
+        set("filter = NULL").await;
+        assert!(publish(&st, &url, &MANA).await.published);
+        assert_eq!(filter().await, None);
+        db.drop().await;
+    }
+
+    /// Taking a cursor names the current filter only when nothing was read
+    /// with another one, and never for a cursor that starts after the index.
+    #[tokio::test]
+    async fn only_a_cursor_that_read_nothing_takes_the_current_filter() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let current = chain_walk::filter_id(&MANA);
+        for (start, last, stored, expected) in [
+            (0_i64, -1_i64, None, Some(current.as_str())),
+            (0, -1, Some("another"), Some(current.as_str())),
+            (0, 0, None, None),
+            (0, 0, Some("another"), Some("another")),
+            (5, 4, None, None),
+        ] {
+            sqlx::query(
+                "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, full_history, chain_id, filter) \
+                 VALUES ('mana_transfers', 'matic', $1, $2, true, 137, $3) \
+                 ON CONFLICT (indexer, network) DO UPDATE SET start_block = $1, last_block = $2, filter = $3",
+            )
+            .bind(start)
+            .bind(last)
+            .bind(stored)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+            chain_walk::test_owner(&db.pool, &MANA, &IndexSettings::default()).await;
+            let named: Option<String> = sqlx::query_scalar("SELECT filter FROM shop.chain_cursor")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+            assert_eq!(named.as_deref(), expected, "{start} {last} {stored:?}");
+        }
+        db.drop().await;
+    }
+
+    /// A cursor that read nothing says whether it covers the index that takes
+    /// it: a later release can begin at an older block than the cursor does.
+    #[tokio::test]
+    async fn an_unread_cursor_has_a_full_history_only_from_the_first_block() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let mut conn = db.pool.acquire().await.unwrap();
+        // Each claim: the job's start, the index's first block, and the row
+        // it leaves: its start, whether that is the whole history, its filter.
+        for (start, first, filter, expected) in [
+            (300, 300, "from 300", (300_i64, true, "from 300")),
+            (300, 100, "from 100", (300, false, "from 100")),
+            (100, 100, "all of 100", (300, false, "from 100")),
+            (300, 300, "from 300", (300, true, "from 300")),
+        ] {
+            chain_walk::claim(
+                &mut conn,
+                "mana_transfers",
+                ChainNet::Matic,
+                start,
+                first,
+                137,
+                filter,
+            )
+            .await
+            .unwrap();
+            let row: (i64, bool, String) =
+                sqlx::query_as("SELECT start_block, full_history, filter FROM shop.chain_cursor")
+                    .fetch_one(&mut *conn)
+                    .await
+                    .unwrap();
+            assert_eq!((row.0, row.1, row.2.as_str()), expected);
+        }
+        // A history that was read keeps what it recorded.
+        sqlx::query("UPDATE shop.chain_cursor SET last_block = 400")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        chain_walk::claim(
+            &mut conn,
+            "mana_transfers",
+            ChainNet::Matic,
+            300,
+            100,
+            137,
+            "from 100",
+        )
+        .await
+        .unwrap();
+        let kept: (bool, String) =
+            sqlx::query_as("SELECT full_history, filter FROM shop.chain_cursor")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        assert_eq!(kept, (true, "from 300".to_owned()));
+        drop(conn);
+        db.drop().await;
+    }
+
+    /// A recovery that keeps a point keeps the filter its history was read
+    /// with. One that keeps none reads it all again, with the current one.
+    #[tokio::test]
+    async fn a_recovery_names_the_filter_only_when_it_reads_everything_again() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let (chain, url) = chain_of(1_000, vec![], 10_000).await;
+        let st = state_over(db.pool.clone(), &url, index_settings(100, 100), false);
+        assert!(publish(&st, &url, &MANA).await.published);
+        let current = Some(chain_walk::filter_id(&MANA));
+        let another = Some("another".to_owned());
+        // The last cursor starts after the index does.
+        for (stored, start, fork, to, expected) in [
+            (&another, 0_i64, 550, 499, &another),
+            (&None, 0, 450, 399, &None),
+            (&another, 0, 50, -1, &current),
+            (&another, 10, 40, 9, &another),
+        ] {
+            sqlx::query("UPDATE shop.chain_cursor SET filter = $1, start_block = $2")
+                .bind(stored)
+                .bind(start)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            chain.fork(fork, 0xee - u8::try_from(fork / 50).unwrap(), vec![]);
+            let rewound = pass(&st, &url, &MANA).await;
+            assert_eq!(rewound.reorg_rewound_to, Some(to), "{rewound:?}");
+            let named: Option<String> = sqlx::query_scalar("SELECT filter FROM shop.chain_cursor")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+            assert_eq!(&named, expected, "rewound to {to}");
+            // A cursor left with no history of its own start publishes nothing.
+            assert_eq!(publish(&st, &url, &MANA).await.published, start == 0);
+        }
+        db.drop().await;
+    }
+
+    /// The job keeps its claim through a recovery, so the recovery itself says
+    /// whether the cursor it leaves with nothing read covers the index.
+    #[tokio::test]
+    async fn a_late_start_read_again_under_one_claim_publishes_nothing() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let (chain, url) = chain_of(1_000, vec![], 10_000).await;
+        let st = state_over(db.pool.clone(), &url, index_settings(100, 100), false);
+        assert!(publish(&st, &url, &MANA).await.published);
+        // Read whole by a release whose index began at block 10.
+        sqlx::query("UPDATE shop.chain_cursor SET start_block = 10, filter = 'another'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let rpc = chain_walk::RpcSource::new(Rpc::at(&st.http, &url));
+        let holdings = chain_walk::Holdings::default();
+        let job = || {
+            let settings = &st.settings.market.indexes;
+            chain_walk::job_pass(
+                &db.pool,
+                &rpc,
+                &MANA,
+                settings,
+                &holdings,
+                None,
+                None,
+                &|_| {},
+            )
+        };
+        assert!(job().await.unwrap().published);
+        chain.fork(40, 0xee, vec![]);
+        let logs = crate::market::tests::support::Logs::capture();
+        assert_eq!(job().await.unwrap().reorg_rewound_to, Some(9));
+        let logged = logs.take();
+        assert!(
+            logged.contains("ERROR") && logged.contains("it publishes nothing until a rebuild"),
+            "{logged}"
+        );
+        assert!(!job().await.unwrap().published);
+        let row: (i64, bool, String) =
+            sqlx::query_as("SELECT last_block, full_history, filter FROM shop.chain_cursor")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(row, (998, false, "another".to_owned()));
+        db.drop().await;
+    }
+
     /// Each projection keeps its newest 64 points, and an operator's rebuild
     /// drops them all with the history.
     #[tokio::test]
@@ -20088,6 +20321,7 @@ mod sale_refold;
 
 mod cancelled_trades;
 mod conformance;
+mod filters;
 mod historical_routes;
 mod replay;
 mod royalties;

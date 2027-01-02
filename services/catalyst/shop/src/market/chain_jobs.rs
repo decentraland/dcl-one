@@ -2656,6 +2656,9 @@ mod tests {
         ) -> anyhow::Result<Vec<chain_walk::LogGroup>> {
             unreachable!("never walked")
         }
+        fn fixed_reads(&self) -> Vec<chain_walk::FixedRead> {
+            Vec::new()
+        }
         async fn write(
             &self,
             _: &mut sqlx::PgConnection,

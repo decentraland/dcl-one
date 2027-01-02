@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 
 use super::casts::{self, RowCount};
-use super::chain_walk::{self, ChainIndex, ChainNet, INDEXER_SALES, LogGroup};
+use super::chain_walk::{self, ChainIndex, ChainNet, FixedRead, INDEXER_SALES, LogGroup};
 use super::chain_walk::{topic_address, topic_u256};
 use super::nft_index::{self, DecodeError};
 use crate::chain_index::rpc::{Rpc, RpcLog};
@@ -573,6 +573,14 @@ pub async fn fold_in(
     Ok(bids)
 }
 
+fn issue_topics() -> Value {
+    json!([[TOPIC_ISSUE]])
+}
+
+fn bid_topics() -> Value {
+    json!([[TOPIC_BID_CREATED, TOPIC_BID_ACCEPTED, TOPIC_BID_CANCELLED]])
+}
+
 /// Polygon's side of the walk: the mirrored collections' Issue logs (the
 /// address set is time-bounded like the nft walk's; a collection the mirror
 /// reports late has no store sale before its approval, so no backfill lane)
@@ -607,6 +615,22 @@ impl ChainIndex for SalesIndex {
         }
     }
 
+    fn fixed_reads(&self) -> Vec<FixedRead> {
+        let start = self.start_block();
+        let mut reads = vec![FixedRead::new(self.bid, self.bid_start, bid_topics())];
+        if let Some(venues) = self.polygon {
+            reads.push(FixedRead::new("$collections", start, issue_topics()));
+            reads.push(FixedRead::new(venues.store, start, json!([[TOPIC_BOUGHT]])));
+        }
+        if self.chain == POLYGON.chain {
+            reads.extend(FixedRead::group(
+                super::sale_terms::group(self.net()),
+                start,
+            ));
+        }
+        reads
+    }
+
     async fn groups(
         &self,
         pool: &PgPool,
@@ -635,7 +659,7 @@ impl ChainIndex for SalesIndex {
             if !collections.is_empty() {
                 groups.push(LogGroup {
                     addresses: collections,
-                    topics: json!([[TOPIC_ISSUE]]),
+                    topics: issue_topics(),
                 });
             }
             // The store's Bought prices the mints of its transaction.
@@ -647,7 +671,7 @@ impl ChainIndex for SalesIndex {
         if to >= self.bid_start {
             groups.push(LogGroup {
                 addresses: vec![self.bid.to_string()],
-                topics: json!([[TOPIC_BID_CREATED, TOPIC_BID_ACCEPTED, TOPIC_BID_CANCELLED]]),
+                topics: bid_topics(),
             });
         }
         if self.chain == POLYGON.chain {

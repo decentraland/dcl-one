@@ -2,7 +2,11 @@
 use crate::chain_index::observation;
 use crate::land_authz;
 use crate::shared::casts::ApproxF64;
-use crate::shop::market::{MarketplaceState, chain_jobs, chain_walk::ChainNet, mirrors, trades};
+use crate::shop::market::{
+    MarketplaceState, chain_jobs,
+    chain_walk::{self, ChainNet},
+    mirrors, trades,
+};
 use chrono::{NaiveDateTime, Utc};
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
@@ -68,6 +72,12 @@ const QUARANTINED: dcl_metrics::GaugeFamily<2> = dcl_metrics::GaugeFamily::new(
     None,
     &["source", "network"],
 );
+const FILTER_CHANGED: dcl_metrics::GaugeFamily<2> = dcl_metrics::GaugeFamily::new(
+    "catalyst_index_filter_changed",
+    "Whether the history was read with other contracts or topics than the index asks for, or with ones not recorded.",
+    None,
+    &["source", "network"],
+);
 const MIRROR_AGE_LIMIT_SECONDS: dcl_metrics::GaugeFamily<2> = dcl_metrics::GaugeFamily::new(
     "catalyst_index_mirror_age_limit_seconds",
     "Configured mirror freshness threshold.",
@@ -103,6 +113,7 @@ pub(super) const FAMILIES: &[dcl_metrics::Descriptor] = &[
     FOLDED_BLOCK.descriptor,
     FOLD_AGE_SECONDS.descriptor,
     QUARANTINED.descriptor,
+    FILTER_CHANGED.descriptor,
     MIRROR_AGE_LIMIT_SECONDS.descriptor,
     MIRROR_AGE_SECONDS.descriptor,
     MIRROR_PAGES.descriptor,
@@ -129,6 +140,8 @@ struct CursorTarget {
     stop_block: Option<u64>,
     chain_id: u64,
     lag_limit: u64,
+    /// The filter this build reads with; `None` where none is recorded.
+    filter: Option<String>,
 }
 
 struct MirrorTarget {
@@ -206,6 +219,7 @@ impl Monitor {
                     stop_block: settings.stop_block(net),
                     chain_id,
                     lag_limit: net.confirmations() + net.publish_lag(),
+                    filter: Some(chain_walk::filter_id(index.as_ref())),
                 });
             }
         }
@@ -226,6 +240,7 @@ impl Monitor {
                 lag_limit: land
                     .confirmations
                     .saturating_add(land_authz::indexer::HEAD_LAG_BLOCKS),
+                filter: None,
             });
         }
         let settings = &market.settings;
@@ -276,6 +291,8 @@ struct Cursor {
     folded_block: Option<i64>,
     folded_at: Option<NaiveDateTime>,
     quarantined: bool,
+    filter: Option<String>,
+    has_history: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -300,9 +317,9 @@ impl Monitor {
         let started = Instant::now();
         let cursors = sqlx::query_as::<_, Cursor>(
             "SELECT indexer AS source, network, last_block, folded_block, folded_at, chain_id, full_history,
-                    quarantined_at IS NOT NULL AS quarantined FROM shop.chain_cursor
+                    quarantined_at IS NOT NULL AS quarantined, filter, last_block >= start_block AS has_history FROM shop.chain_cursor
              UNION ALL SELECT 'land_authz', network, last_block, folded_block, folded_at,
-                    NULL::bigint, full_replay_started, false FROM land_authz.index_cursor WHERE land_registry = $1 AND estate_registry = $2",
+                    NULL::bigint, full_replay_started, false, NULL::text, false FROM land_authz.index_cursor WHERE land_registry = $1 AND estate_registry = $2",
         )
         .bind(&self.land_registry).bind(&self.estate_registry)
         .fetch_all(pool)
@@ -415,6 +432,14 @@ impl CursorTarget {
             QUARANTINED,
             row.map_or(f64::NAN, |r| f64::from(r.quarantined)),
         );
+        if let Some(filter) = &self.filter {
+            t.set(
+                FILTER_CHANGED,
+                row.map_or(f64::NAN, |r| {
+                    f64::from(r.has_history && r.filter.as_ref() != Some(filter))
+                }),
+            );
+        }
     }
 }
 
@@ -598,6 +623,9 @@ mod tests {
         );
         assert!(!incomplete.contains("source=\"rentals\""));
         assert!(!incomplete.contains("source=\"committee\""));
+        let nft_filter = chain_walk::filter_id(&crate::shop::market::nft_index::NftIndex::new(
+            ChainNet::Ethereum,
+        ));
         monitor.sample(&pool).await.unwrap();
         let text = handle.render();
         assert_eq!(gauge(&text, "lag_blocks", "nft", "ethereum"), 12.0);
@@ -614,6 +642,29 @@ mod tests {
         assert_eq!(gauge(&text, "source_observed", "sales", "matic"), 0.0);
         assert!(gauge(&text, "mirror_age_seconds", "items", "ethereum") >= 3600.0);
         assert_eq!(gauge(&text, "mirror_pages", "items", "ethereum"), 7.0);
+        // A history read with a filter nobody recorded, with another and with
+        // this one's; then a cursor that has read nothing.
+        assert_eq!(gauge(&text, "filter_changed", "nft", "ethereum"), 1.0);
+        assert!(gauge(&text, "filter_changed", "sales", "matic").is_nan());
+        assert!(!text.contains("filter_changed{source=\"land_authz\""));
+        for (filter, start, changed) in [
+            (Some("another"), 0_i64, 1.0),
+            (Some(nft_filter.as_str()), 0, 0.0),
+            (None, 89, 0.0),
+            (None, 0, 1.0),
+        ] {
+            sqlx::query(
+                "UPDATE shop.chain_cursor SET filter = $1, start_block = $2 WHERE indexer = 'nft'",
+            )
+            .bind(filter)
+            .bind(start)
+            .execute(&pool)
+            .await
+            .unwrap();
+            monitor.sample(&pool).await.unwrap();
+            let read = gauge(&handle.render(), "filter_changed", "nft", "ethereum");
+            assert_eq!(read, changed);
+        }
         // Mixed rollout: the cursor and mirror advance before the head table exists.
         sqlx::query("ALTER TABLE meta.index_head RENAME TO pending_head")
             .execute(&pool)

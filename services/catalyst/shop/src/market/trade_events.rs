@@ -51,7 +51,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Row};
 
 use super::casts::{self, RowCount};
-use super::chain_walk::{self, ChainIndex, ChainNet, INDEXER_TRADE_EVENTS, LogGroup};
+use super::chain_walk::{self, ChainIndex, ChainNet, FixedRead, INDEXER_TRADE_EVENTS, LogGroup};
 use super::listings::{
     self, OffChainMarketplace, TradeAssetInput, TradeChecksInput, TradeCreation,
 };
@@ -855,6 +855,13 @@ impl ChainIndex for TradeEventsIndex {
             .map(|(_, b, _)| *b)
             .min()
             .unwrap_or(0)
+    }
+
+    fn fixed_reads(&self) -> Vec<FixedRead> {
+        deployments(self.chain_id)
+            .iter()
+            .map(|(contract, from, _)| FixedRead::new(contract, *from, json!([ALL_TOPICS])))
+            .collect()
     }
 
     async fn groups(

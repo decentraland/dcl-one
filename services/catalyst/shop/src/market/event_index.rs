@@ -13,7 +13,7 @@ use anyhow::{Context, ensure};
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 
-use super::chain_walk::{ChainIndex, ChainNet, LogGroup, LogSource, Owner};
+use super::chain_walk::{ChainIndex, ChainNet, FixedRead, LogGroup, LogSource, Owner};
 use crate::chain_index::rpc::{RpcLog, hex_to_i64};
 
 /// A fixed deployment. Networks can have multiple chain IDs.
@@ -84,6 +84,10 @@ impl<P: EventProjection> ChainIndex for P {
 
     fn start_block(&self) -> u64 {
         self.deployment().start_block
+    }
+
+    fn fixed_reads(&self) -> Vec<FixedRead> {
+        FixedRead::group(self.filter(), self.deployment().start_block).collect()
     }
 
     async fn groups(

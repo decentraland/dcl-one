@@ -70,7 +70,9 @@ chain history. Keep a clean replay of the final branch as the reference.
 For a changed projection, exercise both a normal pass and a restart with
 work still pending. Include a matching event before the prior cursor
 when widening a filter. Reusing the cursor is unsafe until the writer
-has covered that history.
+has covered that history. `a_changed_filter_needs_a_plan_for_the_blocks_already_read`
+fails when an index asks for other contracts or topics. Update it together
+with the rebuild or the repair that reads the old blocks.
 
 | Observation point | Required result |
 | --- | --- |

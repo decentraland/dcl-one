@@ -100,6 +100,13 @@ Check provider batch refusals, provider latency and the oldest unread receipt
 in `shop.sale_execution`. Receipt collection precedes the publication transaction.
 The counter covers work from cancelled and rolled-back folds.
 
+`CatalystIndexFilterChanged` warns when the running release asks the chain for
+other contracts or topics than the history was read with, or when the cursor
+does not record what it was read with. The index keeps serving, but the blocks
+it read before can lack logs. A cursor that has read nothing does not warn.
+Follow
+[A changed filter](../../DATABASE.md#market-chain-index-cursors).
+
 An unavailable height or age is `NaN`. A configured source with no row or
 usable head, including an enabled index missing its RPC, sets
 `catalyst_index_source_observed` to zero. LAND checks the configured

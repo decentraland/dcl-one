@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Row};
 
 use crate::chain_index::rpc::RpcLog;
-use crate::market::chain_walk::{self, ChainIndex, ChainNet, LogGroup};
+use crate::market::chain_walk::{self, ChainIndex, ChainNet, FixedRead, LogGroup};
 
 pub const INDEXER_RENTALS: &str = "rentals";
 
@@ -811,6 +811,10 @@ impl ChainIndex for RentalsIndex {
 
     fn start_block(&self) -> u64 {
         self.start
+    }
+
+    fn fixed_reads(&self) -> Vec<FixedRead> {
+        vec![FixedRead::new(&self.venue, self.start, json!([ALL_TOPICS]))]
     }
 
     async fn groups(

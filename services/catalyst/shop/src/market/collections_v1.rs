@@ -50,7 +50,9 @@ use dcl_metrics::{Descriptor, GaugeFamily};
 use serde_json::json;
 use sqlx::{PgConnection, PgPool, Row};
 
-use super::chain_walk::{self, ChainIndex, ChainNet, INDEXER_COLLECTIONS, LogGroup, Owner};
+use super::chain_walk::{
+    self, ChainIndex, ChainNet, FixedRead, INDEXER_COLLECTIONS, LogGroup, Owner,
+};
 use super::collections_fold::{CollectionRow, IMAGE_BASE, ItemRow};
 use super::collections_index::{
     CollectionEvent, KIND_ADD_ITEM, KIND_ISSUE, KIND_OWNERSHIP_TRANSFERRED, address, insert_events,
@@ -496,6 +498,10 @@ impl ChainIndex for CollectionsV1Index {
     /// one rebuilds the rows again.
     fn abandon(&self) {
         self.rebuilt.store(false, Ordering::SeqCst);
+    }
+
+    fn fixed_reads(&self) -> Vec<FixedRead> {
+        FixedRead::group(group(), START_BLOCK).collect()
     }
 
     async fn groups(
