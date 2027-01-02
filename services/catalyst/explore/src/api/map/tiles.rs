@@ -62,6 +62,7 @@ pub enum TileType {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "map/"))]
+#[cfg_attr(test, derive(PartialEq))]
 pub struct RentalPeriod {
     #[serde(rename = "minDays")]
     #[cfg_attr(feature = "ts", ts(type = "number"))]
@@ -75,6 +76,7 @@ pub struct RentalPeriod {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "map/"))]
+#[cfg_attr(test, derive(PartialEq))]
 pub struct TileRentalListing {
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub expiration: i64,
@@ -107,6 +109,7 @@ fn numeric_str_gt(a: &str, b: &str) -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "map/"))]
+#[cfg_attr(test, derive(PartialEq))]
 pub struct Tile {
     pub id: String,
     pub x: i32,
