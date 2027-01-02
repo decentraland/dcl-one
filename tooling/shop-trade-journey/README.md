@@ -1153,4 +1153,4 @@ runs with and without a browser, and each call has its own limit.
 | `approve` on MANA, 0 for the Store | UC-21a | 67,440 | 89,250 | 100,000 |
 | `approve` on MANA, 0 for the marketplace | UC-21a | 50,340 | 72,150 | 80,000 |
 | `setApprovalForAll` on the collection, off | UC-21a | 73,753 | 79,220 | 90,000 |
-| `setMinters` on the collection, for the marketplace | UC-22a | not measured | not measured | 130,000, provisional |
+| `setMinters` on the collection, for the marketplace | UC-22a | 100,113 | 101,608 | 110,000 |

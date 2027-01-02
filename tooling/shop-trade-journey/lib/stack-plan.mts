@@ -16,8 +16,7 @@ const handover = Object.freeze([step("a", "transfer", transferCap)]);
 const cart = Object.freeze([step("a", "buy", cartCap)]);
 const creditItem = Object.freeze([step("a", "credits", 530_000n, true)]), creditCart = Object.freeze([step("a", "credits", 730_000n, true)]);
 const revocation = Object.freeze([step("a", "revoke-store", storeOffCap), step("a", "revoke-market", marketOffCap), step("a", "revoke-items", itemsOffCap)]);
-// The first cap is provisional. It follows the rule above once the local proof has measured the call.
-const firstSale = Object.freeze([step("a", "open-sales", 130_000n), step("a", "sell-new", 0n)]);
+const firstSale = Object.freeze([step("a", "open-sales", 110_000n), step("a", "sell-new", 0n)]);
 const withdrawal = Object.freeze([step("b", "offer", 0n), step("b", "withdraw", cancelCap, true)]);
 
 // `trades` is the exact number that the Shop's book holds at the end, and `publications` how often the indexes are
