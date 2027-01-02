@@ -2,13 +2,13 @@ function step<A extends string>(actor: "a" | "b", action: A, cap: bigint, packed
   return Object.freeze({ actor, action, cap, packed });
 }
 
-// The relay adds about 7% to its gas estimate. These caps are the most it may sign for.
-const permissionCap = 130_000n, cancelCap = 160_000n;
+// Measured on the local fork: the relay's largest request plus 5%, rounded up to the next 10,000. The README has the numbers.
+const itemsCap = 110_000n, manaCap = 120_000n, cancelCap = 120_000n;
 const purchase = Object.freeze([step("b", "store", 130_000n), step("b", "buy", 460_000n)]);
 const resale = Object.freeze([step("a", "listing", 0n), step("b", "resale", 450_000n, true)]);
 const bid = Object.freeze([step("b", "offer", 0n), step("a", "accept", 450_000n, true)]);
-const firstListing = Object.freeze([step("b", "permit-items", permissionCap), step("b", "listing", 0n)]);
-const firstOffer = Object.freeze([step("a", "permit-mana", permissionCap), step("a", "offer", 0n)]);
+const firstListing = Object.freeze([step("b", "permit-items", itemsCap), step("b", "listing", 0n)]);
+const firstOffer = Object.freeze([step("a", "permit-mana", manaCap), step("a", "offer", 0n)]);
 const reprice = Object.freeze([step("a", "listing", 0n), step("a", "remove", cancelCap, true), step("a", "reprice", 0n)]);
 const removal = Object.freeze([step("a", "listing", 0n), step("a", "remove", cancelCap, true)]);
 const withdrawal = Object.freeze([step("b", "offer", 0n), step("b", "withdraw", cancelCap, true)]);

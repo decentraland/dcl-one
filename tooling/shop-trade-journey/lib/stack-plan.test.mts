@@ -22,13 +22,13 @@ test("the launcher owns the immutable signers and limits for each supported plan
 });
 
 test("each trade case declares its exact steps, trades and publications", () => {
-  const permit = 130_000n, cancel = 160_000n;
+  const items = 110_000n, mana = 120_000n, cancel = 120_000n;
   const plans = {
     "UC-11b": [["a", "listing", 0n, false], ["b", "resale", 450_000n, true]],
-    "UC-13a": [["b", "permit-items", permit, false], ["b", "listing", 0n, false]],
+    "UC-13a": [["b", "permit-items", items, false], ["b", "listing", 0n, false]],
     "UC-14a": [["a", "listing", 0n, false], ["a", "remove", cancel, true], ["a", "reprice", 0n, false]],
     "UC-15a": [["a", "listing", 0n, false], ["a", "remove", cancel, true]],
-    "UC-16a": [["a", "permit-mana", permit, false], ["a", "offer", 0n, false]],
+    "UC-16a": [["a", "permit-mana", mana, false], ["a", "offer", 0n, false]],
     "UC-17a": [["b", "offer", 0n, false], ["b", "withdraw", cancel, true]],
     "UC-18a": [["b", "offer", 0n, false], ["a", "accept", 450_000n, true]],
   };

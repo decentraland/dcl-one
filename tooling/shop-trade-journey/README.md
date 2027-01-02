@@ -1074,3 +1074,12 @@ hash and clock checkpoints.
 The single packed call has a ceiling of 450,000 gas at up to 1.25 gwei.
 This adds 5% to the largest request and rounds up to the next 10,000 for
 variation in calldata and gas estimates. A higher request stops the proof.
+
+The other calls use the same rule. Each limit comes from the largest request among the
+runs with and without a browser, and each call has its own limit.
+
+| Call | Cases | Gas used | Largest request | Gas ceiling |
+| --- | --- | ---: | ---: | ---: |
+| `setApprovalForAll` on the collection | UC-13a | 95,665 | 97,038 | 110,000 |
+| `approve` on MANA, for exactly 1 MANA | UC-16a | 89,412 | 106,694 | 120,000 |
+| `cancelSignature` on MarketplaceV5 | UC-14a, UC-15a, UC-17a | 106,487 | 106,598 | 120,000 |

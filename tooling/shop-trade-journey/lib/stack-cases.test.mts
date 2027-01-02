@@ -35,8 +35,8 @@ const ids = ["UC-13a", "UC-14a", "UC-15a", "UC-16a", "UC-17a"] as const;
 for (const id of ["UC-13a", "UC-16a"] as const) test(id + " relays only its one exact permission", async () => {
   const signer = fresh(), other = fresh(), relay = fresh(), collection = fresh().address;
   const order = { ...terms(signer.address, collection), other: other.address, token: "1", id };
-  const call = permission(order), items = id === "UC-13a";
-  assert.equal(call.target, items ? collection : mana);
+  const call = permission(order), items = id === "UC-13a", cap = items ? 110_000n : 120_000n;
+  assert.deepEqual([call.target, call.cap, call.packed], [items ? collection : mana, cap, false]);
   assert.equal(call.data, items ? encodeFunctionData({ abi: CALLS, functionName: "setApprovalForAll", args: [market, true] })
     : encodeFunctionData({ abi: CALLS, functionName: "approve", args: [market, one] }));
   const wrong = items ? [
@@ -45,10 +45,10 @@ for (const id of ["UC-13a", "UC-16a"] as const) test(id + " relays only its one 
   ] : [one + 1n, one - 1n, maxUint256].map(amount => encodeFunctionData({ abi: CALLS, functionName: "approve", args: [market, amount] }));
   for (const data of wrong) await assert.rejects(call.check(data));
   const sig = await signer.signTypedData(call.typed as never);
-  const make = (data: Hex, limit = 130_000n, packed = false, to = call.target) => relay.signTransaction({ type: "eip1559", chainId: 80002, nonce: 0,
+  const make = (data: Hex, limit = cap, packed = false, to = call.target) => relay.signTransaction({ type: "eip1559", chainId: 80002, nonce: 0,
     gas: limit, maxFeePerGas: fee, maxPriorityFeePerGas: fee, to, data: relayData(signer.address, data, sig, packed) });
   assert.ok((await inspectRelay(await make(call.data), relay.address, 0, sig, call)).hash);
-  for (const raw of [await make(call.data, 130_001n), await make(call.data, 130_000n, true), await make(call.data, 130_000n, false, market), await make(wrong[0])])
+  for (const raw of [await make(call.data, cap + 1n), await make(call.data, cap, true), await make(call.data, cap, false, market), await make(wrong[0])])
     await assert.rejects(inspectRelay(raw, relay.address, 0, sig, call));
   const log = (to: Hex, topic: Hex, operator: Hex, data: Hex) => ({ address: to, topics: [topic, pad(signer.address), pad(operator)], data });
   const good = log(call.target, items ? events.items : events.mana, market, word(items ? 1n : one));
@@ -92,7 +92,7 @@ for (const id of ["UC-14a", "UC-15a", "UC-17a"] as const) test(id + " relays onl
   const { call, post, draft } = await make(1n), another = await make(2n);
   const decoded = decodeFunctionData({ abi: CALLS, data: call.data });
   assert.ok(decoded.functionName === "cancelSignature" && decoded.args[0].length === 1);
-  assert.deepEqual([call.target, call.cap, call.packed, call.account], [market, 160_000n, true, signer.address]);
+  assert.deepEqual([call.target, call.cap, call.packed, call.account], [market, 120_000n, true, signer.address]);
   const [trade] = decoded.args[0];
   for (const bad of [another.call.data, encodeFunctionData({ abi: CALLS, functionName: "cancelSignature", args: [[trade, trade] as never] }),
     encodeFunctionData({ abi: CALLS, functionName: "accept", args: [[trade] as never] })]) await assert.rejects(call.check(bad));
@@ -100,8 +100,8 @@ for (const id of ["UC-14a", "UC-15a", "UC-17a"] as const) test(id + " relays onl
   const sig = await signer.signTypedData(call.typed as never);
   const raw = (limit: bigint) => relay.signTransaction({ type: "eip1559", chainId: 80002, nonce: 0, gas: limit, maxFeePerGas: fee,
     maxPriorityFeePerGas: fee, to: market, data: relayData(signer.address, call.data, sig, true) });
-  assert.ok(await inspectRelay(await raw(160_000n), relay.address, 0, sig, call));
-  await assert.rejects(inspectRelay(await raw(160_001n), relay.address, 0, sig, call));
+  assert.ok(await inspectRelay(await raw(120_000n), relay.address, 0, sig, call));
+  await assert.rejects(inspectRelay(await raw(120_001n), relay.address, 0, sig, call));
   const log = { address: market, topics: [events.cancelled, pad(signer.address), hashTypedData(draft.typed as never)], data: "0x" };
   const verify = (logs: unknown[]) => effect(logs as never, order, planFor(id)[1].action, call);
   verify([log]);
