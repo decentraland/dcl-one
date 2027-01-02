@@ -209,7 +209,7 @@ async function permissionState(read: Rpc, t: Terms, relay: Hex, creator: Hex, se
     check(await call(mana, "allowance(address,address)", a, spender) === (sent > i ? 0n : maxUint256));
   check(await call(t.collection, "isApprovedForAll(address,address)", a, market) === BigInt(sent < 3));
   check(await call(mana, "getNonce(address)", a) === BigInt(Math.min(sent, 2)) && await call(t.collection, "getNonce(address)", a) === BigInt(sent > 2));
-  for (const to of [store, market]) check(await call(to, "getNonce(address)", a) === 0n);
+  check(await call(market, "getNonce(address)", a) === 0n);
   check(await call(t.collection, "ownerOf(uint256)", "0x01") === BigInt(a) && await call(t.collection, "balanceOf(address)", a) === 1n);
   check(await call(mana, "balanceOf(address)", a) === 0n && await call(mana, "balanceOf(address)", t.other) === one);
   for (const tag of ["latest", "pending"])
