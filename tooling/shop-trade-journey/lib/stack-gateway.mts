@@ -147,7 +147,7 @@ export async function gateway(life: Lifetime, root: string, reads: number, api: 
     const url = req.url!, path = url.split("?")[0];
     if (gate && path === tradePath && req.method !== "GET") {
       try {
-        if (web || !local(req) || url !== tradePath || req.method !== "POST" ||
+        if ((web && !gate.browserTrade) || !local(req) || url !== tradePath || req.method !== "POST" ||
             req.headers["content-type"] !== "application/json" || Object.entries(req.headersDistinct).some(([k, v]) =>
               v?.length !== 1 || !/^(?:host|content-type|connection|content-length|transfer-encoding|x-identity-(?:timestamp|metadata|auth-chain-[0-2]))$/.test(k)))
           throw Error();
@@ -181,10 +181,11 @@ export async function gateway(life: Lifetime, root: string, reads: number, api: 
     }
     if (gate && path === relayPath) {
       try {
-        if (!local(req) || req.headers.origin !== (web ? origin : undefined) ||
+        const browser = web && !gate.browserTrade;
+        if (!local(req) || req.headers.origin !== (browser ? origin : undefined) ||
             req.method !== "POST" || url !== relayPath) throw Error();
         const data = await body(req);
-        return proxy(req, res, api, relayPath, { data, ticket: gate.admit(data), browser: web ? gate : undefined });
+        return proxy(req, res, api, relayPath, { data, ticket: gate.admit(data), browser: browser ? gate : undefined });
       } catch {
         gate.refuse();
         return void res.writeHead(403).end();

@@ -150,9 +150,10 @@ export function requireEmailStore(store: Awaited<ReturnType<typeof startStore>>)
 
 type Options = { cache: string; exclusions: string; revision: string };
 export async function startStore(opts: Options, life: Lifetime, proof = false, buying = false, simulated = false,
-    trade?: "UC-11b" | "UC-18a") {
+    trade?: "UC-11b" | "UC-18a", browserTrade = false) {
   if (Object.keys(opts).sort().join() !== "cache,exclusions,revision") throw Error("Invalid stack options");
   if (!opts.revision || opts.revision !== cleanRevision()) throw Error("Wrong stack revision");
+  if (browserTrade && !trade) throw Error("Missing browser trade");
   if (simulated && !buying) throw Error("Local purchase required");
   if (buying && !proof) throw Error("The purchase needs the guarded relay");
   if (trade !== undefined && (!proof || buying || !["UC-11b", "UC-18a"].includes(trade))) throw Error("Invalid local trade");
@@ -203,7 +204,7 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   let ticked = false;
   const publication = randomBytes(32).toString("hex");
   const gate = proof ? await writeGate(life, {
-    root, buyer, relay: relay.address, collection, buying, publication, verify, read: amoy.read,
+    root, buyer, relay: relay.address, collection, buying, browserTrade, publication, verify, read: amoy.read,
     trade: trade && slots && {
       bind: slots.bind,
       id: trade, seller: lane.actors.a, creator, deadline, ticket: passes[0].toString("hex"), firstPass: passes[1].toString("hex"),
@@ -231,7 +232,7 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   }
   Object.freeze(lane.actors);
   const store = Object.freeze({ root, lane: Object.freeze(lane), buyer, collection, verify,
-    inboxes: buying ? inboxes : undefined, amoy: amoy.read, sepolia: sepolia.read, gate, supply });
+    inboxes: buying || browserTrade ? inboxes : undefined, amoy: amoy.read, sepolia: sepolia.read, gate, supply });
   if (email) {
     emailStores.add(store);
     life.own(() => emailStores.delete(store));

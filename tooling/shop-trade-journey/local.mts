@@ -21,7 +21,8 @@ try {
     const client = id === "UC-01i" ? localClient() : undefined;
     const buying = id === "UC-01a" || !!client;
     if (client) console.log(localLabel, "with a local buyer and 1 local MANA. The staged 5 MANA check is separate.");
-    const trade = id === "--prove-11b" ? "UC-11b" : id === "--prove-18a" ? "UC-18a" : undefined;
+    const journey = id === "UC-11b" || id === "UC-18a" ? id : undefined;
+    const trade = journey ?? (id === "--prove-11b" ? "UC-11b" : id === "--prove-18a" ? "UC-18a" : undefined);
     const proof = id === "--prove-relay" || buying || !!trade;
     if ((!proof && id !== "UC-01h") || !exclusions || process.argv.length !== 6) throw Error();
     stage = "platform";
@@ -32,7 +33,7 @@ try {
     verifyBuilds(revision);
     console.log("Verified Sites and Shop at", revision);
     stage = "fork setup";
-    const store = await startStore({ revision, cache, exclusions }, life, proof, buying, !!client, trade);
+    const store = await startStore({ revision, cache, exclusions }, life, proof, buying, !!client, trade, !!journey);
     const reserved = trade ? createServer().listen(0, "127.0.0.1") : undefined;
     let gatewayPort = 0;
     if (reserved) {
@@ -88,7 +89,7 @@ try {
     db("psql", "-X", "-U", "forktest", "-h", store.root, "-d", "postgres", "-v", "ON_ERROR_STOP=1",
       "-c", 'CREATE COLLATION IF NOT EXISTS pg_catalog."en_US.utf8" (provider=libc, locale=\'en_US.UTF-8\')');
     const api = await start("Shop", [cwd + "services/catalyst/target/debug/examples/shop_local"], /^shop (\d+)$/, reads);
-    if (store.gate && !buying) {
+    if (store.gate && !buying && !journey) {
       stage = "guarded relay";
       if (reserved) await new Promise<void>(resolve => reserved.close(() => resolve()));
       const port = await gateway(life, store.root, reads, api, undefined, revision, store.gate, undefined, gatewayPort);
@@ -101,11 +102,12 @@ try {
     stage = "gateway";
     if (client) await serverLock(web);
     const local = client ? { store, signedIn: false, pictures: 0, refused: 0 } : undefined;
-    const port = await gateway(life, store.root, reads, api, web, revision, store.gate, local);
+    if (reserved) await new Promise<void>(resolve => reserved.close(() => resolve()));
+    const port = await gateway(life, store.root, reads, api, web, revision, store.gate, local, gatewayPort);
     stage = id;
     const login = client && local ? emailSession(local, port, client) : undefined;
     try {
-      await visit(life, store, port, step => { stage = id + " step " + step; }, login);
+      await visit(life, store, port, step => { stage = id + " step " + step; }, login, journey && { id: journey, api, revision });
     } finally {
       if (local) console.log("mainnet balance refused ×" + local.refused, "local thumbnail stand-in ×" + local.pictures);
     }

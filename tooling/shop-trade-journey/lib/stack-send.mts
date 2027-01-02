@@ -10,10 +10,10 @@ import {
   encodeFunctionData, keccak256, maxUint256, parseAbi, parseTransaction, recoverTransactionAddress,
   parseSignature, serializeTransaction, verifyTypedData, zeroHash, parseEventLogs, erc721Abi, zeroAddress, toHex,
 } from "viem";
-import { contracts, envelope, exactCall, one, relayData, type Terms } from "./amoy-intent.mts";
+import { contracts, envelope, exactCall, one, relayData, same, type Terms } from "./amoy-intent.mts";
 import { acceptance, movements, tradeState, type BoundOrder } from "./stack-accept.mts";
 import { royalties } from "./stack-store.mts";
-import { admission, readStored, tradePath, walletDraft } from "./stack-intent.mts";
+import { admission, readStored, tradePath, walletDraft, type TradePost } from "./stack-intent.mts";
 import { planFor, storeStep } from "./stack-plan.mts";
 import type { Lifetime } from "./stack-life.mts";
 import type { Rpc } from "./stack-store.mts";
@@ -31,7 +31,18 @@ function check(value: unknown): asserts value {
   if (!value) throw Error("Local relay proof refused");
 }
 
+export type TradeInput = { params: unknown[] } | { headers: Record<string, string>; body: unknown };
+type AfterPublication = (state: "open" | "sold") => Promise<void>;
+
+function message(input: TradeInput, signer: Hex) {
+  check("params" in input && Array.isArray(input.params) && input.params.length === 2);
+  const [actor, payload] = input.params;
+  check(typeof actor === "string" && signer.toLowerCase() === actor.toLowerCase() && typeof payload === "string");
+  return JSON.parse(payload);
+}
+
 type Lane = {
+  browserTrade?: boolean;
   trade?: {
     id: "UC-11b" | "UC-18a"; seller: PrivateKeyAccount; creator: Hex; ticket: string; firstPass: string; deadline: number;
     bind(signer: Hex, digest: Hex, salt: Hex): BoundOrder;
@@ -292,7 +303,10 @@ export async function writeGate(life: Lifetime, lane: Lane) {
   const bound = server.address();
   check(bound && typeof bound !== "string");
   const relay: { hash: Hex }[] = [];
-  async function runTrade(port: number, api: number, ca: Buffer) {
+  // A browser resumes the same proof four times, once for each signature and its corresponding POST.
+  async function* runTrade(port: number, api: number, ca: Buffer, page?: { first: TradeInput; notices: AfterPublication }):
+      AsyncGenerator<Hex | Record<string, unknown>, Record<string, unknown>, TradeInput> {
+    check(!!page === !!lane.browserTrade);
     check(trade && order);
     phase = "checking trade";
     const book = (await exchange(port, ca)).amoy as Record<string, string>;
@@ -309,19 +323,31 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     terms.marketIndex = marketIndex;
     await lane.verify();
     live("checking trade");
-    const now = Math.floor(Date.now() / 1000);
-    const draft = walletDraft(terms, create.action === "listing" ? "list" : "offer", String(now), toHex(randomBytes(32)), trade.deadline);
-    draft.check(draft.typed);
+    const request = page && message(page.first, signer.address);
+    const effective = page ? request.message.checks.effective : String(Math.floor(Date.now() / 1000));
+    const salt = page ? request.message.checks.salt : toHex(randomBytes(32));
+    const draft = walletDraft(terms, create.action === "listing" ? "list" : "offer", effective, salt, trade.deadline);
+    if (page) {
+      const { EIP712Domain } = envelope(terms, "market", "0x", true).types;
+      same(request, { ...draft.typed, types: { EIP712Domain, ...draft.typed.types } });
+    }
     const signed = await signer.signTypedData(draft.typed as never);
     live("checking trade");
-    const post = draft.post(signed);
+    let post = draft.post(signed);
+    let headers: Record<string, string>;
+    if (page) {
+      const input = yield signed;
+      check("body" in input);
+      post = input.body as TradePost;
+      draft.checkPost(signed, post);
+      headers = input.headers;
+    } else headers = await trade.headers(create.actor);
     const proof = await acceptance(terms, draft, post);
-    live("checking trade");
-    const headers = await trade.headers(create.actor);
     live("checking trade");
     order.reserve(post, headers);
     phase = "storing";
-    const record = readStored(await exchange(port, ca, post, tradePath, headers), post);
+    const created = await exchange(port, ca, post, tradePath, headers);
+    const record = readStored(created, post);
     live("storing");
     order.stored();
     const bound = trade.bind(terms.account, proof.digest, draft.typed.message.checks.salt as Hex);
@@ -333,13 +359,20 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     await lane.verify();
     live("storing");
     phase = "ticking";
-    const height = await trade.tick(record.id, now, () => !life.closing && phase === "ticking");
+    const height = await trade.tick(record.id, Number(effective), () => !life.closing && phase === "ticking");
     live("ticking");
     phase = "indexing trade";
     await lane.verify();
     live("indexing trade");
     await publishHead(api, trade.firstPass, height);
     await status("open");
+    if (page) {
+      await page.notices("open");
+      live("indexing trade");
+      const input = yield created;
+      const wanted = envelope({ ...terms, account: caller.address }, "market", proof.data, true);
+      same(message(input, caller.address), wanted);
+    }
     deal = { bound, order: terms, proof, rates };
     const before = await marketState(lane, deal, false);
     check(before.height === height && before.balance >= take.cap * feeCap);
@@ -349,12 +382,22 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     sig = await caller.signTypedData({ ...proof.typed, primaryType: "MetaTransaction" });
     live("indexing trade");
     posted = { transactionData: { from: caller.address, params: [market, relayData(caller.address, proof.data, sig, take.packed)] } };
+    if (page) {
+      const input = yield sig;
+      check("body" in input && !Object.keys(input.headers).length);
+      same(input.body, posted);
+      posted = input.body;
+      live("indexing trade");
+    }
     phase = "signed";
-    await accept(await exchange(port, ca, posted), api);
+    const receipt = await exchange(port, ca, posted);
+    await accept(receipt, api);
     await status("sold");
+    await page?.notices("sold");
     check((await marketState(lane, deal, true)).height === minedHead);
     live("checking sale");
     phase = "done";
+    return receipt;
   }
 
   async function sign(port: number, params?: unknown[]) {
@@ -393,7 +436,27 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     phase = ++step === sends ? (trade ? "checking sale" : "done") : "ready";
   }
   return {
-    port: bound.port, ticket, refuse, relay,
+    port: bound.port, ticket, refuse, relay, browserTrade: lane.browserTrade,
+    page(port: number, api: number, notices: AfterPublication) {
+      check(trade && lane.browserTrade);
+      let index = 0, proof: ReturnType<typeof runTrade>;
+      return async (who: "a" | "b", input: TradeInput) => {
+        try {
+          const i = index;
+          index = -1;
+          check(i >= 0 && i < 4 && plan[Math.floor(i / 2)].actor === who && ("params" in input) === (i % 2 === 0));
+          if (i === 0) {
+            live("ready");
+            proof = runTrade(port, api, readFileSync(lane.root + "/cert"), { first: input, notices });
+          }
+          const result = await (i ? proof.next(input) : proof.next());
+          check(!!result.done === (i === 3));
+          live(["checking trade", "indexing trade", "indexing trade", "done"][i]);
+          index = i + 1;
+          return result.value;
+        } catch { refuse(); throw Error("Local trade request refused"); }
+      };
+    },
     async ask(port: number, params: unknown[]) {
       try {
         check(lane.buying && Array.isArray(params));
@@ -403,6 +466,12 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     async reply(body: unknown, api: number) {
       try { check(lane.buying); await accept(body, api); }
       catch (error) { refuse(); throw error; }
+    },
+    async verifyTrade() {
+      live("done");
+      check(deal && (await marketState(lane, deal, true)).height === minedHead);
+      await lane.verify();
+      live("done");
     },
     complete() { live("done"); check(costs.length === sends && relay.length === sends); return costs; },
     admitTrade(body: unknown, headers: Record<string, unknown>) {
@@ -427,7 +496,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
         const ca = readFileSync(lane.root + "/cert");
         if (trade) {
           check(api);
-          await runTrade(port, api, ca);
+          check((await runTrade(port, api, ca).next()).done);
         } else for (let i = 0; i < plan.length; i++) {
           await sign(port);
           await accept(await exchange(port, ca, posted));

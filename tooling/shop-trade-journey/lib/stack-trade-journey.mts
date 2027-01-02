@@ -1,0 +1,234 @@
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { getCACertificates, setDefaultCACertificates } from "node:tls";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { BrowserContext, Page, Route } from "playwright-core";
+import { signIn } from "./actor.mts";
+import { TRADES } from "./cases-trade.mts";
+import { saveRecord, type StepTools } from "./evidence.mts";
+import { inbox, listenToBell } from "./notifications.mts";
+import { renderReport, type RunRecord, type StepRecord } from "./report.mts";
+import { nothingElse, opensBell, panelOf, watchBell, type Context, type Person, type Step } from "./scenarios.mts";
+import { throughSite } from "./stack-email.mts";
+import type { Store } from "./stack-gateway.mts";
+import { requireTrade as check, tradePath } from "./stack-intent.mts";
+import { captureMask } from "./stack-purchase.mts";
+import { relayOrigin, relayPath } from "./stack-send.mts";
+import { guardedReads, tradeChain, tradeNotices, tradeRead, tradeRequest, tradeSource, tradeWallet, type TradeId } from "./stack-trade.mts";
+
+export type TradeRun = { id: TradeId; revision: string; api: number };
+type Who = "a" | "b";
+type Window = {
+  page: Page; context: BrowserContext;
+  signer: { signed(): boolean; wallet: { signsIn?: boolean } };
+  enable(value: boolean): void;
+};
+
+export function tradeJourney(store: Store, port: number, { id, revision, api }: TradeRun) {
+  const { gate, inboxes, collection } = store;
+  check(gate?.browserTrade && inboxes);
+  const sites = relayOrigin("https://127.0.0.1:" + port, port);
+  const stop = (): never => { gate.refuse(); throw Error("Direct action refused"); };
+  const chain = tradeChain(sites, port, stop);
+  let c: Context, phase = 0;
+  async function notices(state: "open" | "sold") {
+    const [a, b] = await Promise.all([c.a, c.b].map(x => inbox(x.key, sites)));
+    tradeNotices(id, state, sites, collection, a, b);
+    return a;
+  }
+  const submit = gate.page(port, api, async state => { await notices(state); });
+  function person(who: Who, window: Window) {
+    listenToBell(window.page);
+    const wallet = tradeWallet(window.signer.wallet, stop);
+    return { page: window.page, context: window.context, name: who.toUpperCase(), address: store.lane.actors[who].address,
+      key: inboxes![who], wallet, relay: [], relayed: [], cut: [] } as unknown as Person;
+  }
+  return {
+    async ask(who: Who, url: string, enabled: boolean, params: unknown[]) {
+      tradeSource(id, sites, collection, who, url, true, enabled, phase);
+      const result = await submit(who, { params });
+      c[who].wallet.wanted.push({ asked: { what: "eth_signTypedData_v4" }, answered: Promise.resolve() });
+      return result;
+    },
+    async intercept(who: Who, page: Page, enabled: boolean, route: Route) {
+      const request = route.request(), method = request.method(), url = new URL(request.url());
+      const write = url.pathname === relayPath || (url.pathname === tradePath && method !== "GET");
+      if (!write && url.origin !== sites) return false;
+      if (!write) {
+        check(tradeRead(sites, method, url));
+        return false;
+      }
+      check(!request.redirectedFrom());
+      const path = tradeSource(id, sites, collection, who, page.url(), request.frame() === page.mainFrame(), enabled, phase);
+      const input = tradeRequest(sites, path, method, request.url(), await request.headersArray(), request.postDataBuffer());
+      const reply = await submit(who, input);
+      check(typeof reply === "object");
+      if (path === relayPath) {
+        const hash = gate.relay[0].hash;
+        check(hash && reply.txHash === hash);
+        c[who].relay.push({ hash, status: 200 });
+        c[who].relayed.push(Promise.resolve(hash));
+      }
+      phase++;
+      await route.fulfill({ status: path === tradePath ? 201 : 200, json: reply });
+      return true;
+    },
+    async run(a: Window, b: Window, progress: (n: number) => void) {
+      const ca = readFileSync(store.root + "/cert");
+      for (const net of ["amoy", "sepolia"] as const) await throughSite(sites, port, ca, net);
+      c = Object.freeze({ sites, gas: true, a: person("a", a), b: person("b", b), chain, known: new Set<string>(),
+        price: "1", topup: "0", item: Object.freeze({ contract: collection, itemId: "0" }) });
+      const previous = getCACertificates(), original = globalThis.fetch;
+      setDefaultCACertificates([ca]);
+      globalThis.fetch = guardedReads(sites, port, stop);
+      try {
+        const scenario = TRADES.find(s => s.id === id)!;
+        const steps = scenario.steps(c);
+        const create = steps.find(s => s.part === "given" && s.asks);
+        const accept = steps.find(s => s.part === "when");
+        check(create && accept && steps.indexOf(create) < steps.indexOf(accept));
+        if (id === "UC-18a") steps.splice(steps.indexOf(create) + 1, 0, {
+          actor: "A", part: "given", name: "A sees Bid Received in the bell",
+          async run(s) {
+            const [bid] = await notices("open");
+            check(c.known.has(bid.id));
+            await watchBell(c.a, bid, s);
+          },
+        });
+        else steps.push({ actor: "B", part: "then", name: "B's bell is empty", async run(s) {
+          check(!(await opensBell(c, c.b, s)).length);
+          await panelOf(c.b).getByRole("heading", { name: "No Notifications Yet" }).waitFor({ timeout: 10_000 });
+        } });
+        const quiet = nothingElse(c);
+        steps.push(quiet);
+        const login = (x: Person, w: Window): Step => ({
+          name: x.name + " signs in with a fresh local wallet", actor: x.name, part: "given",
+          async run() {
+            await signIn(x, sites, 5000);
+            check(w.signer.signed() && !(await inbox(x.key, sites)).length);
+          },
+        });
+        steps.unshift(login(c.a, a), login(c.b, b));
+        const report = tradeReport(id, revision, c, scenario.title, steps);
+        for (const [index, step] of steps.entries()) {
+          progress(index + 1);
+          await store.verify();
+          const signing = step === create || step === accept;
+          await report.record(step, async s => {
+            if (signing) {
+              check(phase === Number(step === accept));
+              (step.actor === "A" ? a : b).enable(true);
+            }
+            try { await step.run(s); }
+            finally { a.enable(false); b.enable(false); }
+            if (step === create) {
+              check(phase === 1);
+              s.note("The Shop stored one signed trade. It went from unknown to open after one simulated block and forced index publication.");
+            }
+            if (step === accept) {
+              check(phase === 2);
+              gate.complete();
+              s.note("The local relay paid for one mined acceptance. After forced index publication the trade was sold. B paid 1 MANA and now owns the token.");
+            }
+            if (step === quiet) {
+              await notices("sold");
+              await gate.verifyTrade();
+              check(c.known.size === (id === "UC-18a" ? 3 : 1));
+            }
+          });
+        }
+        await a.context.close();
+        await b.context.close();
+        console.log("Mined local acceptance", gate.complete());
+        report.finish();
+      } finally {
+        globalThis.fetch = original;
+        setDefaultCACertificates(previous);
+      }
+    },
+  };
+}
+
+const scope = "Simulated on local forks with disposable accounts. Setup issued one token to A, funded B with 1 MANA and enabled both permissions.";
+const limits = "Index publication is forced. Royalty, transfer and rental notifications are outside this run.";
+
+function tradeReport(id: TradeId, commit: string, c: Context, title: string, steps: Step[]) {
+  const folder = join(mkdtempSync(join(tmpdir(), "shop-trades-")), "local", id);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  console.log("Private local report in", folder);
+  console.log(limits);
+  const run: RunRecord = {
+    uc: id, title, scenario: id, site: "local", commit, note: scope + " " + limits,
+    planned: steps.map(({ name, part }) => ({ name, part })), steps: [],
+    startedAt: new Date().toISOString(), endedAt: null,
+    windows: [c.a, c.b].map(x => ({ name: x.name, role: x === c.a ? "seller" : "buyer", address: "" })),
+  };
+  function save() {
+    saveRecord(join(folder, "run.json"), run);
+    writeFileSync(join(folder, "index.html"), renderReport(run), { mode: 0o600 });
+  }
+  let count = 0;
+  return {
+    finish() { run.endedAt = new Date().toISOString(); save(); },
+    async record(step: Step, perform: (s: StepTools) => Promise<void>) {
+      const { name, actor } = step;
+      console.log(name);
+      const row: StepRecord = { name, actor, at: Date.now(), ms: 0, permissions: 0, waits: [], notes: [scope],
+        tx: [], shots: [], ok: false };
+      run.steps.push(row);
+      save();
+      const current = actor === "B" ? c.b : c.a;
+      async function capture(x: Person) {
+        const url = new URL(x.page.url());
+        check(url.origin === c.sites && url.pathname.startsWith("/shop"));
+        const file = String(++count).padStart(3, "0") + "-" + x.name + ".png";
+        const png = await x.page.screenshot({ animations: "disabled", maskColor: "#292337",
+          style: "iframe, input, textarea { visibility: hidden !important }",
+          mask: [x.page.getByText(captureMask), x.page.locator('[aria-label^="Account: "]')] });
+        writeFileSync(join(folder, file), png, { mode: 0o600, flag: "wx" });
+        row.shots.push({ window: x.name, file });
+      }
+      const refuse = (): never => { throw Error("Unexpected payment or permission"); };
+      let dialog = "";
+      try {
+        try {
+          await perform({
+            shot: () => capture(current),
+            async screen() {
+              const shown = await current.page.locator('[role="dialog"]').first().innerText({ timeout: 200 }).catch(() => "");
+              if (shown && shown !== dialog) { dialog = shown; await capture(current); }
+            },
+            note(message) {
+              // Only local, fixed descriptions enter the report.
+              if (message.startsWith("The Shop stored one signed trade.") || message.startsWith("The local relay paid for one mined acceptance."))
+                row.notes.push(message);
+            },
+            async wait(_what, probe, ms) {
+              const end = Date.now() + ms;
+              do {
+                const value = await probe();
+                if (value !== undefined) return value;
+                await sleep(250);
+              } while (Date.now() < end);
+              throw Error("Local observation timed out");
+            },
+            permission: refuse, permissions: () => 0, dispatched: refuse, sent: refuse,
+          });
+        } finally {
+          for (const x of [current, current === c.a ? c.b : c.a])
+            if (x.page.url() !== "about:blank") await capture(x);
+        }
+        check(row.shots.length);
+        row.ok = true;
+      } catch (error) {
+        row.error = "The local check failed at " + name;
+        if (error instanceof Error) console.error("Local check", error.stack?.match(/[\w-]+\.mts:\d+:\d+/g)?.slice(0, 4));
+        throw error;
+      } finally {
+        row.ms = Date.now() - row.at;
+        save();
+      }
+    },
+  };
+}

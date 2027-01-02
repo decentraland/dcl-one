@@ -5,6 +5,7 @@ import { laneCertificate } from "./stack-gateway.mts";
 import { chromium, type Request } from "playwright-core";
 import { hexToString, type Hex } from "viem";
 import { relayPath } from "./stack-send.mts";
+import { tradeJourney, type TradeRun } from "./stack-trade-journey.mts";
 import { purchaseJourney } from "./stack-purchase.mts";
 import { BUY_NEW } from "./cases-new.mts";
 import type { Context } from "./scenarios.mts";
@@ -40,7 +41,8 @@ export function loginOnly(account: Pick<Store["lane"]["actors"]["a"], "address" 
   return { ask, wallet, signed: () => signed };
 }
 
-export async function visit(life: Lifetime, store: Store, port: number, progress: (step: number) => void, login?: LocalSession) {
+export async function visit(life: Lifetime, store: Store, port: number, progress: (step: number) => void, login?: LocalSession, run?: TradeRun) {
+  const trade = run && tradeJourney(store, port, run);
   const sites = "https://127.0.0.1:" + port;
   const root = store.root;
   const cert = new X509Certificate(login ? laneCertificate(store, port) : readFileSync(root + "/cert"));
@@ -77,6 +79,15 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
     const email = who === "b" ? login?.connect(page, () => purchasing) : undefined;
     await context.route("**/*", async route => {
       const url = new URL(route.request().url());
+      if (trade) {
+        try {
+          if (await trade.intercept(who, page, purchasing, route)) return;
+        } catch {
+          store.gate?.refuse();
+          life.abort(Error("Local trade request refused"));
+          return route.abort().catch(() => {});
+        }
+      }
       if (login) {
         try {
           if (url.username || url.password) throw Error();
@@ -109,7 +120,10 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
       try {
         const url = new URL(frame.url());
         if (frame !== page.mainFrame() || url.origin !== sites) throw Error();
-        if (who === "b" && purchasing && signer.signed() && method === "eth_signTypedData_v4" &&
+        if (trade && method === "eth_signTypedData_v4") {
+          return { result: await trade.ask(who, url.href, purchasing && signer.signed(), params) };
+        }
+        if (!trade && who === "b" && purchasing && signer.signed() && method === "eth_signTypedData_v4" &&
             url.pathname === "/shop/item/" + store.collection + "/0" && store.gate)
           return { result: await store.gate.ask(port, params) };
         return { result: await signer.ask(url.pathname === "/auth/login", method, params) };
@@ -129,7 +143,8 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
     return { page, context, signer: email ?? signer, mail: email?.mail, enable(value: boolean) { purchasing = value; } };
   }
   if (store.inboxes) {
-    await purchaseJourney(store, port, await open("a"), await open("b"), progress, login?.reads);
+    if (trade) await trade.run(await open("a"), await open("b"), progress);
+    else await purchaseJourney(store, port, await open("a"), await open("b"), progress, login?.reads);
     console.log("Blocked browser requests", blocked, "external responses", external);
     return;
   }
