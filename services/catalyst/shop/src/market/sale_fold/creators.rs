@@ -125,7 +125,7 @@ pub(super) async fn prepare(
         {
             reads.push_back(read(fold.rpc, headers, &selector, batch));
         }
-        let Some(answered) = reads.next().await else {
+        let Some(answered) = fold.wait.on(reads.next()).await else {
             break;
         };
         let (batch, answers) = answered?;

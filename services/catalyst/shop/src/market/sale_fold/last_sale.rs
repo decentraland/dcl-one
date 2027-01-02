@@ -3,7 +3,7 @@
 //! /v1/nfts. `sale_publication.last_sale_through` is the block through which
 //! the table holds every sale of the ledger. A history change first deletes
 //! the rows past the prefix the fold keeps and restores each of those
-//! tokens' latest sale within it. Then each pass applies the ledger past the
+//! tokens' latest sale within it. Then each window applies the ledger past the
 //! table's block, at most [`WINDOW_BLOCKS`] at a time: the new window
 //! itself once the table is current, the history before it after an upgrade
 //! or a rebuild.
@@ -12,7 +12,7 @@ use sqlx::PgConnection;
 
 use super::super::chain_walk::ChainNet;
 
-/// The ledger blocks one pass applies to the table.
+/// The ledger blocks one window applies to the table.
 pub(super) const WINDOW_BLOCKS: i64 = 5_000_000;
 
 /// The public sale rule of `sale_reads/public_sales.sql` over `a`

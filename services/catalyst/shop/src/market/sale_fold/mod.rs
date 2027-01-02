@@ -45,6 +45,10 @@ pub(super) const RPC_READS_IN_FLIGHT: usize = 2;
 /// boundary instead of interrupting a statement or abandoning COMMIT.
 const PASS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
+/// How long one scheduled pass goes on to the next window of a replay. The
+/// network's sales are withheld until the last one.
+const REPLAY_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Track cancellations and errors as well as successful folds. A dropped
 /// transaction can still have server-side rollback work outstanding.
 struct FoldTimer {
@@ -113,6 +117,7 @@ fn publication_waits_consume_remaining_sales_lag_before_renewal() {
 /// the provider before publication, even when every receipt uses that block.
 struct FoldReads<'a> {
     rpc: &'a Rpc<'a>,
+    wait: &'a ProviderWait,
     headers: HashMap<u64, BlockHeader>,
     retry_until: std::time::Instant,
 }
@@ -131,7 +136,7 @@ impl FoldReads<'_> {
             .into_iter()
             .filter(|h| !self.headers.contains_key(h))
             .collect();
-        let (mut found, _) = self.rpc.block_headers(&missing).await?;
+        let (mut found, _) = self.wait.on(self.rpc.block_headers(&missing)).await?;
         // An unexpected result in a batch must never replace a cached header.
         found.retain(|h, _| missing.binary_search(h).is_ok());
         Ok(found)
@@ -933,11 +938,16 @@ pub(super) async fn rollups(
     Ok(())
 }
 
+/// One window, with an idle pass run in full.
 #[cfg(test)]
 pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow::Result<()> {
     let jobs = crate::jobs::Jobs::new();
     let ctx = super::market_tests::job_ctx(&jobs).await;
-    scheduled_pass(pool, rpc, net, &ctx).await
+    let limits = PassLimits {
+        reuse: chrono::Duration::zero(),
+        ..PassLimits::SCHEDULED
+    };
+    run_pass(pool, rpc, net, &ctx, limits).await.map(drop)
 }
 
 #[cfg(test)]
@@ -948,7 +958,11 @@ pub(super) async fn pass_without_retry_budget(
 ) -> anyhow::Result<()> {
     let jobs = crate::jobs::Jobs::new();
     let ctx = super::market_tests::job_ctx(&jobs).await;
-    run_pass(pool, rpc, net, &ctx, std::time::Duration::ZERO).await
+    let limits = PassLimits {
+        retry: std::time::Duration::ZERO,
+        reuse: chrono::Duration::zero(),
+    };
+    run_pass(pool, rpc, net, &ctx, limits).await.map(drop)
 }
 
 pub(super) async fn scheduled_pass(
@@ -957,7 +971,126 @@ pub(super) async fn scheduled_pass(
     net: ChainNet,
     ctx: &crate::jobs::JobContext,
 ) -> anyhow::Result<()> {
-    run_pass(pool, rpc, net, ctx, FoldReads::RETRY_BUDGET).await
+    pass_within(pool, rpc, net, ctx, REPLAY_BUDGET).await
+}
+
+/// Folds one window, then the next at once while [`run_pass`] has more to do
+/// and `budget` has not run out. A window without the lease ends in an error. A
+/// request that the provider refuses or leaves unanswered after a finished
+/// window ends the pass without one: the next pass meets it in its first
+/// window, so the retry wait grows only while no window finishes. A stalled
+/// database, and answers that contradict each other, fail the pass.
+pub(super) async fn pass_within(
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    net: ChainNet,
+    ctx: &crate::jobs::JobContext,
+    budget: std::time::Duration,
+) -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
+    let mut finished = false;
+    loop {
+        match run_pass(pool, rpc, net, ctx, PassLimits::SCHEDULED).await {
+            Ok(true) if started.elapsed() < budget => finished = true,
+            Ok(_) => return Ok(()),
+            Err(error) if finished && !ctx.is_cancelled() && provider_failed(&error) => {
+                tracing::warn!(network = net.db_name(), error = %format!("{error:#}"), "sales accounting stopped after a finished window; the next pass retries");
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn provider_failed(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.is::<crate::chain_index::rpc::RpcError>()
+            || cause.is::<crate::http::jsonrpc::RpcError>()
+            || cause.is::<ProviderLate>()
+    })
+}
+
+/// The evidence ran out of time while it waited for the provider.
+#[derive(Debug, thiserror::Error)]
+#[error("sales accounting evidence timed out on the provider")]
+struct ProviderLate;
+
+/// How many provider calls the evidence waits for.
+#[derive(Default)]
+struct ProviderWait(std::sync::atomic::AtomicUsize);
+
+impl ProviderWait {
+    async fn on<T>(&self, call: impl Future<Output = T>) -> T {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.0.fetch_add(1, Relaxed);
+        let answer = call.await;
+        self.0.fetch_sub(1, Relaxed);
+        answer
+    }
+
+    /// `evidence` within `deadline`. Out of time in SQL or on the pool is a
+    /// plain error, not the provider's.
+    async fn until<T>(
+        &self,
+        deadline: tokio::time::Instant,
+        evidence: impl Future<Output = anyhow::Result<T>>,
+    ) -> anyhow::Result<T> {
+        match tokio::time::timeout_at(deadline, evidence).await {
+            Ok(evidence) => evidence,
+            Err(_) if self.0.load(std::sync::atomic::Ordering::Relaxed) > 0 => {
+                Err(ProviderLate.into())
+            }
+            Err(_) => anyhow::bail!("sales accounting evidence timed out on the database"),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PassLimits {
+    /// How long rejected receipt batches are retried one by one.
+    retry: std::time::Duration,
+    /// The age up to which a publication with nothing owed stands.
+    reuse: chrono::Duration,
+}
+
+impl PassLimits {
+    const SCHEDULED: Self = Self {
+        retry: FoldReads::RETRY_BUDGET,
+        reuse: chain_walk::PUBLICATION_REUSE,
+    };
+}
+
+/// Whether the standing publication serves as well as the one a pass would
+/// leave: it covers these inputs, and nothing below or past it is owed.
+async fn idle(
+    c: &mut PgConnection,
+    net: ChainNet,
+    start: &Inputs,
+    previous: Option<&Marker>,
+    pending: &[InputChange],
+    reuse: chrono::Duration,
+) -> sqlx::Result<bool> {
+    let now = Utc::now().naive_utc();
+    let Some(standing) = previous.filter(|m| {
+        pending.is_empty()
+            && start.factory.is_none()
+            && start.rows.iter().all(|r| r.dirty_from.is_none())
+            && m.input_version == PUBLICATION_VERSION
+            && start.covers(m)
+            && m.last_sale_matches()
+            && m.last_sale_through >= Some(m.block_number)
+            && m.published_at
+                .is_some_and(|at| at <= now && now - at < reuse)
+    }) else {
+        return Ok(false);
+    };
+    let owed: bool = sqlx::query_scalar(include_str!("owed.sql"))
+        .bind(net.db_name())
+        .bind(standing.block_number)
+        .bind(start.common)
+        .fetch_one(c)
+        .await?;
+    Ok(!owed)
 }
 
 struct PreparedFold {
@@ -980,7 +1113,8 @@ async fn prepare(
     pool: &PgPool,
     rpc: &Rpc<'_>,
     net: ChainNet,
-    retry_budget: std::time::Duration,
+    limits: PassLimits,
+    wait: &ProviderWait,
 ) -> anyhow::Result<Option<PreparedFold>> {
     let mut c = pool.acquire().await?;
     let Ok(start) = inputs(&mut c, net, Utc::now(), None, Reader::Pass).await? else {
@@ -988,6 +1122,18 @@ async fn prepare(
     };
     let previous = marker(&mut c, net).await?;
     let pending = changes(&mut c, net).await?;
+    if idle(
+        &mut c,
+        net,
+        &start,
+        previous.as_ref(),
+        &pending,
+        limits.reuse,
+    )
+    .await?
+    {
+        return Ok(None);
+    }
     drop(c);
     let initial = casts::to_i64(nft_index::deployments::Deployments::mainnet(net).start)? - 1;
     let mut anchors = Vec::new();
@@ -1015,7 +1161,7 @@ async fn prepare(
                 prefix = Err("boundary_hash_mismatch");
                 break;
             }
-            match rpc.block_header(casts::to_u64(height)?).await {
+            match wait.on(rpc.block_header(casts::to_u64(height)?)).await {
                 Ok(header) => {
                     if !expected.eq_ignore_ascii_case(&header.hash) {
                         prefix = Err("boundary_hash_mismatch");
@@ -1061,7 +1207,7 @@ async fn prepare(
     ensure!(to >= from, "common sales prefix precedes its start");
     use crate::chain_index::logs::{LogSource, RpcSource};
     ensure!(
-        RpcSource::new(*rpc).chain_id().await?.value == net.chain_id_u64(),
+        wait.on(RpcSource::new(*rpc).chain_id()).await?.value == net.chain_id_u64(),
         "wrong sales accounting RPC chain"
     );
     let to_block = casts::to_u64(to)?;
@@ -1072,8 +1218,8 @@ async fn prepare(
         .chain(preserved_marker.iter().map(|m| m.block_number))
         .map(casts::to_u64)
         .collect::<Result<_, _>>()?;
-    let (mut blocks, _) = rpc
-        .block_headers(&headers.iter().copied().collect::<Vec<_>>())
+    let (mut blocks, _) = wait
+        .on(rpc.block_headers(&headers.iter().copied().collect::<Vec<_>>()))
         .await?;
     // Never let a spurious batch result stand in for a later header read.
     blocks.retain(|height, _| headers.contains(height));
@@ -1108,20 +1254,21 @@ async fn prepare(
     let hash = blocks[&to_block].hash.clone();
     let mut reads = FoldReads {
         rpc,
+        wait,
         headers: blocks,
-        retry_until: std::time::Instant::now() + retry_budget,
+        retry_until: std::time::Instant::now() + limits.retry,
     };
     let creators = creators::prepare(pool, &mut reads, net, from, to).await?;
     let receipts = settlements::prepare(pool, &reads, net, from, to).await?;
     // The end witness follows every receipt, header and creator read above.
     // Sample the head only after verifying the witness. While the witness
     // is in flight this prefix may leave the publishable range.
-    let point = rpc.block_header(to_block).await?;
+    let point = wait.on(rpc.block_header(to_block)).await?;
     ensure!(
         point.hash.eq_ignore_ascii_case(&hash),
         "sales prefix changed during fold"
     );
-    let observation = HeadObservation::read(rpc).await?;
+    let observation = wait.on(HeadObservation::read(rpc)).await?;
     Ok(Some(PreparedFold {
         start,
         previous,
@@ -1139,27 +1286,27 @@ async fn prepare(
     }))
 }
 
+/// Folds one window; whether the inputs, or the ledger that the latest sales
+/// still miss, reach past it.
 async fn run_pass(
     pool: &PgPool,
     rpc: &Rpc<'_>,
     net: ChainNet,
     ctx: &crate::jobs::JobContext,
-    retry_budget: std::time::Duration,
-) -> anyhow::Result<()> {
+    limits: PassLimits,
+) -> anyhow::Result<bool> {
     let mana = listings::mana_token(net.chain_id()).context("missing MANA deployment")?;
     let deadline = tokio::time::Instant::now() + PASS_TIMEOUT;
+    let wait = ProviderWait::default();
     let stage = async {
-        let Some(plan) = prepare(pool, rpc, net, retry_budget).await? else {
+        let Some(plan) = prepare(pool, rpc, net, limits, &wait).await? else {
             return Ok(None);
         };
         Ok::<_, anyhow::Error>(Some((plan, pool.acquire().await?)))
     };
-    let Some((plan, mut connection)) = ctx
-        .interruptible(tokio::time::timeout_at(deadline, stage))
-        .await?
-        .context("sales accounting evidence timed out")??
+    let Some((plan, mut connection)) = ctx.interruptible(wait.until(deadline, stage)).await??
     else {
-        return Ok(());
+        return Ok(false);
     };
     let PreparedFold {
         start,
@@ -1322,7 +1469,7 @@ async fn run_pass(
         )).bind(net.db_name()).bind(to).execute(&mut *tx).await?;
     }
     // After every write of the window, the token repairs included. A table
-    // behind the ledger (an upgrade, a rebuild) catches up a window a pass.
+    // behind the ledger (an upgrade, a rebuild) catches up as the windows run.
     let last_sale_to = to.min(last_sale_through.saturating_add(last_sale::WINDOW_BLOCKS));
     last_sale::advance(&mut tx, net, last_sale_through, last_sale_to, mana).await?;
     last_sale_through = last_sale_through.max(last_sale_to);
@@ -1485,13 +1632,39 @@ async fn run_pass(
             .handle([net.db_name(), reason])
             .increment(1);
     }
-    Ok(())
+    Ok(to < start.common || last_sale_through < to)
 }
 
 /// Whether `$1` has a collection created by its nft walk's last block time
 /// that the walk has no watch for (`sale_fold::inputs`).
 const UNDISCOVERED_SQL: &str = "SELECT coalesce((SELECT min(m.created_at) FROM shop.nft_watch_missing m WHERE m.network = $1) \
      <= (SELECT n.last_block_time FROM shop.chain_cursor n WHERE n.indexer = 'nft' AND n.network = $1), false)";
+
+#[cfg(test)]
+mod provider_failure_tests {
+    use super::ProviderWait;
+
+    #[tokio::test(start_paused = true)]
+    async fn evidence_out_of_time_fails_the_provider_only_while_it_waits_for_it() {
+        let pending = std::future::pending::<anyhow::Result<()>>;
+        let deadline = tokio::time::Instant::now() + super::PASS_TIMEOUT;
+        let wait = ProviderWait::default();
+        let late = wait.until(deadline, wait.on(pending())).await.unwrap_err();
+        assert!(super::provider_failed(&late), "{late:#}");
+        // The database, after an answer of the provider.
+        let wait = ProviderWait::default();
+        let stalled = async {
+            wait.on(async {}).await;
+            pending().await
+        };
+        let late = wait.until(deadline, stalled).await.unwrap_err();
+        assert!(!super::provider_failed(&late), "{late:#}");
+        // The write phase past the same deadline.
+        assert!(!super::provider_failed(&anyhow::anyhow!(
+            "sales accounting pass timed out"
+        )));
+    }
+}
 
 #[cfg(test)]
 mod undiscovered_tests {

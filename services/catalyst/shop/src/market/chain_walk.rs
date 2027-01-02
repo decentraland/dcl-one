@@ -104,7 +104,7 @@ pub(crate) fn admission_fence_held(error: &anyhow::Error) -> bool {
 pub use crate::chain_index::catalogue::READY_WINDOW;
 
 /// Bound idle fold age well inside the reader's READY_WINDOW.
-const PUBLICATION_REUSE: ChronoDuration = ChronoDuration::minutes(1);
+pub(super) const PUBLICATION_REUSE: ChronoDuration = ChronoDuration::minutes(1);
 
 /// The two chains the marketplace indexes walk; the `network` column's spelling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

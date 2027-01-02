@@ -693,7 +693,7 @@ async fn read_evidence(
             }
             reads.push_back(read_receipts(fold, &txs, batch, individual));
         }
-        let Some(read) = reads.next().await else {
+        let Some(read) = fold.wait.on(reads.next()).await else {
             break;
         };
         let ReceiptRead {

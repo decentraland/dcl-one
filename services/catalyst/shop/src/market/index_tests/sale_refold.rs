@@ -1023,3 +1023,478 @@ async fn listings_advance_while_rpc_calls_stall_sales_accounting() {
     server.abort();
     db.drop().await;
 }
+
+/// How many windows accounting read to their end: each samples the head once.
+fn windows(chain: &FakeChain) -> usize {
+    chain.calls.lock().iter().filter(|c| *c == "head").count()
+}
+
+/// The published block and whether readers may take the publication.
+async fn published(pool: &PgPool) -> (i64, bool) {
+    sqlx::query_as("SELECT block_number,published_at IS NOT NULL FROM shop.sale_publication")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Windows run back to back read what one window a pass reads, and publish
+/// without waiting for the scheduler between them.
+#[tokio::test]
+async fn a_replay_goes_on_to_its_last_window_in_one_scheduled_pass() {
+    let net = ChainNet::Matic;
+    let first = Deployments::mainnet(net).start + 1000;
+    let mut requests = Vec::new();
+    for (budget, passes) in [(Some(std::time::Duration::ZERO), 3), (None, 1)] {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let chain = FakeChain::new(first + 204, vec![], 1000, 100);
+        let url = serve(chain.clone()).await;
+        let st = state_over(db.pool.clone(), &url, index_settings(100, 100), false);
+        let rpc = Rpc::at(&st.http, &url);
+        seed(&db.pool, &chain, first, 200).await;
+        let jobs = crate::jobs::Jobs::new();
+        let ctx = crate::market::market_tests::job_ctx(&jobs).await;
+        for pass in 1..=passes {
+            match budget {
+                Some(budget) => sale_fold::pass_within(&db.pool, &rpc, net, &ctx, budget).await,
+                None => sale_fold::scheduled_pass(&db.pool, &rpc, net, &ctx).await,
+            }
+            .unwrap();
+            let through = if pass == passes { 200 } else { 96 * pass };
+            assert_eq!(
+                published(&db.pool).await,
+                (first as i64 + through, pass == passes)
+            );
+        }
+        assert_eq!(windows(&chain), 3);
+        assert_eq!(economic_rows(&db.pool, "sale_payment").await.len(), 200);
+        requests.push(chain.requests.load(Ordering::SeqCst));
+        db.drop().await;
+    }
+    assert_eq!(requests, [30, 30]);
+}
+
+/// The windows before a provider error are published progress: the pass that
+/// made them succeeds, and the next one, which makes none, fails.
+#[tokio::test]
+async fn a_provider_error_fails_only_a_pass_without_a_finished_window() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let net = ChainNet::Matic;
+    let first = Deployments::mainnet(net).start + 1000;
+    let chain = FakeChain::new(first + 204, vec![], 1000, 100);
+    let url = serve(chain.clone()).await;
+    let st = state_over(db.pool.clone(), &url, index_settings(100, 100), false);
+    let rpc = Rpc::at(&st.http, &url);
+    seed(&db.pool, &chain, first, 200).await;
+    let jobs = crate::jobs::Jobs::new();
+    let ctx = crate::market::market_tests::job_ctx(&jobs).await;
+    // The second window's closing header.
+    chain.missing_headers.lock().push(first + 192);
+    sale_fold::scheduled_pass(&db.pool, &rpc, net, &ctx)
+        .await
+        .unwrap();
+    assert_eq!(published(&db.pool).await, (first as i64 + 96, false));
+    let error = sale_fold::scheduled_pass(&db.pool, &rpc, net, &ctx)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("returned null"), "{error:#}");
+    assert_eq!(published(&db.pool).await, (first as i64 + 96, false));
+    chain.missing_headers.lock().clear();
+    sale_fold::scheduled_pass(&db.pool, &rpc, net, &ctx)
+        .await
+        .unwrap();
+    assert_eq!(published(&db.pool).await, (first as i64 + 200, true));
+    db.drop().await;
+}
+
+/// A database that stalls until the time limit fails the pass, a finished
+/// window or not.
+#[tokio::test]
+async fn a_database_stall_after_a_finished_window_fails_the_pass() {
+    use std::sync::atomic::AtomicBool;
+
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let net = ChainNet::Matic;
+    let first = Deployments::mainnet(net).start + 1000;
+    let chain = FakeChain::new(first + 204, vec![], 1000, 100);
+    let url = serve(chain.clone()).await;
+    let st = state_over(db.pool.clone(), &url, index_settings(100, 100), false);
+    let rpc = Rpc::at(&st.http, &url);
+    seed(&db.pool, &chain, first, 200).await;
+    let jobs = crate::jobs::Jobs::new();
+    let ctx = crate::market::market_tests::job_ctx(&jobs).await;
+    let stall = Arc::new(AtomicBool::new(false));
+    let stalled = Arc::new(tokio::sync::Notify::new());
+    let pool = {
+        let (stall, stalled) = (stall.clone(), stalled.clone());
+        sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_secs(1000))
+            .before_acquire(move |_, _| {
+                let (stall, stalled) = (stall.clone(), stalled.clone());
+                Box::pin(async move {
+                    if stall.load(Ordering::SeqCst) {
+                        stalled.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(true)
+                })
+            })
+            .connect_with(db.pool.connect_options().as_ref().clone())
+            .await
+            .unwrap()
+    };
+    // The second window's closing header. The provider answers once the
+    // connection for the writes can no longer be had.
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *chain.gate_at.lock() = Some((first + 192, gate.clone()));
+    let mut fold = Box::pin(sale_fold::scheduled_pass(&pool, &rpc, net, &ctx));
+    let stalling = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while chain.probes_waiting.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        stall.store(true, Ordering::SeqCst);
+        gate.add_permits(1);
+        stalled.notified().await;
+    });
+    tokio::select! {
+        result = &mut fold => panic!("the pass ended before the stall: {result:?}"),
+        reached = stalling => reached.unwrap(),
+    }
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(301)).await;
+    tokio::time::resume();
+    let error = fold.await.unwrap_err();
+    assert!(
+        error.to_string().contains("timed out on the database"),
+        "{error:#}"
+    );
+    assert_eq!(published(&db.pool).await, (first as i64 + 96, false));
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_replay_ends_with_its_lease() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let net = ChainNet::Matic;
+    let first = Deployments::mainnet(net).start + 1000;
+    let chain = FakeChain::new(first + 204, vec![], 1000, 100);
+    let url = serve(chain.clone()).await;
+    let st = state_over(db.pool.clone(), &url, index_settings(100, 100), false);
+    let rpc = Rpc::at(&st.http, &url);
+    seed(&db.pool, &chain, first, 200).await;
+    let jobs = crate::jobs::Jobs::new();
+    let ctx = crate::market::market_tests::job_ctx(&jobs).await;
+    // The lease goes while the second window reads its closing header.
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *chain.gate_at.lock() = Some((first + 192, gate.clone()));
+    let mut fold = Box::pin(sale_fold::scheduled_pass(&db.pool, &rpc, net, &ctx));
+    let waiting = async {
+        while chain.probes_waiting.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        result = &mut fold => panic!("the replay ended before its second window: {result:?}"),
+        reached = tokio::time::timeout(std::time::Duration::from_secs(30), waiting) => reached.unwrap(),
+    }
+    ctx.cancel.cancel();
+    let error = fold.await.unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::Interrupted
+    );
+    gate.add_permits(1);
+    assert_eq!(published(&db.pool).await, (first as i64 + 96, false));
+    assert_eq!(windows(&chain), 1);
+    db.drop().await;
+}
+
+/// With nothing owed a scheduled pass neither asks the provider nor writes.
+/// Whatever is owed runs the next pass, through the block the inputs reach.
+#[tokio::test]
+async fn an_accounting_pass_with_nothing_owed_sends_nothing() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let net = ChainNet::Matic;
+    let first = Deployments::mainnet(net).start + 1000;
+    let chain = FakeChain::new(first + 5, vec![], 1000, 100);
+    let url = serve(chain.clone()).await;
+    let st = state_over(db.pool.clone(), &url, index_settings(100, 100), false);
+    let rpc = Rpc::at(&st.http, &url);
+    seed(&db.pool, &chain, first, 1).await;
+    let jobs = crate::jobs::Jobs::new();
+    let ctx = crate::market::market_tests::job_ctx(&jobs).await;
+    let run = || async {
+        let before = chain.requests.load(Ordering::SeqCst);
+        sale_fold::scheduled_pass(&db.pool, &rpc, net, &ctx)
+            .await
+            .unwrap();
+        chain.requests.load(Ordering::SeqCst) - before
+    };
+    let row = || async {
+        sqlx::query_as::<_, (i64, String)>(
+            "SELECT block_number,xmin::text FROM shop.sale_publication",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    };
+    assert!(run().await > 0);
+    let before = chain.requests.load(Ordering::SeqCst);
+    sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+    assert_eq!(
+        chain.requests.load(Ordering::SeqCst) - before,
+        4,
+        "what a pass run in full sends with nothing owed"
+    );
+
+    let mut tip = first + 1;
+    // The last: a store line of an unknown issuer, which readers wait for the
+    // pass to certify against the factory's walk.
+    for owed in [
+        "INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id,from_address,to_address)
+         SELECT 'matic',last_block,1,86400,'transfer',$1,$1,1,$1,$1 FROM shop.chain_cursor WHERE indexer='nft'",
+        "UPDATE shop.sale_publication SET published_at=published_at-interval '1 minute' WHERE $1<>''",
+        "UPDATE shop.sale_publication SET last_sale_through=1 WHERE $1<>''",
+        "UPDATE shop.sale_publication SET last_sale_generation=gen_random_uuid() WHERE $1<>''",
+        "UPDATE shop.sale_publication SET input_version=4 WHERE $1<>''",
+        "WITH unread AS (DELETE FROM shop.sale_payout) UPDATE shop.sale_execution SET receipt_read=false,receipt_attempted_at=NULL WHERE $1<>''",
+        "UPDATE shop.chain_cursor SET sale_dirty_from=last_block WHERE indexer='nft' AND $1<>''",
+        "UPDATE shop.chain_cursor SET sale_input_epoch=gen_random_uuid() WHERE indexer='sales' AND $1<>''",
+        "INSERT INTO shop.sale_input_change SELECT network,indexer,sale_input_epoch,sale_history_revision,sale_input_epoch,
+         sale_history_revision,last_block,last_block_hash FROM shop.chain_cursor WHERE indexer='sales' AND $1<>''",
+        "WITH factory AS (INSERT INTO shop.chain_cursor(indexer,network,chain_id,start_block,last_block,last_block_hash,folded_block,folded_at,full_history)
+         SELECT 'collections',network,chain_id,1,last_block,last_block_hash,last_block,folded_at,true FROM shop.chain_cursor WHERE indexer='nft'
+         RETURNING last_block)
+         INSERT INTO shop.store_sale_line(block_number,bought_log,block_time,ordinal,tx_hash,contract_address,item_id,beneficiary,price)
+         SELECT last_block-1,1,1,0,'0x'||repeat('7',64),translate($1,'c','e'),1,$1,1 FROM factory",
+    ] {
+        tip += 1;
+        *chain.head.lock() = tip + 4;
+        sqlx::query("UPDATE shop.chain_cursor SET last_block=$1,last_block_hash=$2,folded_block=$1,sale_verified_through=$1")
+            .bind(tip as i64).bind(chain.hash_of(tip)).execute(&db.pool).await.unwrap();
+        let standing = row().await;
+        assert_eq!(run().await, 0, "nothing owed before {owed}");
+        assert_eq!(row().await, standing);
+        assert_eq!(standing.0, tip as i64 - 1);
+
+        sqlx::query(owed).bind(CARL).execute(&db.pool).await.unwrap();
+        assert!(run().await > 0, "{owed}");
+        assert_eq!(row().await.0, tip as i64, "{owed}");
+        assert_eq!(run().await, 0, "settled: {owed}");
+    }
+    db.drop().await;
+}
+
+/// Each log a reader takes up to the published block, and each repair a pass
+/// makes, is owed on its own network and in its own window only.
+#[tokio::test]
+async fn accounting_owes_every_log_past_the_publication_and_every_due_repair() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    for net in ChainNet::ALL {
+        sale_fold::test_support::publish(&db.pool, net, 100).await;
+    }
+    let mut tx = db.pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO shop.sale_exclusion_coverage(network,block_number,generation) SELECT network,block_number,generation FROM shop.sale_publication")
+        .execute(&mut *tx).await.unwrap();
+    let hash = format!("0x{:064x}", 7);
+    // `None`: owed whatever the window.
+    for (network, window, change) in [
+        ("matic", Some(105), format!("INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id) VALUES('matic',105,1,1,'transfer','{CARL}','{CARL}',1)")),
+        ("ethereum", Some(105), format!("INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id) VALUES('ethereum',105,1,1,'name_registered','{CARL}','{CARL}',1)")),
+        ("matic", Some(105), format!("INSERT INTO shop.sale_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id,item_id,buyer,tx_hash) VALUES('matic',105,1,1,'mint','{CARL}','{CARL}',1,1,'{BOB}','{hash}')")),
+        ("matic", Some(105), format!("INSERT INTO shop.trade_event(network,block_number,log_index,block_time,marketplace_address,kind,caller,hashed_signature,tx_hash) VALUES('matic',105,1,1,'{CARL}','signature_cancelled','{BOB}','0x01','{hash}')")),
+        ("matic", Some(105), format!("INSERT INTO shop.collection_event(network,block_number,log_index,block_time,kind,contract_address) VALUES('matic',105,1,1,'complete','{CARL}')")),
+        ("matic", Some(105), format!("INSERT INTO shop.store_sale_line(block_number,bought_log,block_time,ordinal,tx_hash,contract_address,item_id,beneficiary,price) VALUES(105,1,1,0,'{hash}','{CARL}',1,'{BOB}',1)")),
+        ("ethereum", Some(105), format!("INSERT INTO shop.name_purchase(venue,block_number,log_index,block_time,caller,beneficiary,price,name,tx_hash) VALUES('{CARL}',105,1,1,'{BOB}','{BOB}',1,'name','{hash}')")),
+        ("ethereum", Some(105), format!("INSERT INTO land_authz.authz_event(block_number,log_index,block_time,token_address,kind,token_id,account) VALUES(105,1,1,'{CARL}','transfer',1,'{BOB}')")),
+        ("matic", None, format!("INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time) VALUES('matic',50,1,'{hash}','{CARL}','order',1)")),
+        ("matic", None, format!("INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_read,creator_attempted_at) VALUES('matic',50,1,'{hash}','{CARL}','store',1,true,timezone('UTC',now())-interval '6 minutes')")),
+        // One due retry is owed whatever else waits for its own.
+        ("matic", None, format!("INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_attempted_at)
+            SELECT 'matic',50+n,1,'{hash}','{CARL}','order',1,timezone('UTC',now())-n*interval '3 minutes' FROM generate_series(0,2) n")),
+        ("matic", None, format!("INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_attempted_at)
+            VALUES('matic',50,1,'{hash}','{CARL}','order',1,timezone('UTC',now())),('matic',51,1,'{hash}','{CARL}','order',1,NULL)")),
+        ("matic", None, format!("INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_read,creator_attempted_at)
+            VALUES('matic',50,1,'{hash}','{CARL}','store',1,true,timezone('UTC',now())),('matic',51,1,'{hash}','{CARL}','store',1,true,NULL)")),
+        ("ethereum", None, "DELETE FROM shop.sale_exclusion_coverage WHERE network='ethereum'".into()),
+        ("ethereum", None, "INSERT INTO shop.creator_rail_publication(network,window_start,changes) VALUES('ethereum',1,'{\"0\":\"1\"}')".into()),
+    ] {
+        sqlx::raw_sql("SAVEPOINT change").execute(&mut *tx).await.unwrap();
+        for changed in [false, true] {
+            if changed {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(change.clone())).execute(&mut *tx).await.unwrap();
+            }
+            for net in ["ethereum", "matic"] {
+                for (from, to) in [(100, 104), (104, 105), (105, 110)] {
+                    let owed: bool = sqlx::query_scalar(include_str!("../sale_fold/owed.sql"))
+                        .bind(net).bind(from as i64).bind(to as i64)
+                        .fetch_one(&mut *tx).await.unwrap();
+                    assert_eq!(
+                        owed,
+                        changed && net == network && window.is_none_or(|w| w > from && w <= to),
+                        "{net} {from}..{to} {changed}: {change}"
+                    );
+                }
+            }
+        }
+        sqlx::raw_sql("ROLLBACK TO SAVEPOINT change").execute(&mut *tx).await.unwrap();
+    }
+    for settled in [
+        format!(
+            "INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_attempted_at) VALUES('matic',50,1,'{hash}','{CARL}','order',1,timezone('UTC',now())-interval '4 minutes')"
+        ),
+        // Only a Polygon store sale waits for a creator.
+        format!(
+            "INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_read,creator_attempted_at)
+             VALUES('matic',51,1,'{hash}','{CARL}','store',1,true,timezone('UTC',now())-interval '4 minutes'),
+                ('matic',52,1,'{hash}','{CARL}','order',1,true,NULL),('ethereum',52,1,'{hash}','{CARL}','store',1,true,NULL)"
+        ),
+        format!(
+            "INSERT INTO land_authz.authz_event(block_number,log_index,block_time,token_address,kind,token_id,account) VALUES(105,1,1,'{CARL}','approval',1,'{BOB}')"
+        ),
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(settled.clone()))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        for net in ["ethereum", "matic"] {
+            let owed: bool = sqlx::query_scalar(include_str!("../sale_fold/owed.sql"))
+                .bind(net)
+                .bind(100_i64)
+                .bind(110_i64)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            assert!(!owed, "{net}: {settled}");
+        }
+    }
+    drop(tx);
+    db.drop().await;
+}
+
+/// Neither retry check reads the ledger to learn that nothing is due, however
+/// many rows the planner expects: other kinds of sale never have their
+/// creator checked, and a provider can refuse many receipts at once.
+#[tokio::test]
+async fn the_retry_checks_read_their_pending_indexes_not_the_ledger() {
+    use sqlx::Row;
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let mut conn = db.pool.acquire().await.unwrap();
+    for net in ChainNet::ALL {
+        sale_fold::test_support::publish(&db.pool, net, 100_000).await;
+    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO shop.sale_exclusion_coverage(network,block_number,generation) SELECT network,block_number,generation FROM shop.sale_publication;
+         INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_read,receipt_attempted_at,creator_checked)
+             SELECT CASE WHEN n%5=0 THEN 'ethereum' ELSE 'matic' END,n,1,'0x'||lpad(to_hex(n),64,'0'),'{CARL}',CASE WHEN n%4=0 THEN 'order' ELSE 'store' END,n,
+                 n%10>0,CASE WHEN n%10=0 THEN timezone('UTC',now()) END,n%4>0
+             FROM generate_series(1,20000) n;
+         ANALYZE shop.sale_execution;
+         PREPARE owed(text,bigint,bigint) AS {}",
+        include_str!("../sale_fold/owed.sql")
+    )))
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    for mode in ["custom", "generic"] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "SET plan_cache_mode=force_{mode}_plan"
+        )))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        for net in ["ethereum", "matic"] {
+            let plan: Value = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE owed('{net}',100000,100010)"
+            )))
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap()
+            .get(0);
+            let mut nodes = vec![&plan[0]["Plan"]];
+            let mut indexes = Vec::new();
+            while let Some(node) = nodes.pop() {
+                if node["Relation Name"] == "sale_execution" && node["Actual Loops"] != 0 {
+                    let read = node["Actual Rows"].as_f64().unwrap()
+                        + node["Rows Removed by Filter"].as_f64().unwrap_or_default();
+                    assert!(read <= 1.0, "{net}, {mode}: {plan:#}");
+                    indexes.push(node["Index Name"].as_str().unwrap_or("none"));
+                }
+                nodes.extend(node["Plans"].as_array().into_iter().flatten());
+            }
+            indexes.sort_unstable();
+            let expected = [
+                "sale_execution_pending_creator",
+                "sale_execution_pending_receipt",
+            ];
+            assert_eq!(
+                indexes,
+                &expected[usize::from(net == "ethereum")..],
+                "{net}, {mode}: {plan:#}"
+            );
+        }
+    }
+    drop(conn);
+    db.drop().await;
+}
+
+/// A latest-sales table to refill takes its windows back to back.
+#[tokio::test]
+async fn the_latest_sales_refill_in_one_scheduled_pass() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let net = ChainNet::Matic;
+    // Past one refill window of 5,000,000 blocks.
+    let first = Deployments::mainnet(net).start + 6_000_000;
+    let chain = FakeChain::new(first + 54, vec![], 1000, 100);
+    let url = serve(chain.clone()).await;
+    let st = state_over(db.pool.clone(), &url, index_settings(100, 100), false);
+    let rpc = Rpc::at(&st.http, &url);
+    seed(&db.pool, &chain, first, 50).await;
+    let jobs = crate::jobs::Jobs::new();
+    let ctx = crate::market::market_tests::job_ctx(&jobs).await;
+    let tip = first as i64 + 50;
+    // About 25 windows of 250,000 blocks: more than one pass on a slow machine.
+    for _ in 0..10 {
+        sale_fold::scheduled_pass(&db.pool, &rpc, net, &ctx)
+            .await
+            .unwrap();
+        if published(&db.pool).await == (tip, true) {
+            break;
+        }
+    }
+    assert_eq!(published(&db.pool).await, (tip, true));
+    let sold = economic_rows(&db.pool, "nft_last_sale").await;
+    assert_eq!(sold.len(), 50);
+    for clear in [
+        "UPDATE shop.sale_publication SET last_sale_through = NULL",
+        "DELETE FROM shop.nft_last_sale",
+    ] {
+        sqlx::query(clear).execute(&db.pool).await.unwrap();
+    }
+    sale_fold::scheduled_pass(&db.pool, &rpc, net, &ctx)
+        .await
+        .unwrap();
+    let through: Option<i64> =
+        sqlx::query_scalar("SELECT last_sale_through FROM shop.sale_publication")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(through, Some(tip));
+    assert_eq!(economic_rows(&db.pool, "nft_last_sale").await, sold);
+    db.drop().await;
+}
