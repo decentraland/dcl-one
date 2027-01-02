@@ -3796,6 +3796,22 @@ async fn native_aggregate_limit_disconnect_releases_preauth_and_reuses_slot() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_tick_that_fills_its_period_leaves_time_before_the_next_one() {
+    use std::time::Duration;
+
+    for (tick, next) in [(10, 50), (39, 50), (45, 55), (50, 60), (120, 130)] {
+        let mut ticker = PulseServer::simulation_ticker(50);
+        ticker.tick().await;
+        let started = tokio::time::Instant::now();
+        let tick = Duration::from_millis(tick);
+        tokio::time::advance(tick).await;
+        PulseServer::leave_time_for_clients(&mut ticker, tick);
+        ticker.tick().await;
+        assert_eq!(started.elapsed(), Duration::from_millis(next), "{tick:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn simulation_ticker_runs_one_pass_after_an_overrun() {
     use std::time::Duration;
 

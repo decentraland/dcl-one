@@ -1800,6 +1800,15 @@ impl PulseServer {
         ticker
     }
 
+    /// After a tick that used up its period the next one is due at once, and what the clients
+    /// send would wait behind it. They get a fifth of a period first.
+    fn leave_time_for_clients(ticker: &mut tokio::time::Interval, tick: std::time::Duration) {
+        let share = ticker.period() / 5;
+        if ticker.period().saturating_sub(tick) < share {
+            ticker.reset_after(share);
+        }
+    }
+
     async fn run_inspected(
         mut self,
         mut transports: Transports,
@@ -1941,6 +1950,7 @@ impl PulseServer {
                         self.pre_auth.in_flight(),
                     );
                     self.flush_metrics(&mut transports);
+                    Self::leave_time_for_clients(&mut ticker, tick_started.elapsed());
                 }
                 _ = self.replay_policy.journal_progressed() => {
                     self.release_journaled(&mut transports).await?;

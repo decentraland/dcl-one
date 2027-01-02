@@ -299,6 +299,8 @@ The Rust and C# overrun counts are not directly comparable. Rust times more work
 pushes its count up; it takes one sample per base tick, which pulls it down. Missed ticks are not
 replayed (`MissedTickBehavior::Delay`), so a saturated loop counts an overrun on every tick, while
 `pulse_simulation_tick_delay_seconds` shows only how late each tick started and does not accumulate.
+After a tick that took more than four fifths of its period the next one starts a fifth of a period
+later, so that the loop reads what the clients sent in between.
 
 `pulse_recovery_pending_operations` is the takeover operations still awaiting completion across the
 retained recovery records, and `pulse_recovery_capacity_blocked` is 1 while recovery capacity blocks
