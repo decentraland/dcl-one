@@ -46,7 +46,9 @@ export async function quoteFits(id: string, chain: ChainClient, budget: bigint) 
 }
 
 /** The listings a case signs, in order. Each one is cancelled before the next, and before the end. */
-const LISTS = new Map([["UC-26d", ["1"]], ["UC-26e", ["1", "1.5"]]]);
+const LISTS = new Map([["UC-26d", ["1"]], ["UC-26e", ["1", "1.5"]], ["UC-28d", ["1"]], ["UC-28e", ["1"]]]);
+/** Whether its listings are for rent, at that price a day. */
+export const listsRent = (id: string) => id === "UC-28d" || id === "UC-28e";
 export const listingPrices = (id: string): readonly string[] | undefined => LISTS.get(id);
 /** The page sets a listing's last day when its form opens, and the guard works it out again at the signature. So a case that
  * lists doesn't start, and isn't claimed, within an hour of the moment at which that day changes. */
@@ -69,6 +71,8 @@ const caps = new Map([
   ["UC-27c", 1_600_000_000_000_000n],
   ["UC-26d", 1_600_000_000_000_000n],
   ["UC-26e", 2_400_000_000_000_000n],
+  ["UC-28d", 1_600_000_000_000_000n],
+  ["UC-28e", 1_600_000_000_000_000n],
   ["UC-31c", 2_200_000_000_000_000n],
   ["UC-25j", 2_200_000_000_000_000n],
   ["UC-27d", 3_000_000_000_000_000n],

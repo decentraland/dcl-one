@@ -404,7 +404,7 @@ payment is confirmed is reported separately from an unknown payment. Both stop t
 #### Paid Sepolia cases
 
 With `--spend-gas` an email run accepts only a single case by its exact ID. Set `E2E_MAX_ETH` explicitly
-to at most 0.0016 for UC-43h or UC-27c, exactly 0.0016 for UC-26d, 0.0024 for UC-26e, 0.0022 for UC-31c or UC-25j, or 0.003 for UC-27d or UC-29f. Set `E2E_MAX_BATCH_ETH` to at least
+to at most 0.0016 for UC-43h or UC-27c, exactly 0.0016 for UC-26d, UC-28d or UC-28e, 0.0024 for UC-26e, 0.0022 for UC-31c or UC-25j, or 0.003 for UC-27d or UC-29f. Set `E2E_MAX_BATCH_ETH` to at least
 the case limit and at most 0.0054. A file named for the case in the user's `.shop-journey-paid`
 directory reserves the entire case once, even if it fails or stops before signing. A retry is refused.
 Before that, the runner works out the fee that the Shop would quote now. The run stops, and the case stays unclaimed,
@@ -415,11 +415,13 @@ A second run using that login stops before making a claim. A normal exit release
 on failure. A crash leaves the `.lock` file in place. Check that the run ended and reconcile the
 account's transactions and any open offer before removing its leftover lock. Keep the case claim.
 The claim precedes the site check. Each transaction reserves its maximum cost before signing.
-UC-26d and UC-26e put the LAND in `E2E_EMAIL_LAND` on public sale at 1 MANA, and UC-26e again at 1.5. Neither case
+UC-26d and UC-26e put the LAND in `E2E_EMAIL_LAND` on public sale at 1 MANA, and UC-26e again at 1.5.
+UC-28d and UC-28e list it for rent at 1 MANA a day, for 1 or 7 days. None of these cases
 starts within an hour of the moment at which a 30-day expiry passes to the next day. Each listing is
 compared whole with the expected one, and cancelled before the next one or the end. Anyone on Sepolia can buy the
-LAND while a listing is open. A run that dies then leaves it open until somebody cancels it or it expires. The final
-check says whether a listing was bought or is still open.
+LAND, or rent it, while a listing is open. The Rentals contract holds a rented LAND until the rental ends, and then the
+account has to claim it back. A run that dies then leaves it open until somebody cancels it or it expires. The final
+check says whether a listing was bought, rented or is still open.
 Offers require at least 0.00146 ETH of budget, with a ceiling of 4 gwei, 165,000 gas for approval and
 200,000 for cancellation. The offer expires at the end of tomorrow. If fees rise after signing,
 check My offers and cancel any open 1 MANA offer manually when fees permit.

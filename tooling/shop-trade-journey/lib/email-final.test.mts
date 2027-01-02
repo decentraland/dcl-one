@@ -74,19 +74,20 @@ test("final checks survive a cut, missing cancellation, revert, lost reply or un
 });
 
 test("a listing that ends bought, open or unread fails the run and is named in the report", async () => {
-  for (const state of ["cancelled", "bought", "open", "unknown"] as const) {
-    const run = { uc: "UC-26d", steps: [] } as unknown as RunRecord;
+  for (const rent of [false, true]) for (const state of ["cancelled", rent ? "rented" : "bought", "open", "unknown"] as const) {
+    const run = { uc: rent ? "UC-28d" : "UC-26d", steps: [] } as unknown as RunRecord;
     const id = "00000000-0000-4000-8000-000000000001";
     await reconcileEmail(run, { wallet: { address: SEPOLIA.mana, sent: [], submissions: 0, lost: 0 }, cut: [], finishEmail: async () => {} } as never, [], {
-      audit: { attempts: [], listing: { price: "1", expires: 1800000000, published: true, id,
+      audit: { attempts: [], listing: { price: "1", expires: 1800000000, published: true, id, ...(rent ? { rent } : {}),
         state: async () => { if (state === "unknown") throw new Error("private marker"); return state; } } },
       expected: { nonce: 4, gas: 20n, mana: 4n, lands: ["1"] }, receipt: async () => { throw new Error(); },
       final: async () => ({ nonce: async () => 4, gas: async () => 20n, mana: async () => 4n, lands: async () => ["1"] }),
     });
     assert.deepEqual(run.emailFailures, state === "cancelled" ? undefined : ["email-listing-" + state]);
     assert.deepEqual(run.emailListing, state === "cancelled" ? undefined
-      : { price: "1", until: new Date(1800000000000).toISOString(), published: true, state, id });
-    if (run.emailListing) assert.match(listingLeft(run.emailListing), { bought: /bought the LAND for 1 MANA.*Trade 0{8}-/, open: /is still open.*2027-01-15.*Trade/, unknown: /may still be open/, cancelled: /-/ }[state]);
+      : { price: "1", until: new Date(1800000000000).toISOString(), published: true, state, ...(rent ? { rent } : {}), id });
+    if (run.emailListing) assert.match(listingLeft(run.emailListing), { bought: /bought the LAND for 1 MANA.*Trade 0{8}-/, rented: /rented the LAND at 1 MANA a day.*claim it back.*Listing 0{8}-/,
+      open: rent ? /rental listing at 1 MANA a day is still open.*can rent it until 2027-01-15.*Listing/ : /is still open.*can buy it until 2027-01-15.*Trade/, unknown: /may still be open/, cancelled: /-/ }[state]);
   }
 });
 
