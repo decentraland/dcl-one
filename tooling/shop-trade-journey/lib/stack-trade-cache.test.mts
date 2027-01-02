@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { AMOY_TRADE_CONTRACTS } from "./contracts.mts";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
 import { test } from "node:test";
+import { polygonAmoy } from "viem/chains";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -93,6 +94,34 @@ test("the storage supplement admits just seven fixed MarketplaceV5 slots in orde
   assert.deepEqual(seen, [{ method: "eth_chainId", params: [] }, header("amoy"), ...plan, header("amoy")]);
 });
 
+test("the trade pages request only the pinned display feed and listing checks", async () => {
+  const block = hex(pins.amoy.block);
+  const registry = new URL("../../../services/catalyst/shop/src/evm/addresses.json", import.meta.url);
+  const feed = JSON.parse(readFileSync(registry, "utf8")).amoy.MockAggregatorManaUsd.toLowerCase();
+  const slot = (address: string, n: number) => ({ method: "eth_getStorageAt", params: [address, hex(n), block] });
+  const account = (address: string) => ["eth_getCode", "eth_getBalance", "eth_getTransactionCount"]
+    .map(method => ({ method, params: [address, block] }));
+  const rows = tradeReads("pages");
+  assert.deepEqual(rows, [slot(AMOY_TRADE_CONTRACTS[1].toLowerCase(), 14), ...account(feed),
+    ...[3, 1, 2].map(n => slot(feed, n)), ...account(polygonAmoy.contracts.multicall3.address.toLowerCase())]);
+  const seen: Read[] = [];
+  const attempt = (input: Read[], address: string) => tradeExtension(input, async q => {
+    seen.push(q);
+    if (q.method === "eth_chainId") return hex(80002);
+    if (q.method === "eth_getBlockByNumber") return { number: block, hash: pins.amoy.hash };
+    if (q.method === "eth_getStorageAt") return "0x" + address.slice(2).padStart(64, "0");
+    return "0x1234";
+  }, "pages");
+  for (const bad of [rows.toReversed(), rows.slice(1), [...rows, rows[0]], rows.with(0, slot(feed, 14)), tradeReads(true)])
+    await assert.rejects(attempt(bad, feed));
+  assert.equal(seen.length, 0);
+  await assert.rejects(attempt(rows, AMOY_TRADE_CONTRACTS[1].toLowerCase()), /feed address/);
+  assert.equal(seen.length, 3);
+  seen.length = 0;
+  await assert.rejects(attempt(rows, feed), /runtime/);
+  assert.equal(seen.length, 4);
+});
+
 for (const slots of [false, true]) test("trade cache failures never print provider text / " + (slots ? "slots" : "accounts"), t => {
   const dir = mkdtempSync(join(tmpdir(), "trade-cache-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -161,6 +190,8 @@ for (const slots of [false, true]) test("trade cache failures never print provid
   const last = steps.length;
   assert.equal(run(last, 'return ok({hash: "0x" + "0".repeat(64), number: "' + block.number + '"})'),
     "Cache preparation failed at header recheck (header changed)");
+  assert.equal(run(last, 'return ok({ ...' + JSON.stringify(block) + ', timestamp: "0x1" })'),
+    "Cache preparation failed at header recheck (unexpected value)");
   assert.equal(run(last, 'appendFileSync(join(process.argv[3], "amoy.json"), " ")', endpoint, saved + " "),
     "Cache preparation failed at cache recheck (cache changed)");
   writeFileSync(file, saved);

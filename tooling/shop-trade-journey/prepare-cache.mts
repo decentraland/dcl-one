@@ -9,7 +9,7 @@ let failure = "Cache preparation refused or incomplete";
 
 async function prepare() {
   const [, , net, path] = process.argv;
-  const slots = process.argv[4] === "--trade-slots";
+  const slots = process.argv[4] === "--trade-pages" ? "pages" : process.argv[4] === "--trade-slots";
   const trades = net === "amoy" && (slots || process.argv[4] === "--trades");
   if ((net !== "amoy" && net !== "sepolia") || !path || process.argv.length !== (trades ? 5 : 4) || process.execArgv.length ||
       Object.keys(process.env).some(k => k !== "__CF_USER_TEXT_ENCODING") || process.stdin.isTTY) throw Error();
@@ -94,6 +94,7 @@ async function prepare() {
     if (slots) {
       stage("trade account cache");
       for (const q of tradeReads()) if (lookup(q) === "0x") throw Error();
+      if (slots === "pages") for (const q of tradeReads(true)) lookup(q);
     }
     for (const [q] of previous) {
       if (reads.some(r => JSON.stringify([r.method, r.params]) === JSON.stringify([q.method, q.params]))) throw Error();

@@ -950,6 +950,12 @@ same block for the signature index, pause flag, reentrancy guard, fee collector,
 fee rate, royalty resolver and royalty rate. A missing slot stops the offline
 run. Both proofs replayed against the same cache with fresh accounts and collections.
 
+For the two browser journeys, use `--trade-pages` on both commands after
+`--trade-slots`. It adds ten public reads for the MANA display rate and
+Multicall3 at the same pin. It verifies the feed address, both contract
+runtimes and the unchanged block before saving. An existing row stops the
+capture before the first request.
+
 Setup issues one copy to A and grants the marketplace permission to transfer
 that copy and spend B's MANA. Both accounts end setup with nonce 1 and zero
 POL. The guard checks those values again after the relay pays. The same
