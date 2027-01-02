@@ -1042,6 +1042,7 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0151_explore_event_window_index",
             "0152_imposter_bake_archives",
             "0155_camera_import_keeps_deleted",
+            "0156_shop_trade_verdict_network",
         ])
         .collect();
     let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)

@@ -12000,8 +12000,9 @@ is refolded (`folded_block = -1`). A trade that cannot get one is marked
 
 The verdict fold touches:
 - the trades with no folded verdict;
-- the trades a traded or cancelled signature past the cursor names, by hash
-  or digest;
+- the network's trades that a traded or cancelled signature past the cursor
+  names, by hash or digest. A log can name a trade of the other network, since
+  anyone can cancel any signature on a marketplace; it touches no verdict;
 - every trade of a signer or contract whose signature index moved past the
   cursor;
 - on a rebuild, every trade of the network.
@@ -12034,8 +12035,29 @@ while the lock was awaited. A fold from an earlier binary leaves the queue in
 place. The next fold drops those rows without refolding the trades it already
 folded.
 
+An index process that does not check the trade's network writes its own block
+on the verdict of a trade of the other network, when a log names it. A later
+fold looks again only at the trades above, so the verdict keeps that block, and
+an open Ethereum trade stays off the listings. Step
+`0156_shop_trade_verdict_network` marks those verdicts once, and the next pass
+of each network folds them. Once the last such process has stopped, run its
+statement again. It marks nothing when no verdict is wrong:
+
+```sql
+-- The open verdicts that hold a block their own network never read.
+UPDATE shop.trade_chain_state s SET folded_block = -1
+FROM shop.trades t, shop.chain_cursor c
+WHERE t.id = s.trade_id AND c.indexer = 'trade_events' AND c.network = lower(t.network)
+  AND s.status = 'open'
+  AND s.folded_block >= 0 AND s.folded_block NOT BETWEEN c.start_block AND c.last_block;
+```
+
 Invariants:
 
+- The `folded_block` of an open verdict is the block a fold of the trade's own
+  network reached, or `-1`. The listing reads compare it with that network's
+  cursor. A `sold` or `cancelled` verdict can keep a block of the other
+  network: its status still comes from its own network's events.
 - A digest in `trade_chain_state` recovers the trade's signer. A verified
   digest is never overwritten (`WHERE digest IS NULL`).
 - `digest_failed_at` is set only while `digest` is NULL (a CHECK). A database
