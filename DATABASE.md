@@ -70,6 +70,9 @@ the data and its operations.
    parameters, the upgrade test does. A parameter no step may set
    (`fillfactor`) reaches an existing table by an operator's documented
    `ALTER TABLE`, as in "Blob handoff pins workload".
+   A step may also analyze named columns of one table
+   (`ANALYZE t (c, …)`), for a column it adds and a read filters by: the
+   planner has no statistics for it before the next autoanalyze.
    A step that only adds columns (`ALTER TABLE [IF EXISTS] t ADD COLUMN IF
    NOT EXISTS …`, one action or several) takes no lock when every column is
    already there, or when its table is absent under `IF EXISTS`. A step
@@ -90,9 +93,10 @@ the data and its operations.
      and the table of an index `DROP INDEX IF EXISTS` drops;
    - SHARE ROW EXCLUSIVE: `CREATE OR REPLACE TRIGGER`'s table, and both tables
      of a foreign key the step adds;
-   - SHARE UPDATE EXCLUSIVE: the autovacuum parameters and `COMMENT ON TABLE`
-     or `COLUMN` (a comment on a table's constraint, trigger, policy or rule
-     locks that object, and the table only in ACCESS SHARE).
+   - SHARE UPDATE EXCLUSIVE: the autovacuum parameters, `ANALYZE`, and
+     `COMMENT ON TABLE` or `COLUMN` (a comment on a table's constraint,
+     trigger, policy or rule locks that object, and the table only in ACCESS
+     SHARE).
    A backfill `UPDATE` keeps its own waits, which are on rows, and a view
    stays out (locking one locks its base tables too).
    Each pending statement is judged as the earlier ones leave the
@@ -12001,10 +12005,50 @@ is refolded (`folded_block = -1`). A trade that cannot get one is marked
 The verdict fold touches:
 - the trades with no folded verdict;
 - the trades a traded or cancelled signature past the cursor names, by hash
-  or digest;
+  or digest, and those whose digest a V3 sale past the cursor names;
 - every trade of a signer or contract whose signature index moved past the
   cursor;
 - on a rebuild, every trade of the network.
+
+It counts a trade's uses and cancellations as its contract does:
+- **V1** keys both by the signature alone, so an event counts whoever signed
+  or cancelled (`trade_events::V1_CONTRACTS`);
+- **V2** keys both by the signer and the signature;
+- **V3** keys both by the signer and the digest. `shop.trade_event.trade_digest`
+  holds the digest a V3 sale names, so a sale with another signature of the
+  same terms counts. `trade_event_digest_idx` finds those sales. A V3 sale
+  without the column counts only by its signature until its log is read again.
+
+`/v1/trades/{signature}/accept` and `/v1/cancelled-trades` count by the same
+keys.
+
+The fold looks again only at the trades above, so a stored verdict keeps the
+keys it was folded with. An index process without these keys leaves two kinds
+of trade `open`: a V1 trade sold or cancelled under another address, and a V3
+trade sold with another signature. A full refold by such a process also opens
+again the ones already closed. Once no such process runs, this statement marks
+the open trades that have such an event, and the next pass folds them. Until
+that pass they are off the listings; every other trade stays on them:
+
+```sql
+-- The open trades a fold without these keys may have left open.
+UPDATE shop.trade_chain_state SET folded_block = -1
+ WHERE status = 'open' AND folded_block >= 0 AND trade_id IN (
+   SELECT t.id FROM shop.trade_event e JOIN shop.trades t ON t.hashed_signature = e.hashed_signature
+    WHERE e.marketplace_address IN
+     ('0x540fb08edb56aae562864b390542c97f562825ba', '0x2d6b3508f9aca32d2550f92b2addba932e73c1ff',
+      '0x6ab20ae56673ed65f520b7be332aeb61b3ed727d', '0x54bdd3ffc1448bdab0251f05dd554eec803adb2f')
+   UNION ALL
+   SELECT s.trade_id FROM shop.trade_event e JOIN shop.trade_chain_state s ON s.digest = e.trade_digest);
+```
+
+It does not reach a V3 sale that such a process stored, because the row has no
+digest. Only a rebuild of `trade_events` reads that log again. It is not worth
+it for these sales alone: until its walk ends, the routes that list, price or
+report the status of trades answer 503 on both networks.
+
+Between an event's write and the fold of the same pass, the open-listing reads
+hide a trade only for an event with its own signature and signer.
 
 The trades with no folded verdict are read from two places, not found by
 testing every trade:

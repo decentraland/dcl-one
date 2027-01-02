@@ -1802,6 +1802,7 @@ async fn every_step_form_takes_only_the_locks_its_targets_name() {
         ("COMMENT ON POLICY b_pol ON ul.b IS 'p'", 0),
         ("COMMENT ON RULE b_rule ON ul.b IS 'r'", 0),
         ("DROP INDEX IF EXISTS ul.b_a_idx", 1),
+        ("ANALYZE ul.a (id)", 1),
         ("UPDATE ul.a SET id = id", 0),
     ];
     for (stmt, tables) in forms {
@@ -2322,4 +2323,6 @@ const MAIN_STEP_LOCKS: &str = r#"
 0152 ops.imposter_bakes constraint imposter_bakes_realm_check
 0152 ops.imposter_bakes ACCESS EXCLUSIVE
 0155 camera_reel.imported_images constraint imported_images_id_fkey
+0158 shop.trade_event ACCESS EXCLUSIVE
+0158 shop.trade_event SHARE UPDATE EXCLUSIVE
 "#;

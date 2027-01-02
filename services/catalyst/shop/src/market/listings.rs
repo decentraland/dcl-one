@@ -18,7 +18,7 @@
 //! through the ONE outbound client and its SSRF guard. A V3 trade stores its
 //! cancellation digest, the EIP-712 signing hash the signature was verified
 //! over (`trade_digest`, as marketplace-server stores it); the `trade_events`
-//! fold verifies it and keys the trade's V3 cancellation on it
+//! fold verifies it and keys the trade's V3 sales and cancellation on it
 //! (`trade_chain_state.digest`); `GET /v1/trades/{hash}/accept` is served
 //! there. `GET /v1/activity` (a wallet's sales, bids and orders across the
 //! squid tables) answers the envelope.
@@ -1711,7 +1711,7 @@ const CREATE_TRADE_SQL: &str = "WITH t AS (
      )
      SELECT id::text FROM t";
 
-/// The V3 cancellation key of `trade` signed on `contract`: its EIP-712
+/// The V3 key of `trade` signed on `contract`: its EIP-712
 /// signing hash against that marketplace's domain, `None` on a marketplace
 /// that cancels by signature (V1, V2) or one this node does not know.
 pub(crate) fn cancellation_digest(trade: &TradeCreation, contract: &str) -> Option<String> {

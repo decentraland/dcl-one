@@ -627,7 +627,8 @@ const STRICT_LOCKS: bool = cfg!(any(test, feature = "test-support"));
 /// …)` or `RESET (…)`, `toast.autovacuum_…` too, each set to a number or a
 /// boolean, as the statement's only action: they take a SHARE UPDATE
 /// EXCLUSIVE lock and touch no row; any other storage parameter, alone or
-/// mixed in, is refused), or makes a
+/// mixed in, is refused), analyzes named columns of one table (`ANALYZE t
+/// (c, …)`, for a column it adds and a read filters by), or makes a
 /// table of [`DISPOSABLE`] unlogged (`SET UNLOGGED`: the rows stay and a
 /// binary still running reads and writes it as before; the table is
 /// rewritten under its exclusive lock, which is held until the migration's
@@ -811,6 +812,17 @@ pub fn classify_step(stmt: &str) -> Result<StepStatement, String> {
         ),
         ("UPDATE", _) => Ok(StepStatement::Plain),
         ("COMMENT", "ON") => Ok(StepStatement::Plain),
+        ("ANALYZE", _)
+            if stmt
+                .split_once('(')
+                .is_some_and(|(head, _)| words(head).len() == 2)
+                && top_level_comma_parts(stmt).len() == 1 =>
+        {
+            Ok(StepStatement::Plain)
+        }
+        ("ANALYZE", _) => refuse(
+            "a step analyzes only named columns of one table: ANALYZE schema.table (column, …)",
+        ),
         ("DROP", "INDEX")
             if k(2) == "IF"
                 && k(3) == "EXISTS"
@@ -1286,6 +1298,7 @@ fn plain_lock_targets(stmt: &str) -> Vec<LockTarget> {
             // SHARE UPDATE EXCLUSIVE on the object, and only ACCESS SHARE on t.
             _ => Vec::new(),
         },
+        ("ANALYZE", _) => table(at(1), TableLock::ShareUpdateExclusive),
         ("DROP", "INDEX") if k(2) == "IF" && k(3) == "EXISTS" => (4..kw.len())
             .take_while(|&i| !matches!(k(i), "CASCADE" | "RESTRICT"))
             .map(|i| LockTarget::Index { index: at(i) })
@@ -4745,6 +4758,7 @@ mod tests {
             "COMMENT ON COLUMN a.t.c IS 'x'",
             "DROP INDEX IF EXISTS a.t_idx",
             "DROP INDEX IF EXISTS a.t_idx, a.u_idx RESTRICT;",
+            "ANALYZE a.t (c, d);",
         ] {
             assert!(classify_step(ok).is_ok(), "{ok}: {:?}", classify_step(ok));
         }
@@ -4788,6 +4802,14 @@ mod tests {
             (
                 "ALTER TABLE a.t ADD COLUMN IF NOT EXISTS c integer, ADD CONSTRAINT t_c_check CHECK (c >= 0)",
                 "several actions",
+            ),
+            ("ANALYZE", "named columns of one table"),
+            ("ANALYZE a.t", "named columns of one table"),
+            ("ANALYZE a.t (c), a.u (d)", "named columns of one table"),
+            ("ANALYZE VERBOSE a.t (c)", "named columns of one table"),
+            (
+                "ANALYZE (SKIP_LOCKED) a.t (c)",
+                "named columns of one table",
             ),
             ("ALTER TABLE a.t DROP COLUMN c", "never drops a column"),
             ("ALTER TABLE a.t DROP CONSTRAINT t_check", "IF EXISTS"),

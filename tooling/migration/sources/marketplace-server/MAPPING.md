@@ -65,9 +65,9 @@ routes over `shop.trades` answer the unavailable envelope naming it, which
 is the node's normal pre-ready behaviour. `trade_digest`, the V3
 cancellation key upstream stored at creation, is copied when it is a 32-byte
 hex value (lowercase), and replaces a mirrored copy's only when upstream has
-one. The fold keys a V3 cancellation on it once the signature recovers the
-signer over it, else on the digest it rebuilds from the row; a V3 trade with
-neither is left out of the open listings. Nothing is written to
+one. The fold keys V3 sales and cancellations on it once the signature
+recovers the signer over it, else on the digest it rebuilds from the row; a V3
+trade with neither is left out of the open listings. Nothing is written to
 `shop.trade_cancellations`, which holds only cancellations signed into the
 node.
 

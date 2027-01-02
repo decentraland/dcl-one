@@ -128,6 +128,7 @@ async fn read(
             .bind(skip)
             .bind(digest_venues)
             .bind(REASON)
+            .bind(&trade_events::V1_CONTRACTS[..])
             .fetch_one(&mut *tx)
             .await
             .map_err(readers::index_read_error)?;

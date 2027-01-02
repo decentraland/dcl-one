@@ -54,15 +54,15 @@ WITH published AS (
       AND NOT EXISTS (
           SELECT FROM shop.trade_event e
           WHERE e.network = t.network AND e.marketplace_address = t.venue
-              AND e.kind = 'signature_cancelled' AND e.caller = $1
+              AND e.kind = 'signature_cancelled' AND (e.caller = $1 OR t.venue = ANY($13))
               AND e.hashed_signature IN (t.hashed_signature, t.digest)
               AND (e.block_number, e.log_index) < (b.block_number, b.log_index)
       )
       AND (
           SELECT count(*) FROM shop.trade_event e
           WHERE e.network = t.network AND e.marketplace_address = t.venue
-              AND e.kind = 'traded' AND e.signer = $1
-              AND e.hashed_signature IN (t.hashed_signature, t.digest)
+              AND e.kind = 'traded' AND (e.signer = $1 OR t.venue = ANY($13))
+              AND (e.hashed_signature IN (t.hashed_signature, t.digest) OR e.trade_digest = t.digest)
               AND (e.block_number, e.log_index) < (b.block_number, b.log_index)
       ) < t.uses
 ), unrecreated AS MATERIALIZED (

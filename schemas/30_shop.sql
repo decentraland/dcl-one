@@ -94,9 +94,9 @@ CREATE TABLE shop.trades (
     created_at timestamp(3) without time zone NOT NULL DEFAULT timezone('UTC', now())::timestamp(3),
     mirrored_from text,
     mirrored_at timestamp without time zone,
-    -- The EIP-712 digest a V3 trade was signed over, the key of its V3
-    -- cancellation: stored when POST /v1/trades verifies the signature, or
-    -- copied from the trade's source (the marketplace-server import, the
+    -- The EIP-712 digest a V3 trade was signed over, the key of its V3 sales
+    -- and cancellation: stored when POST /v1/trades verifies the signature,
+    -- or copied from the trade's source (the marketplace-server import, the
     -- mirror). NULL for a V1/V2 trade and for a V3 one whose source had none;
     -- the trade-events fold accepts it only when the signature recovers the
     -- signer over it (trade_chain_state.digest).
@@ -17025,7 +17025,9 @@ INSERT INTO shop.land_proximity (x, y, distance_to_plaza, adjacent_to_road) VALU
 -- trade signature (shop.trades.hashed_signature), `caller` the
 -- transaction's msg sender (for a cancellation, whose signature it cancels),
 -- `new_index` the raised signer or contract signature index, `signer` and
--- `assets` the Traded event's trade (its sent/received arrays, read as a unit).
+-- `assets` the Traded event's trade (its sent/received arrays, read as a unit),
+-- `trade_digest` the EIP-712 digest a V3 Traded names (null in a V1 or V2 one,
+-- and in a V3 row last written before the column existed).
 CREATE TABLE shop.trade_event (
     network text NOT NULL,
     block_number bigint NOT NULL,
@@ -17039,6 +17041,7 @@ CREATE TABLE shop.trade_event (
     signer varchar(42),
     assets jsonb,
     tx_hash text NOT NULL,
+    trade_digest text,
     PRIMARY KEY (network, block_number, log_index),
     CONSTRAINT trade_event_network_known CHECK (network IN ('ethereum', 'matic')),
     CONSTRAINT trade_event_kind_known CHECK (kind IN ('traded', 'signature_cancelled', 'signer_index_increased', 'contract_index_increased')),
@@ -17049,18 +17052,21 @@ CREATE TABLE shop.trade_event (
 
 -- A trade's executions and cancellations: WHERE hashed_signature = ANY($1).
 CREATE INDEX trade_event_signature_idx ON shop.trade_event (hashed_signature, kind) WHERE hashed_signature IS NOT NULL;
+-- A V3 trade's executions, whichever signature of its terms they carried.
+CREATE INDEX trade_event_digest_idx ON shop.trade_event (trade_digest) WHERE trade_digest IS NOT NULL;
 -- The current signer / contract index of a marketplace: the latest row of
 -- (network, marketplace_address, kind, caller) by block.
 CREATE INDEX trade_event_index_idx ON shop.trade_event (network, marketplace_address, kind, caller, block_number DESC, log_index DESC) WHERE new_index IS NOT NULL;
 
 -- The chain's verdict on each stored trade, folded from trade_event: `sold`
--- once its Traded executions reach checks.uses, `cancelled` when its signer
--- cancelled the signature (v1/v2 by keccak256 of the signature, v3 by the
--- EIP-712 digest, computed here from the row) or a signer or contract
--- signature index moved away from the one it was signed with, else `open`.
--- Expiry and local cancellations stay read-time rules. Derived: a rebuild
--- refolds every trade; a trade row deleted takes its verdict with it.
--- `digest` is the V3 cancellation key the fold verified (the signature
+-- once its Traded executions reach checks.uses, `cancelled` when its
+-- signature was cancelled or a signer or contract signature index moved away
+-- from the one it was signed with, else `open`. Executions and cancellations
+-- count as the contract keys them: v1 by keccak256 of the signature, whoever
+-- the log names, v2 by the signer and that hash, v3 by the signer and the
+-- EIP-712 digest. Expiry and local cancellations stay read-time rules.
+-- Derived: a rebuild refolds every trade; a trade row deleted takes its
+-- verdict with it. `digest` is the V3 key the fold verified (the signature
 -- recovers the signer over it): the trade's stored digest, else the one
 -- rebuilt from the row. `digest_failed_at` is set while a V3 trade has no
 -- such digest (the time of the last attempt, retried after a backoff): its
@@ -17079,7 +17085,7 @@ CREATE TABLE shop.trade_chain_state (
     CONSTRAINT trade_chain_state_digest_or_failure CHECK (digest IS NULL OR digest_failed_at IS NULL)
 );
 
--- A v3 cancellation names the digest: WHERE digest = ANY($1) (the fold's touched set).
+-- A v3 sale or cancellation names the digest: WHERE digest = ANY($1) (the fold's touched set).
 CREATE INDEX trade_chain_state_digest_idx ON shop.trade_chain_state (digest) WHERE digest IS NOT NULL;
 -- The verdicts waiting for a refold: WHERE folded_block < 0, joined to their
 -- trade on the fold's network (the trade's network, not the one the verdict
