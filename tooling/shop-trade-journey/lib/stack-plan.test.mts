@@ -16,7 +16,7 @@ test("the launcher owns the immutable signers and limits for each supported plan
     const plan = planFor(id);
     assert.ok(Object.isFrozen(plan) && plan.every(Object.isFrozen));
     assert.deepEqual(plan.map(s => [s.actor, s.action, s.cap, s.packed]), id === "UC-11b"
-      ? [["a", "listing", 0n, false], ["b", "resale", 460_000n, true]]
-      : [["b", "offer", 0n, false], ["a", "accept", 460_000n, true]]);
+      ? [["a", "listing", 0n, false], ["b", "resale", 450_000n, true]]
+      : [["b", "offer", 0n, false], ["a", "accept", 450_000n, true]]);
   }
 });

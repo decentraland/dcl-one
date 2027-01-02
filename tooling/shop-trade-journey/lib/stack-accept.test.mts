@@ -42,7 +42,7 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " only accepts this si
   const meta = await caller.signTypedData(proof.typed as never);
   for (const fault of ["none", "gas", "fee", "nonce", "split", "caller"]) {
     const data = relayData(fault === "caller" ? owner.address : caller.address, proof.data, meta, fault !== "split");
-    const raw = await relay.signTransaction({ type: "eip1559", chainId: 80002, gas: fault === "gas" ? 460001n : 460000n,
+    const raw = await relay.signTransaction({ type: "eip1559", chainId: 80002, gas: fault === "gas" ? 450_001n : 450_000n,
       maxPriorityFeePerGas: 1000000000n, maxFeePerGas: fault === "fee" ? 1250000001n : 1000000000n, nonce: Number(fault === "nonce"), to: AMOY.marketplace, data });
     const check = inspectRelay(raw, relay.address, 0, meta, proof);
     if (fault === "none") assert.equal((await check).hash, keccak256(raw));

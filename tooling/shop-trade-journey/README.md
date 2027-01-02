@@ -948,7 +948,7 @@ reads. The separate `--trade-slots` option on both commands requires those
 account reads to be present. It adds seven fixed MarketplaceV5 slots at the
 same block for the signature index, pause flag, reentrancy guard, fee collector,
 fee rate, royalty resolver and royalty rate. A missing slot stops the offline
-run. Full fork coverage and the gas measurement are pending.
+run. Both proofs replayed against the same cache with fresh accounts and collections.
 
 Setup issues one copy to A and grants the marketplace permission to transfer
 that copy and spend B's MANA. Both accounts end setup with nonce 1 and zero
@@ -957,8 +957,20 @@ isolation and fresh-account requirements as the Store proof apply.
 
 The Shop must store exactly one signed trade. The guard checks its ID and
 contents, advances the local clock by mining one empty block and publishes
-the indexes before accepting the trade. A single packed relay call has a
-provisional ceiling of 460,000 gas at up to 1.25 gwei. The guard checks the
-receipt, transfers, fee and royalty, then requires the indexed trade to be
-sold. Forced publication measures no index delay. The private journal includes
-the native account baseline, trade ID, signature hash and clock checkpoints.
+the indexes before accepting the trade. The guard checks the receipt and
+transfers, then requires the indexed trade to be sold. For this single NFT,
+B pays 1 MANA. The treasury is the item beneficiary and receives the royalty.
+A receives the remainder and the fee collector receives nothing. The relay
+alone pays the acceptance gas. Forced publication measures no index delay.
+The private journal includes the native account baseline, trade ID, signature
+hash and clock checkpoints.
+
+| Local fork proof | Gas requested | Gas used |
+| --- | ---: | ---: |
+| UC-18a | 421,834 | 392,618 |
+| UC-11b | 421,822 | 392,606 |
+| UC-18a repeat | 421,810 | 392,594 |
+
+The single packed call has a ceiling of 450,000 gas at up to 1.25 gwei.
+This adds 5% to the largest request and rounds up to the next 10,000 for
+variation in calldata and gas estimates. A higher request stops the proof.

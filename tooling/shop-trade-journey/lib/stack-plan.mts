@@ -3,8 +3,8 @@ function step<A extends string>(actor: "a" | "b", action: A, cap: bigint, packed
 }
 
 const purchase = Object.freeze([step("b", "store", 130_000n), step("b", "buy", 460_000n)]);
-const resale = Object.freeze([step("a", "listing", 0n), step("b", "resale", 460_000n, true)]);
-const bid = Object.freeze([step("b", "offer", 0n), step("a", "accept", 460_000n, true)]);
+const resale = Object.freeze([step("a", "listing", 0n), step("b", "resale", 450_000n, true)]);
+const bid = Object.freeze([step("b", "offer", 0n), step("a", "accept", 450_000n, true)]);
 
 export function planFor(id: string) {
   switch (id) {
