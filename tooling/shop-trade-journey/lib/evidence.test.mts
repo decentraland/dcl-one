@@ -291,9 +291,10 @@ describe("Evidence", () => {
     assert.equal(outcome(evidence.run), "failed");
   });
   it("only keeps exact known Shop dialog sentences", () => {
-    const text = "It was stopped before anything was sent. Nothing was charged.";
-    assert.equal(shopMessage("the Shop said: " + text), text);
-    assert.equal(shopMessage(text + " secret"), "email-dialog");
+    for (const text of ["It was stopped before anything was sent. Nothing was charged.", "We couldn't check this offer. Try again in a moment."]) {
+      assert.equal(shopMessage("the Shop said: " + text), text);
+      assert.equal(shopMessage(text + " secret"), "email-dialog");
+    }
   });
   it("pictures A and B in the Shop and excludes login and private screens on success and failure", async () => {
     for (const fail of [true, false]) {

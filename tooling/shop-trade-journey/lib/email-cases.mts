@@ -321,13 +321,13 @@ export const emailWearable: Variant = {
 
 /**
  * Waits until the block before the newest one was made at or after the start time that B signed, so that a node one block
- * behind accepts the listing too. A read that fails is tried again. Returns how many seconds after that time the newest block was made.
+ * behind takes the listing or the offer too. A read that fails is tried again. Returns how many seconds after that time the newest block was made.
  */
 export async function listingStarted(c: Context, s: Pick<StepTools, "wait">): Promise<number> {
   const signed = c.b.wallet.signed.filter((x) => x.contract.toLowerCase() === SEPOLIA.marketplace.toLowerCase());
   const starts = Number((signed[0]?.message.checks as { effective?: unknown } | undefined)?.effective);
-  if (signed.length !== 1 || !Number.isSafeInteger(starts) || starts <= 0) throw new Error("B has to have signed one listing with a start time");
-  return s.wait("two blocks since the listing started", async () => {
+  if (signed.length !== 1 || !Number.isSafeInteger(starts) || starts <= 0) throw new Error("B has to have signed one listing or offer with a start time");
+  return s.wait("two blocks since its start time", async () => {
     const newest = await c.chain.getBlock().catch(() => undefined);
     if (!newest || Number(newest.timestamp) <= starts) return undefined;
     const before = await c.chain.getBlock({ blockNumber: newest.number - 1n }).catch(() => undefined);
@@ -716,6 +716,13 @@ export const emailAccept = needsGas({
         },
       },
       {
+        // The marketplace refuses an offer whose start time is after the newest block, and the Shop can't check it until then.
+        name: "Two blocks have passed since B's offer started", part: "given", actor: "Chain",
+        async run(s) {
+          return `The second one came ${await listingStarted(c, s)} s after the offer's start time`;
+        },
+      },
+      {
         name: "A accepts B's offer of 1 MANA", part: "when", actor: "A",
         stops: either(allow, accept), asks: [{ maybe: allow }, accept],
         async run(s) {
@@ -726,11 +733,13 @@ export const emailAccept = needsGas({
           await ready(page.getByRole("main"), /^Accept$/).click({ timeout: PAGE_MS });
           const confirm = page.getByTestId("shop-accept-confirm");
           const sent = sentFromNow(c.a);
-          await finishWith(page, s, { what: "the permission to sell", done: confirm, next: ready(page.getByTestId("shop-allow-confirm"), "Authorize"), failed: failedSend(c) });
+          // The dialog's own sentence when the Shop won't accept the offer now. It isn't marked as an alert.
+          const failed = failedSend(c).or(page.getByTestId("shop-accept-blocked").getByText(/\.$/));
+          await finishWith(page, s, { what: "the permission to sell", done: confirm, next: ready(page.getByTestId("shop-allow-confirm"), "Authorize"), failed });
           await confirm.getByLabel("Enter the offer amount to confirm").fill("1");
           await s.shot("the sale and its fee");
           await ready(confirm, "Accept offer").click();
-          await finishWith(page, s, { what: "the sale", done: page.getByTestId("shop-accept-done"), failed: failedSend(c) });
+          await finishWith(page, s, { what: "the sale", done: page.getByTestId("shop-accept-done"), failed });
           const result = await checkSale(c, s, land, sent);
           gaveLand(c, land);
           c.expected!.mana += net;

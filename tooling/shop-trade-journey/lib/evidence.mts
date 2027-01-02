@@ -75,6 +75,8 @@ const shopMessages = new Set([
   "The request was cancelled. Nothing was charged.",
   "We couldn't complete the purchase. Nothing was charged.",
   "You already have an offer on this. Nothing else was sent.",
+  "We couldn't check this offer. Try again in a moment.",
+  "This offer isn't in effect yet. Try again in a few minutes.",
 ]);
 
 export function shopMessage(text: string) {
