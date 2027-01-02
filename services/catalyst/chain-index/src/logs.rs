@@ -33,7 +33,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 
-use crate::rpc::{BlockHeader, Rpc, RpcError, RpcLog, hex_to_i64, is_address_limit};
+use crate::rpc::{
+    BlockHeader, Rpc, RpcError, RpcLog, hex_to_i64, is_address_limit, lacks_trusted_block,
+};
 
 /// One `eth_getLogs` filter: these addresses (split in chunks) and this
 /// `topics` array. The groups of one walk name disjoint addresses.
@@ -335,10 +337,17 @@ pub(crate) async fn fetch_window(
                 usize::MAX => usize::MAX,
                 limit => limit - spent,
             };
-            match rpc
+            let read = rpc
                 .get_logs_with_cause(from, out.reached, &address, &group.topics, remaining)
-                .await
-            {
+                .await;
+            // The range an earlier chunk narrowed is kept for the next pass.
+            if lacks_trusted_block(&read) && out.reached < to && budget != usize::MAX {
+                return Err(RpcError::Budget {
+                    upper: out.reached,
+                    requests: sent.load(Ordering::SeqCst) - before,
+                });
+            }
+            match read {
                 Ok((logs, upper, _, cause)) => {
                     // In the window, `upper <= to` fits i64.
                     let in_window = upper >= from && upper <= out.reached;

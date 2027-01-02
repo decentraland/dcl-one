@@ -281,6 +281,14 @@ def wallet(topic):
     return "0x" + data[26:]
 
 
+def lacks_block(reply):
+    """Whether a header's error says that the backend does not have the block."""
+    error = reply.get("error") if isinstance(reply, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    return isinstance(message, str) and any(
+        text in message.lower() for text in ("header not found", "block not found", "unknown block"))
+
+
 def fetch(index, provider, cursor, stored, report):
     def result(reply, i):
         require(isinstance(reply, dict) and reply.get("jsonrpc") == "2.0"
@@ -305,8 +313,9 @@ def fetch(index, provider, cursor, stored, report):
                                  for n, (method, params) in calls.items()])
         require(isinstance(replies, list) and len(replies) == len(calls), "rpc_response")
         replies = {r.get("id"): r for r in replies if isinstance(r, dict)}
-        block = result(replies.get(0), 0)
         # Before the logs: a backend behind the block can refuse them too.
+        require(not lacks_block(replies.get(0)), "reference_behind")
+        block = result(replies.get(0), 0)
         require(block is not None, "reference_behind")
         logs = result(replies.get(i), i)
         require(logs is not None, "rpc_response")

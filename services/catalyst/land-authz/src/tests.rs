@@ -2127,7 +2127,8 @@ struct FakeChain {
     batch_conflict: AtomicBool,
     logs_reverse: AtomicBool,
     hold_next_logs: AtomicBool,
-    /// So many log reads land on a node without the last block of the range.
+    /// So many log reads of a range it accepts land on a node without the last
+    /// block of the range.
     logs_node_lags: AtomicUsize,
     /// Log reads land on a node on another branch, which holds no log.
     logs_node_strays: AtomicBool,
@@ -2220,15 +2221,19 @@ impl FakeChain {
     }
 
     /// The end header of the node that answers `eth_getLogs`.
-    fn log_node_header(&self, number: u64) -> Option<BlockHeader> {
-        let lags = self
-            .logs_node_lags
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+    fn log_node_header(&self, number: u64, filter: &Value) -> Option<BlockHeader> {
+        let block = |key: &str| hex_to_i64(filter[key].as_str().unwrap()).unwrap() as u64;
+        let accepted = block("toBlock") - block("fromBlock") < self.max_span;
+        let lags = accepted
+            && self
+                .logs_node_lags
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok();
         let mut header = self.header(number);
         if self.logs_node_strays.load(Ordering::SeqCst) {
             header.hash = format!("0x57{number:062x}");
         }
-        lags.is_err().then_some(header)
+        (!lags).then_some(header)
     }
 
     fn header_hash(&self, number: u64) -> String {
@@ -2260,7 +2265,10 @@ async fn rpc(
     chain.requests.fetch_add(1, Ordering::SeqCst);
     // One node answers a log read's batch: the header, then the logs.
     let (body, batch) = match crate::chain_index::rpc::log_batch(&body) {
-        Some((logs, end)) => (logs, Some(chain.log_node_header(end))),
+        Some((logs, end)) => {
+            let end = chain.log_node_header(end, &logs["params"][0]);
+            (logs, Some(end))
+        }
         None => (body, None),
     };
     let respond = |answer: Value| {
@@ -4662,6 +4670,35 @@ async fn a_log_node_without_the_last_block_pauses_the_pass() {
     assert_eq!(chain.logs_node_lags.load(Ordering::SeqCst), 0);
     assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
     assert_eq!(event_count(&db.pool).await, 1);
+    jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    db.drop().await;
+}
+
+/// The node stays behind after the range was narrowed. The next pass asks for
+/// the narrower range at once.
+#[tokio::test]
+async fn a_lagging_log_node_does_not_lose_the_narrower_range() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let end = START + 199;
+    let log = transfer(end, 0, LAND, ZERO_ADDR, ALICE, &land_token(1, 1));
+    let chain = FakeChain::new(end, vec![log], 1000, 100);
+    let mut settings = Settings::for_tests();
+    settings.rpc_url = Some(serve(chain.clone()).await);
+    let state = state_over(db.pool.clone(), settings);
+    let (jobs, ctx) = job_ctx().await;
+    chain.logs_node_lags.store(3, Ordering::SeqCst);
+    let behind = indexer::run_pass(&state, &ctx).await.unwrap();
+    assert!(behind.paused && !behind.published, "{behind:?}");
+    assert_eq!(state.retry_upper.load(Ordering::SeqCst), START + 99);
+    let narrow = (START, START + 99);
+    assert_eq!(chain.answered_logs(), [narrow; 3]);
+    let next = indexer::run_pass(&state, &ctx).await.unwrap();
+    assert!(next.published, "{next:?}");
+    assert_eq!(chain.answered_logs()[3..], [narrow, (START + 100, end)]);
+    // A refused range and three reads of half of it, against one for each half.
+    assert_eq!(behind.requests - next.requests, 2, "{behind:?} {next:?}");
     jobs.shutdown(std::time::Duration::from_secs(1)).await;
     db.drop().await;
 }

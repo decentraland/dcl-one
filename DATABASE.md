@@ -11662,15 +11662,16 @@ When the block is missing (a null header, or an error such as "header not
 found"), the client asks for the same range up to two more times, the second
 time after half a second, within the caller's request budget and deadline:
 another node can answer. A block that stays missing, or has another hash, fails
-the read and the cursor does not move. When the read had already narrowed its
-range, LAND and the sale history repair keep the narrower range for their next
-pass. Otherwise a solo pass fails, a shared walk sends each
-member back to walk alone, and LAND pauses its pass if the block is missing
-and fails it if the hash differs. The next pass starts at the cursor with a
-new header. An endpoint that refuses batches cannot serve an index. This does
-not detect a gateway that splits one batch over several nodes, a node that
-changes branch in the middle of a batch, or a node that has pruned the logs of
-blocks it still has.
+the read and the cursor does not move. Some readers store the end of a narrower
+range for their next pass, as LAND does. If the range was already narrower,
+for these addresses or for the ones read before them, they store it then too
+and the pass ends as it does at its request limit. In every other case a solo
+pass fails, a shared walk sends each member back to walk alone, and LAND pauses
+its pass if the block is missing and fails it if the hash differs. The next
+pass starts at the cursor with a new header. An endpoint that refuses this batch
+of two calls cannot serve an index. This does not detect a gateway that splits
+one batch over several nodes, a node that changes branch in the middle of a
+batch, or a node that has pruned the logs of blocks it still has.
 
 Each advance records the block it reached, with its hash and time, in
 `shop.chain_checkpoint`. One statement per window upserts the incoming

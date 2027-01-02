@@ -56,6 +56,15 @@ fn node(call: &Value, head: u64, logs: &[u64]) -> Value {
     result(call, json!(found))
 }
 
+/// The answer of a node on another branch, which has no log.
+fn other_branch(call: &Value) -> Value {
+    let mut answer = node(call, 1_000, &[]);
+    if let Some(block) = answer["result"].as_object_mut() {
+        block["hash"] = json!(hash(1 << 60));
+    }
+    answer
+}
+
 /// The width of the range a batch asks for.
 fn width(batch: &Value) -> u64 {
     let logs = batch.as_array().unwrap().iter();
@@ -195,19 +204,30 @@ async fn an_endpoint_that_stays_behind_is_refused() {
     }
 }
 
-/// A node that stays behind once the range was narrowed ends the read with
-/// the narrower range, for a caller that keeps it for its next pass.
+/// A node that stays behind, or is on another branch, once the range was
+/// narrowed ends the read with the narrower range, for a caller that keeps it
+/// for its next pass.
 #[tokio::test]
-async fn a_narrowed_range_outlives_a_node_that_stays_behind() {
+async fn a_narrowed_range_outlives_a_node_without_the_callers_block() {
     let http = crate::http::Outbound::for_tests();
-    for budget in [10, usize::MAX] {
-        let url = serve(|body| {
+    for (strays, budget, sends) in [
+        (false, 10, 4),
+        (true, 10, 2),
+        (false, usize::MAX, 4),
+        (true, usize::MAX, 2),
+    ] {
+        let sent = AtomicUsize::new(0);
+        let url = serve(move |body| {
             let wide = width(&body) > 60;
             let answers = body.as_array().unwrap().iter().map(|call| {
                 if wide && call["method"] == "eth_getLogs" {
                     return error(call["id"].clone(), -32000, "block range is too wide");
                 }
-                node(call, if wide { 200 } else { 199 }, &[])
+                match (wide, strays) {
+                    (true, _) => node(call, 200, &[]),
+                    (false, true) => other_branch(call),
+                    (false, false) => node(call, 199, &[]),
+                }
             });
             (StatusCode::OK, answers.collect())
         })
@@ -215,25 +235,136 @@ async fn a_narrowed_range_outlives_a_node_that_stays_behind() {
         let trusted = header(200, hash(200));
         let read = Rpc::at(&http, &url)
             .on_branch(Some(&trusted))
+            .counting(&sent)
             .get_logs_bounded(100, 200, &json!([ADDRESS]), &json!([TOPIC]), budget)
             .await;
-        match budget {
-            usize::MAX => assert!(
-                matches!(read, Err(RpcError::BlockUnavailable(200))),
-                "{read:?}"
-            ),
-            _ => assert!(
-                matches!(
-                    read,
-                    Err(RpcError::Budget {
-                        upper: 150,
-                        requests: 4
-                    })
-                ),
-                "{read:?}"
-            ),
-        }
+        let kept = match (&read, budget, strays) {
+            (Err(RpcError::BlockUnavailable(200)), usize::MAX, false)
+            | (Err(RpcError::OtherBranch(200)), usize::MAX, true) => true,
+            (Err(RpcError::Budget { upper, requests }), 10, _) => {
+                (*upper, *requests) == (150, sends)
+            }
+            _ => false,
+        };
+        assert!(kept, "{strays} {budget} {read:?}");
+        assert_eq!(sent.load(Ordering::SeqCst), sends);
     }
+}
+
+/// The first address narrows the range. The node that reads the second one
+/// stays behind, or is on another branch.
+#[tokio::test]
+async fn a_range_narrowed_by_one_address_is_kept_at_the_next_one() {
+    use crate::logs::LogSource;
+    let http = crate::http::Outbound::for_tests();
+    let second = format!("0x{:040x}", 0xbb);
+    for (strays, sends) in [(false, 5), (true, 3)] {
+        let url = serve({
+            let second = second.clone();
+            move |body| {
+                let calls = body.as_array().unwrap();
+                let bad = calls.iter().any(|c| c["params"][0]["address"] == second);
+                let answers = calls.iter().map(|call| {
+                    if width(&body) > 60 && call["method"] == "eth_getLogs" {
+                        return error(call["id"].clone(), -32000, "block range is too wide");
+                    }
+                    match (bad, strays) {
+                        (false, _) => node(call, 200, &[]),
+                        (true, true) => other_branch(call),
+                        (true, false) => node(call, 199, &[]),
+                    }
+                });
+                (StatusCode::OK, answers.collect())
+            }
+        })
+        .await;
+        let groups = [crate::logs::LogGroup {
+            addresses: vec![ADDRESS.into(), second.clone()],
+            topics: json!([TOPIC]),
+        }];
+        let trusted = header(200, hash(200));
+        let source = crate::logs::RpcSource::new(Rpc::at(&http, &url));
+        let read = source
+            .archive_window(Some(&trusted), 100, 200, &groups, &mut 1, 10)
+            .await;
+        assert!(
+            matches!(read, Err(RpcError::Budget { upper: 150, requests }) if requests == sends),
+            "{strays} {read:?}"
+        );
+        // Without a narrower range the error is the node's own.
+        let read = source
+            .archive_window(Some(&trusted), 100, 150, &groups, &mut 1, 10)
+            .await;
+        let Err(RpcError::Counted { source, requests }) = read else {
+            panic!("{strays} {read:?}");
+        };
+        assert_eq!(requests, sends - 1);
+        assert!(matches!(
+            (*source, strays),
+            (RpcError::OtherBranch(200), true) | (RpcError::BlockUnavailable(200), false)
+        ));
+    }
+}
+
+/// Lets the other tasks run until `done`. It never sleeps, so a paused clock
+/// stays still while the answers travel.
+async fn spin(done: impl Fn() -> bool) {
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !done() {
+        assert!(std::time::Instant::now() < limit, "nothing happened");
+        tokio::task::yield_now().await;
+    }
+}
+
+/// The last repeat waits half a second, for an endpoint whose nodes all lag.
+/// The first one is sent at once.
+#[tokio::test]
+async fn only_the_last_repeat_waits() {
+    let (handle, recorder) = recorded();
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+    let url = serve(|body| {
+        let calls = body.as_array().unwrap().iter();
+        (
+            StatusCode::OK,
+            calls.map(|call| node(call, 199, &[])).collect(),
+        )
+    })
+    .await;
+    let http = crate::http::Outbound::for_tests();
+    let sent = AtomicUsize::new(0);
+    let rpc = Rpc::at(&http, &url).counting(&sent);
+    let (address, topics) = (json!([ADDRESS]), json!([TOPIC]));
+    tokio::time::pause();
+    let read = rpc.get_logs_matching(100, 200, &address, &topics);
+    tokio::pin!(read);
+    // The reader counts an answer and sends the repeat, or starts the wait, in
+    // one poll.
+    for answers in [1, 2] {
+        tokio::select! {
+            biased;
+            result = &mut read => panic!("read ended early: {result:?}"),
+            () = spin(|| refusals(&handle, "log_end") == answers) => {}
+        }
+        assert_eq!(sent.load(Ordering::SeqCst), 2, "after answer {answers}");
+    }
+    let tick = std::time::Duration::from_millis(1);
+    tokio::time::advance(LAGGING_NODE_DELAY - tick).await;
+    tokio::select! {
+        biased;
+        result = &mut read => panic!("read ended early: {result:?}"),
+        () = tokio::task::yield_now() => {}
+    }
+    assert_eq!(sent.load(Ordering::SeqCst), 2, "the wait is not over");
+    // A timer fires at the end of its millisecond.
+    tokio::time::advance(2 * tick).await;
+    tokio::select! {
+        biased;
+        result = &mut read => {
+            assert!(matches!(result, Err(RpcError::BlockUnavailable(200))), "{result:?}");
+        }
+        () = spin(|| false) => {}
+    }
+    assert_eq!(sent.load(Ordering::SeqCst), 3);
 }
 
 /// The node has a block at the end of the range, but not the caller's. Its

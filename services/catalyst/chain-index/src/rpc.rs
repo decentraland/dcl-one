@@ -914,7 +914,8 @@ impl<'a> Rpc<'a> {
             .await
     }
 
-    /// A finite budget returns the narrowed retry range on a deadline.
+    /// A finite budget returns the narrowed retry range on a deadline, or when
+    /// the node that answers lacks the trusted block.
     /// Pass `usize::MAX` only for callers that do not retain retry hints.
     pub async fn get_logs_bounded(
         &self,
@@ -993,18 +994,21 @@ impl<'a> Rpc<'a> {
                 }
                 return Ok((logs, upper, requests, cause));
             }
-            if matches!(answer, Err(RpcError::BlockUnavailable(_))) {
-                if lagging < LAGGING_NODE_RETRIES && requests < budget {
-                    lagging += 1;
-                    if lagging == LAGGING_NODE_RETRIES {
-                        tokio::time::sleep(LAGGING_NODE_DELAY).await;
-                    }
-                    continue;
+            if matches!(answer, Err(RpcError::BlockUnavailable(_)))
+                && lagging < LAGGING_NODE_RETRIES
+                && requests < budget
+            {
+                lagging += 1;
+                if lagging == LAGGING_NODE_RETRIES {
+                    tokio::time::sleep(LAGGING_NODE_DELAY).await;
                 }
-                // A narrower range is kept for the next pass.
-                if single.is_some() || upper < to && budget != usize::MAX {
-                    break;
-                }
+                continue;
+            }
+            // A narrower range is kept for the next pass.
+            if lacks_trusted_block(&answer)
+                && (single.is_some() || upper < to && budget != usize::MAX)
+            {
+                break;
             }
             cause = Shortening::Unknown;
             let hint = match answer {
@@ -1094,6 +1098,15 @@ impl<'a> Rpc<'a> {
             )),
         }
     }
+}
+
+/// Whether the node that answered is behind the trusted block or on another
+/// branch. Asking for less does not help, but another node can answer.
+pub(crate) fn lacks_trusted_block<T>(answer: &Result<T, RpcError>) -> bool {
+    matches!(
+        answer,
+        Err(RpcError::BlockUnavailable(_) | RpcError::OtherBranch(_))
+    )
 }
 
 /// The logs of one answer. A log that its node marks as removed belongs to

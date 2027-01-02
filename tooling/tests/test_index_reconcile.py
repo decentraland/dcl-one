@@ -164,6 +164,11 @@ class Reconcile(unittest.TestCase):
             (dict(result=dict(number="0xa", hash=PRIOR, timestamp="0x5a")), "branch_mismatch"),
             (dict(result=dict(number="0x9", hash=HASH, timestamp="0x5a")), "wrong_header"),
             (dict(error=dict(code=-32003, message="private")), "rpc_response"),
+            (dict(error=dict(code=-32000, message="private: header not found")), "reference_behind"),
+            (dict(error=dict(code=-32000, message="Block Not Found")), "reference_behind"),
+            (dict(error=dict(code=-39001, message="Unknown block")), "reference_behind"),
+            (dict(error=dict(code=429, message=None)), "rpc_response"),
+            (dict(error="header not found"), "rpc_response"),
             (dict(id=4), "rpc_response"),
         ]:
             with self.subTest(why=why, change=change):

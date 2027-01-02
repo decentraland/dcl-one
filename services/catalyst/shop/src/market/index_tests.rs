@@ -155,6 +155,8 @@ struct FakeChain {
     logs_node_head: std::sync::atomic::AtomicU64,
     /// So many log reads land on a node without the last block of the range.
     logs_node_lags: AtomicUsize,
+    /// Log reads of this address land on a node without the last block.
+    logs_node_lacks: Mutex<Option<String>>,
     /// Log reads land on a node on another branch, which holds no log.
     logs_node_strays: std::sync::atomic::AtomicBool,
     /// The hash a log read's batch gives this block, once: the chain moves
@@ -321,6 +323,7 @@ impl FakeChain {
             get_logs: AtomicUsize::new(0),
             logs_node_head: std::sync::atomic::AtomicU64::new(u64::MAX),
             logs_node_lags: AtomicUsize::new(0),
+            logs_node_lacks: Mutex::new(None),
             logs_node_strays: std::sync::atomic::AtomicBool::new(false),
             logs_node_hash: Mutex::new(HashMap::new()),
             strip_timestamps: std::sync::atomic::AtomicBool::new(false),
@@ -464,7 +467,12 @@ async fn rpc(
     // A log read is one request here. One node answers its batch: the
     // header, then the logs.
     let (body, log_node) = match crate::chain_index::rpc::log_batch(&body) {
-        Some((logs, end)) => (logs, Some(chain.log_node_header(end))),
+        Some((logs, end)) => {
+            let lacks = chain.logs_node_lacks.lock().clone();
+            let behind = lacks.is_some_and(|address| logs["params"][0]["address"] == address);
+            let end = chain.log_node_header(end).filter(|_| !behind);
+            (logs, Some(end))
+        }
         None => (body, None),
     };
     match chain.invalid_http_response.load(Ordering::SeqCst) {

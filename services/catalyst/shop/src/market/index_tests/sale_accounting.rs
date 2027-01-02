@@ -2239,6 +2239,57 @@ async fn archive_repair_carries_a_narrowed_range_across_passes() {
     panic!("a one-block window must make progress on this budget");
 }
 
+/// The first address narrows the range and the node of the second one stays
+/// behind. The next pass asks for the narrower range at once.
+#[tokio::test]
+async fn a_sales_repair_keeps_its_narrowed_range_past_a_lagging_node() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let first = sales_index::POLYGON.start_block();
+    let tip = first + 500;
+    let chain = FakeChain::new(tip + 64, vec![], 100, 100);
+    let url = serve(chain.clone()).await;
+    let settings = index_settings(100, 100_000);
+    let st = state_over(db.pool.clone(), &url, settings.clone(), false);
+    let hash = chain.hash_of(tip);
+    sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,chain_id,start_block,last_block,last_block_hash,full_history)
+        VALUES('sales','matic',137,$1,$2,$3,true)")
+        .bind(first as i64).bind(tip as i64).bind(&hash).execute(&db.pool).await.unwrap();
+    let source = chain_walk::RpcSource::new(Rpc::at(&st.http, &url));
+    let owner = chain_walk::test_owner(&db.pool, &sales_index::POLYGON, &settings).await;
+    let mut reads = Vec::new();
+    *chain.logs_node_lacks.lock() = Some(sales_index::BID_V2_MATIC.into());
+    for expected in [
+        (Some(first as i64 + 99), None),
+        (None, Some(first as i64 + 99)),
+    ] {
+        let before = chain.get_logs.load(Ordering::SeqCst);
+        crate::market::sale_history::repair(
+            &db.pool,
+            &source,
+            &sales_index::POLYGON,
+            &owner,
+            Some((tip, &hash)),
+            20,
+            &mut 100,
+        )
+        .await
+        .unwrap();
+        reads.push(chain.get_logs.load(Ordering::SeqCst) - before);
+        let kept: (Option<i64>, Option<i64>) =
+            sqlx::query_as("SELECT sale_repair_upper,sale_verified_through FROM shop.chain_cursor")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(kept, expected);
+        *chain.logs_node_lacks.lock() = None;
+    }
+    // Two for the first address and three for the second, then one for each.
+    assert_eq!(reads, [5, 3]);
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn trade_verdict_survives_an_incomplete_sales_window_and_its_repair() {
     let Some(db) = ScratchDb::create().await else {
