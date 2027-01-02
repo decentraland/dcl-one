@@ -15,8 +15,8 @@
 //!   the tag gets head - [`FALLBACK_CONFIRMATIONS`]), so a reorg never
 //!   inserts a log that later vanishes. The client narrows a refused window
 //!   (a `[from, to]` hint, "exceeds limit of N", else halving); this module
-//!   remembers the width the endpoint took, so the next window asks for it
-//!   directly, and doubles it after a success up to that learned ceiling.
+//!   remembers the width the endpoint took ([`Width`]), so the next window
+//!   asks for it directly.
 //! - each accepted window's rows and the cursor advance commit in ONE
 //!   transaction (`ON CONFLICT DO NOTHING` on `(chain_id, block_number,
 //!   log_index)`), so a `kill -9` re-reads at most one window and adds no
@@ -54,12 +54,13 @@
 //! past the credit's expiry; a node without the index reads nothing, so it
 //! expires no pledge).
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use alloy_primitives::U256;
 use anyhow::{Context, bail};
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
+use parking_lot::Mutex;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 
@@ -116,6 +117,10 @@ pub const REREAD_BLOCKS: i64 = 128;
 /// The first window width: what the free Polygon endpoints accept.
 const INITIAL_SPAN: u64 = 10_000;
 const MAX_SPAN: u64 = 500_000;
+/// Full windows at the learned width before a wider one is tried.
+const FULL_BEFORE_WIDER: u8 = 4;
+/// The most requests one window of the reread takes, as the client's own cap.
+const REREAD_WINDOW_REQUESTS: usize = 64;
 const INSERT_CHUNK: usize = 1_000;
 
 /// The index's configuration, filled by `credits::Settings::parse`.
@@ -135,7 +140,7 @@ pub struct Settings {
     pub handover_block: Option<i64>,
     /// `CREDITS_USAGE_INDEX_INTERVAL_SECS` (30).
     pub interval: Duration,
-    /// `CREDITS_USAGE_INDEX_REQUESTS_PER_PASS` (50).
+    /// `CREDITS_USAGE_INDEX_REQUESTS_PER_PASS` (50, minimum 2).
     pub requests_per_pass: usize,
     /// `CREDITS_USAGE_REPLAY_FROM_BLOCK`: rewind durably once at the first pass.
     pub replay_from_block: Option<u64>,
@@ -836,6 +841,47 @@ pub struct PassOutcome {
     pub published: bool,
 }
 
+/// The window width the endpoint takes, kept across passes. A narrower answer
+/// can come from a passing error, so the learned width is a ceiling only until
+/// [`FULL_BEFORE_WIDER`] windows in a row fill it.
+struct Width {
+    span: u64,
+    ceiling: u64,
+    full: u8,
+}
+
+impl Default for Width {
+    fn default() -> Self {
+        Self {
+            span: INITIAL_SPAN,
+            ceiling: MAX_SPAN,
+            full: 0,
+        }
+    }
+}
+
+impl Width {
+    /// A window of `asked` blocks was answered for its first `got`.
+    fn took(&mut self, asked: u64, got: u64) {
+        if got < asked {
+            (self.span, self.ceiling, self.full) = (got, got, 0);
+            return;
+        }
+        // A window the target cut short says nothing about a wider one.
+        if asked < self.span {
+            return;
+        }
+        if asked == self.ceiling {
+            self.full += 1;
+            if self.full == FULL_BEFORE_WIDER {
+                self.ceiling = self.ceiling.saturating_mul(2).min(MAX_SPAN);
+                self.full = 0;
+            }
+        }
+        self.span = self.span.saturating_mul(2).min(self.ceiling);
+    }
+}
+
 /// The index state: the ONE pool and client, the credits component the fold
 /// debits through, and the process-local window width.
 pub struct UsageIndex {
@@ -843,8 +889,7 @@ pub struct UsageIndex {
     pub http: Outbound,
     pub settings: Settings,
     pub credits: Credits,
-    span: AtomicU64,
-    ceiling: AtomicU64,
+    width: Mutex<Width>,
     replay_requested: AtomicBool,
     chain_checked: AtomicBool,
     /// The NAME executor the registry pairs with this index's manager
@@ -874,8 +919,7 @@ impl UsageIndex {
             http,
             settings,
             credits,
-            span: AtomicU64::new(INITIAL_SPAN),
-            ceiling: AtomicU64::new(MAX_SPAN),
+            width: Mutex::new(Width::default()),
             replay_requested: AtomicBool::new(false),
             chain_checked: AtomicBool::new(false),
             name_executors,
@@ -929,30 +973,21 @@ impl UsageIndex {
         }
     }
 
-    fn widen(&self) {
-        let ceiling = self.ceiling.load(Ordering::Relaxed);
-        let span = self.span.load(Ordering::Relaxed);
-        self.span.store(
-            span.saturating_mul(2).min(ceiling).max(1),
-            Ordering::Relaxed,
-        );
-    }
-
-    /// The endpoint took a narrower window than asked: that width is its ceiling.
-    fn learn(&self, width: u64) {
-        let width = width.max(1);
-        self.ceiling.store(width, Ordering::Relaxed);
-        self.span.store(width, Ordering::Relaxed);
+    /// The end of the next window of `[from, to]`.
+    fn window_end(&self, from: u64, to: u64) -> u64 {
+        from.saturating_add(self.width.lock().span - 1).min(to)
     }
 
     /// The usages and NAME executions of `[from, to]`, the block the answer
-    /// reached and the requests it took.
+    /// reached and the requests it took, `budget` at most. The next window
+    /// takes the width this one got, also when it ran out of requests or time.
     async fn read_window(
         &self,
         rpc: &Rpc<'_>,
         contract: &str,
         from: u64,
         to: u64,
+        budget: usize,
     ) -> Result<(Vec<Usage>, Vec<Execution>, u64, usize), IndexError> {
         let (addresses, topics) = if self.name_executors.is_empty() {
             (json!([contract]), json!([[CREDIT_USED_TOPIC]]))
@@ -964,7 +999,23 @@ impl UsageIndex {
                 json!([[CREDIT_USED_TOPIC, CREDITS_USED_TOPIC, EXECUTED_TOPIC]]),
             )
         };
-        let (logs, reached, used) = rpc.get_logs_matching(from, to, &addresses, &topics).await?;
+        let read = rpc
+            .get_logs_bounded(from, to, &addresses, &topics, budget)
+            .await;
+        let asked = to - from + 1;
+        let got = match &read {
+            // The client's probe of one block, sent after three halvings, can
+            // answer alone: one block says nothing about the width.
+            Ok((_, reached, _)) if *reached == from => Some((asked / 8).max(1)),
+            Ok((_, reached, _)) | Err(RpcError::Budget { upper: reached, .. }) => {
+                Some(reached - from + 1)
+            }
+            Err(_) => None,
+        };
+        if let Some(got) = got {
+            self.width.lock().took(asked, got);
+        }
+        let (logs, reached, used) = read?;
         let (usages, executions) = decode_window(&logs, contract, &self.name_executors)?;
         Ok((usages, executions, reached, used))
     }
@@ -989,10 +1040,10 @@ impl UsageIndex {
             if ctx.is_some_and(|c| c.is_cancelled()) {
                 return Ok(());
             }
-            let span = self.span.load(Ordering::Relaxed).max(1);
-            let upper = next.saturating_add(span - 1).min(to);
-            let (usages, executions, reached, _) =
-                self.read_window(rpc, contract, next, upper).await?;
+            let upper = self.window_end(next, to);
+            let (usages, executions, reached, _) = self
+                .read_window(rpc, contract, next, upper, REREAD_WINDOW_REQUESTS)
+                .await?;
             let mut tx = self.pool.begin().await?;
             let written = insert_usages(&mut tx, self.settings.chain_id, &usages).await?;
             insert_executions(&mut tx, self.settings.chain_id, contract, &executions).await?;
@@ -1037,17 +1088,18 @@ impl UsageIndex {
                 outcome.paused = true;
                 return Ok(());
             }
-            let span = self.span.load(Ordering::Relaxed).max(1);
-            let upper = next.saturating_add(span - 1).min(to);
-            let (usages, executions, reached, used) =
-                self.read_window(rpc, contract, next, upper).await?;
-            outcome.requests += used;
-            if reached < upper {
-                self.learn(reached - next + 1);
-            } else {
-                self.widen();
+            let upper = self.window_end(next, to);
+            let left = budget - outcome.requests;
+            let read = self.read_window(rpc, contract, next, upper, left).await;
+            if let Err(IndexError::Rpc(RpcError::Budget { requests, .. })) = &read {
+                outcome.requests += requests;
+                if outcome.requests >= budget {
+                    outcome.paused = true;
+                    return Ok(());
+                }
             }
-            let upper = reached;
+            let (usages, executions, upper, used) = read?;
+            outcome.requests += used;
             let upper_col = block_column(upper)?;
             let mut tx = self.pool.begin().await?;
             let written = insert_usages(&mut tx, chain_id, &usages).await?;

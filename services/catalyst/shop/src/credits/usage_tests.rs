@@ -45,6 +45,10 @@ struct ChainStub {
     /// The highest block the answering node has: it leaves out later logs
     /// and gives no error.
     behind: Option<u64>,
+    /// The next `eth_getLogs` answered with an error that names no limit.
+    failing: usize,
+    /// Whether those answer a window of one block.
+    serves_one: bool,
     get_logs: usize,
     /// The `address` and `topics` of the last `eth_getLogs`.
     last_filter: Option<(Value, Value)>,
@@ -72,6 +76,13 @@ async fn chain_rpc(
         }
         "eth_getLogs" => {
             c.get_logs += 1;
+            let one = req["params"][0]["fromBlock"] == req["params"][0]["toBlock"];
+            if c.failing > 0 && !(c.serves_one && one) {
+                c.failing -= 1;
+                return axum::Json(
+                    json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32000, "message": "try again" } }),
+                );
+            }
             let (from, to) = (
                 parse(&req["params"][0]["fromBlock"]),
                 parse(&req["params"][0]["toBlock"]),
@@ -450,6 +461,8 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
             ),
         ],
         behind: None,
+        failing: 0,
+        serves_one: false,
         get_logs: 0,
         last_filter: None,
     }));
@@ -1257,10 +1270,11 @@ async fn a_credit_is_signed_while_a_pass_is_reading_and_an_unsettled_purchase_st
     };
 
     // The pass stops on its request budget past the use: read, not settled.
+    // Its first request is refused as too wide.
     chain.lock().unwrap().finalized = 9_990;
     chain.lock().unwrap().head = 10_000;
     let budget = super::usage::Settings {
-        requests_per_pass: 1,
+        requests_per_pass: 2,
         ..index.settings.clone()
     };
     let bounded = super::usage::UsageIndex::new(
@@ -1339,6 +1353,8 @@ async fn the_usage_pass_folds_and_publishes_only_while_the_switch_lets_it() {
             10u128.pow(19),
         )],
         behind: None,
+        failing: 0,
+        serves_one: false,
         get_logs: 0,
         last_filter: None,
     }));
@@ -1458,6 +1474,8 @@ async fn used_credits_index(
             })
             .collect(),
         behind: None,
+        failing: 0,
+        serves_one: false,
         get_logs: 0,
         last_filter: None,
     }));
@@ -1582,6 +1600,129 @@ async fn a_use_left_out_by_a_node_that_is_behind_is_debited_by_the_next_pass() {
     );
     assert_eq!(chain.lock().unwrap().get_logs, asked + 1);
     assert_eq!(credit_used_spends(&pool, &pledge).await, 1);
+    db.drop().await;
+}
+
+/// A few failed reads shorten the windows, and the full windows after them
+/// widen them again: the endpoint's trouble does not cost every later pass.
+#[tokio::test]
+async fn windows_widen_again_after_a_passing_error() {
+    let Some(db) = OwnDatabase::create("usage_width").await else {
+        return;
+    };
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let (index, chain) = stub_index(&db.pool, 137, &contract, vec![]).await;
+    chain.lock().unwrap().failing = 3;
+    let mut asked = Vec::new();
+    for _ in 0..8 {
+        chain.lock().unwrap().get_logs = 0;
+        assert!(index.run_pass(None, true).await.unwrap().published);
+        asked.push(chain.lock().unwrap().get_logs);
+    }
+    assert!(asked[0] > 4, "{asked:?}");
+    assert_eq!(asked.last(), Some(&1), "{asked:?}");
+    db.drop().await;
+}
+
+/// A pass sends no more requests than its budget while an endpoint refuses
+/// its windows, and the next one goes on from the width it had come down to.
+#[tokio::test]
+async fn a_refused_window_stays_within_the_budget_and_the_next_pass_asks_for_less() {
+    let Some(db) = OwnDatabase::create("usage_budget").await else {
+        return;
+    };
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let (mut index, chain) = stub_index(&db.pool, 137, &contract, vec![]).await;
+    index.settings.requests_per_pass = 2;
+    chain.lock().unwrap().failing = 2;
+    let first = index.run_pass(None, true).await.unwrap();
+    assert!(first.paused, "{first:?}");
+    assert_eq!((first.requests, first.indexed_to), (2, 999), "{first:?}");
+    // A quarter of the 991 blocks: each refusal halved the window.
+    let second = index.run_pass(None, true).await.unwrap();
+    assert_eq!(second.requests, 2, "{second:?}");
+    assert_eq!(second.indexed_to, 1_495, "{second:?}");
+    let mut last = second;
+    for _ in 0..4 {
+        last = index.run_pass(None, true).await.unwrap();
+        assert!(last.requests <= 2, "{last:?}");
+    }
+    assert!(last.published, "{last:?}");
+    db.drop().await;
+}
+
+/// The smallest budget still moves past an endpoint of short ranges. The last
+/// 128 blocks fill four of its windows, so the next one is tried at twice the
+/// width, and a pass needs a second request after that refusal.
+#[tokio::test]
+async fn the_smallest_budget_advances_behind_a_short_range_limit() {
+    let Some(db) = OwnDatabase::create("usage_least_budget").await else {
+        return;
+    };
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let (mut index, chain) = stub_index(&db.pool, 137, &contract, vec![]).await;
+    index.settings.requests_per_pass = Settings::parse(RawSettings {
+        usage_requests_per_pass: 1,
+        ..RawSettings::default()
+    })
+    .unwrap()
+    .usage
+    .requests_per_pass;
+    chain.lock().unwrap().limit = 32;
+    let mut reached = vec![999];
+    for _ in 0..8 {
+        reached.push(index.run_pass(None, true).await.unwrap().indexed_to);
+    }
+    assert!(reached.is_sorted_by(|a, b| a < b), "{reached:?}");
+    db.drop().await;
+}
+
+/// The last request of a pass can be the client's probe of a single block. The
+/// next pass asks for an eighth of the refused window, not for one block.
+#[tokio::test]
+async fn a_probe_that_ends_the_budget_does_not_leave_one_block_windows() {
+    for (finalized, budget, failing, second_end) in
+        [(1_990, 4, 3, 1_000 + 4 * 123), (1_003, 3, 2, 1_003)]
+    {
+        let Some(db) = OwnDatabase::create("usage_probe").await else {
+            return;
+        };
+        let contract =
+            format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+        let (mut index, chain) = stub_index(&db.pool, 137, &contract, vec![]).await;
+        index.settings.requests_per_pass = budget;
+        {
+            let mut chain = chain.lock().unwrap();
+            (chain.finalized, chain.failing) = (finalized, failing);
+        }
+        let first = index.run_pass(None, true).await.unwrap();
+        assert_eq!((first.requests, first.indexed_to), (budget, 1_000));
+        let second = index.run_pass(None, true).await.unwrap();
+        assert_eq!((second.requests, second.indexed_to), (budget, second_end));
+        db.drop().await;
+    }
+}
+
+/// A window can be answered for one block alone with requests to spare, when
+/// the trouble, or the read's deadline, outlasts the narrowing. The windows
+/// after it are an eighth of the refused one, not single blocks.
+#[tokio::test]
+async fn a_window_answered_for_one_block_does_not_leave_one_block_windows() {
+    let Some(db) = OwnDatabase::create("usage_one_block").await else {
+        return;
+    };
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let (index, chain) = stub_index(&db.pool, 137, &contract, vec![]).await;
+    {
+        // 991 blocks: three refusals, the probe, and seven refusals more down
+        // to one block.
+        let mut chain = chain.lock().unwrap();
+        (chain.failing, chain.serves_one) = (10, true);
+    }
+    let out = index.run_pass(None, true).await.unwrap();
+    assert!(out.published, "{out:?}");
+    // Then four windows of 123 blocks, and wider ones.
+    assert!(out.requests <= 11 + 8, "{out:?}");
     db.drop().await;
 }
 
@@ -2255,6 +2396,8 @@ async fn stub_index(
         t_base: chrono::Utc::now().timestamp() - 20_000,
         logs,
         behind: None,
+        failing: 0,
+        serves_one: false,
         get_logs: 0,
         last_filter: None,
     }));

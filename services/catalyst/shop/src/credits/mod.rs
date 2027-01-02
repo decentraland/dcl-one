@@ -264,7 +264,7 @@ pub struct RawSettings {
     pub manager_handover_block: Option<u64>,
     /// `CREDITS_USAGE_INDEX_INTERVAL_SECS` (30).
     pub usage_interval_secs: u64,
-    /// `CREDITS_USAGE_INDEX_REQUESTS_PER_PASS` (50).
+    /// `CREDITS_USAGE_INDEX_REQUESTS_PER_PASS` (50, minimum 2).
     pub usage_requests_per_pass: usize,
     /// `CREDITS_USAGE_REPLAY_FROM_BLOCK`.
     pub usage_replay_from_block: Option<u64>,
@@ -567,7 +567,8 @@ impl Settings {
                 .usage_start_block
                 .unwrap_or_else(|| usage::Settings::default_start_block(raw.usage_chain_id)),
             interval: Duration::from_secs(raw.usage_interval_secs.max(5)),
-            requests_per_pass: raw.usage_requests_per_pass.max(1),
+            // One request can be a refused range, and the next has to advance.
+            requests_per_pass: raw.usage_requests_per_pass.max(2),
             replay_from_block: raw.usage_replay_from_block,
             stop_block: raw.usage_stop_block,
         };
