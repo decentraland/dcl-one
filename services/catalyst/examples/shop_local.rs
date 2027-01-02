@@ -206,7 +206,7 @@ async fn check_publication(state: &market::MarketplaceState, amoy: &str) -> anyh
         ensure!(c.folded_block == Some(head), "publication behind");
     }
     let links = sale_notices::Links {
-        marketplace: String::new(),
+        marketplace: state.settings.market.marketplace_base_url.clone(),
         land_images: String::new(),
         item_images: None,
         items_mirror_enabled: false,
