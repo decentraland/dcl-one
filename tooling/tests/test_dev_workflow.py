@@ -5,6 +5,7 @@ import fnmatch
 import json
 import os
 import re
+import shutil
 import runpy
 import subprocess
 import tempfile
@@ -351,9 +352,11 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertIn("if: >-\n          github.event_name == 'push' && github.ref == 'refs/heads/main'", stage)
         self.assertIn("steps.test-key.outputs.key != '' && steps.test-cache.outputs.cache-hit != 'true'", stage)
         self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.test-stage.outcome == 'success'", save)
+        self.assertIn('key: ${{ steps.test-key.outputs.key }}', fetch)
+        self.assertIn('SNAPSHOT_KEY: ${{ steps.test-key.outputs.key }}', stage)
+        self.assertIn('key: ${{ steps.test-stage.outputs.key }}', save)
         for action, part in [('restore', fetch), ('save', save)]:
             self.assertIn('actions/cache/' + action + '@55cc8345863c7cc4c66a329aec7e433d2d1c52a9', part)
-            self.assertIn('key: ${{ steps.test-key.outputs.key }}', part)
             self.assertIn('path: ${{ runner.temp }}/catalyst-tests', part)
             self.assertNotIn('restore-keys:', part)
         self.assertLess(rust.index('Swatinem/rust-cache@'), rust.index('Install the exact Rust test snapshot'))
@@ -403,7 +406,16 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             debug = project / 'target/debug'
             (debug / 'deps').mkdir(parents=True)
             (debug / 'deps/tests').write_text('built')
-            execute(stage)
+
+            def staged_key(time):
+                with patch.dict(env, SNAPSHOT_KEY=first.removeprefix('key=')):
+                    (root / 'output').write_text('')
+                    execute(stage, f'date() {{ echo {time}; }}\n')
+                    return (root / 'output').read_text().strip()
+
+            self.assertEqual(staged_key(28799), first)
+            shutil.rmtree(root / 'tmp/catalyst-tests')
+            self.assertEqual(staged_key(28800), identity(28800))
             source.write_text('two')
             commit()
             self.assertEqual(first, identity())
