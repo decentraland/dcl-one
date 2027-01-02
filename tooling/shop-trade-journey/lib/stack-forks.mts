@@ -12,8 +12,11 @@ import { writeGate } from "./stack-send.mts";
 import { isTrade, itemsOf, tradeCases, type TradeId } from "./stack-plan.mts";
 import { signedHeaders } from "./signed.mts";
 import { walletDeadline, clockStep, tradePath } from "./stack-intent.mts";
-import { nativeBaseline, addBeacon, tradeSlots, fixtureReads, settingsSlots, fundProof, item, provision, type Rpc } from "./stack-store.mts";
+import { nativeBaseline, addBeacon, word, tradeSlots, fixtureReads, settingsSlots, fundProof, item, provision, type Rpc } from "./stack-store.mts";
+import { creditSlots, oneCredit, signerSlot } from "./stack-credits.mts";
+import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
 import { randomBytes } from "node:crypto";
+import type { Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount, privateKeyToAddress } from "viem/accounts";
 import { disposableWallets } from "./cancelled-gate.mts";
 
@@ -169,8 +172,16 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   const fresh = [...lane.addresses, item(creator, items).collection];
   const given = trade && tradeCases[trade];
   const holders = given && { seller: lane.actors[given.seller].address, buyer: lane.actors[given.buyer].address, permitted: given.permitted, trades: given.trades,
-    cart: given.end === "bought", gives: given.end === "revoked" };
-  const slots = trade && holders && tradeSlots(trade, holders, creator);
+    cart: given.end === "bought", gives: given.end === "revoked", credits: given.end === "credited" };
+  // The key that signs the run's one credit. Like the relay's, it goes only through the Shop's private pipe.
+  const creditSecret = holders?.credits ? randomBytes(32) : undefined;
+  life.own(() => creditSecret?.fill(0));
+  const signer = creditSecret && privateKeyToAddress(`0x${creditSecret.toString("hex")}`);
+  if (signer && (fresh.some(a => a.toLowerCase() === signer.toLowerCase()) || !disposableWallets(lane.env, [signer]))) throw Error("Invalid Credits signer");
+  const credits = signer && holders && { slots: creditSlots(holders.buyer, signer),
+    one: oneCredit({ account: holders.buyer, signer, items: ["0", "1"].slice(0, items).map(id => fresh.at(-1)!.toLowerCase() + ":" + id) }) };
+  const own = trade && holders && tradeSlots(trade, holders, creator);
+  const slots = own && credits ? { ...own, target: (key: Hex) => credits.slots.target(key) ?? own.target(key) } : own;
   const root = life.createRoot();
   const clock = new Set<bigint>();
   const finality = buying || !!trade;
@@ -202,7 +213,8 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
     holders, items);
   const { b, relay, email } = lane.actors;
   const buyer = email ?? b;
-  if (proof) await fundProof(change, holders?.buyer ?? buyer.address, relay.address, items);
+  if (proof) await fundProof(change, holders?.buyer ?? buyer.address, relay.address, credits ? 0 : items);
+  if (signer) await change("anvil_setStorageAt", [AMOY_CREDITS_MANAGER, signerSlot(signer), word(1)]);
   setup = false;
   await verify();
   if (trade) baseline = await nativeBaseline(root, amoy.read, [lane.actors.a, b].map(({ address }) => ({ address, nonce: holders?.gives && address === holders.seller ? 3 : Number(given?.permitted || (holders?.cart && address === holders.buyer)) })));
@@ -216,6 +228,11 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
     root, buyer, relay: relay.address, collection, buying, browserTrade, publication, verify, read: amoy.read,
     trade: trade && slots && {
       bind: slots.bind,
+      ...(credits && { credit: { use: credits.one.use, async issue(asked: unknown, answer: unknown) {
+        const credit = await credits.one.issue(asked, answer);
+        credits.slots.bind(credit);
+        return credit;
+      } } }),
       id: trade, actors: { a: lane.actors.a, b: lane.actors.b }, creator, deadline,
       tickets: tickets.slice(0, given!.trades), passes: tickets.slice(given!.trades),
       headers: actor => signedHeaders(inboxes[actor], "POST", tradePath, Date.now(),
@@ -235,8 +252,9 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   function supply(pipe: NodeJS.WritableStream) {
     if (!gate || supplied || life.closing) throw Error("No relay for this run");
     supplied = true;
-    const bytes = Buffer.concat([...passes, Buffer.from(gate.ticket, "hex"), Buffer.from(publication, "hex"), secret]);
+    const bytes = Buffer.concat([...passes, Buffer.from(gate.ticket, "hex"), Buffer.from(publication, "hex"), secret, ...(creditSecret ? [creditSecret] : [])]);
     secret.fill(0);
+    creditSecret?.fill(0);
     pipe.end(bytes, () => bytes.fill(0));
   }
   Object.freeze(lane.actors);

@@ -100,6 +100,7 @@ async fn split_rpc(
 }
 
 use catalyst_land_authz as land;
+use catalyst_shop::credits;
 use catalyst_shop::market::{
     self, chain_jobs,
     chain_walk::{self, ChainNet, Holdings, RpcSource},
@@ -341,6 +342,163 @@ struct Book {
 }
 type SharedBook = Arc<tokio::sync::Mutex<Book>>;
 
+/// The Credits of one local purchase. Only the state at the desk has the signer's key.
+struct Till {
+    state: Arc<credits::State>,
+    desk: tokio::sync::Mutex<Option<Desk>>,
+    /// The writes still to come, in order, each one once.
+    writes: tokio::sync::Mutex<std::collections::VecDeque<&'static str>>,
+}
+
+const AUTHORIZE: &str = "/shop-api/v1/credit-authorizations/batch";
+const CREDIT_WRITES: [&str; 3] = [
+    "/credits/topup/mock-card",
+    AUTHORIZE,
+    "/shop-api/v1/credit-authorizations/submitted",
+];
+
+/// Why a pass isn't the whole one that the case needs. One that ran out of its request budget, or didn't publish, still answers `Ok`.
+fn pass_problem(pass: &credits::usage::PassOutcome, spent: usize) -> Option<&'static str> {
+    if pass.paused {
+        Some("the pass over spent Credits was paused")
+    } else if !pass.published {
+        Some("the pass over spent Credits did not publish")
+    } else if (pass.consumed, pass.failed, pass.deferred) != (spent, 0, 0) {
+        Some("the pass found another number of spent Credits")
+    } else {
+        None
+    }
+}
+
+/// A state with the signer's key, which is wiped when this is dropped.
+struct Desk(Arc<credits::State>);
+
+impl Desk {
+    /// Whether the key is gone. It stays only while a router still shares the state.
+    fn wipe(&mut self) -> bool {
+        Arc::get_mut(&mut self.0).is_some_and(|state| {
+            drop(
+                state
+                    .settings
+                    .credits_signer_key
+                    .take()
+                    .map(zeroize::Zeroizing::new),
+            );
+            true
+        })
+    }
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
+fn credits_settings(rpc: &str, manager: &str, from: u64) -> anyhow::Result<credits::Settings> {
+    let mut settings = credits::Settings::parse(credits::RawSettings {
+        writes_enabled: true,
+        mock_card: true,
+        credits_onchain_authorize_enabled: true,
+        credits_manager_contract: Some(manager.into()),
+        usage_chain_id: credits::usage::CHAIN_AMOY,
+        usage_start_block: Some(from),
+        ..Default::default()
+    })?;
+    // `parse` takes only a public https address, and this index reads the local fork.
+    settings.usage.enabled = true;
+    settings.usage.rpc_url = Some(rpc.into());
+    Ok(settings)
+}
+
+impl Till {
+    fn open(
+        market: &Arc<market::MarketplaceState>,
+        mut settings: credits::Settings,
+        key: String,
+    ) -> Self {
+        let price = Arc::new(catalyst_price::State::new(
+            market.pool.clone(),
+            market.http.clone(),
+            catalyst_price::Settings::for_tests(),
+        ));
+        let state = |settings| {
+            Arc::new(credits::State::new(
+                market.pool.clone(),
+                market.http.clone(),
+                settings,
+                credits::Sources {
+                    market: Some(market.clone()),
+                    price: Some(price.clone()),
+                },
+                None,
+            ))
+        };
+        let open = state(settings.clone());
+        settings.credits_signer_key = Some(key);
+        Self {
+            state: open,
+            desk: tokio::sync::Mutex::new(Some(Desk(state(settings)))),
+            writes: tokio::sync::Mutex::new(CREDIT_WRITES.into()),
+        }
+    }
+
+    /// Reads the fork's spent credits, and takes exactly `spent` of them from the balance.
+    async fn settle(&self, spent: usize) -> anyhow::Result<()> {
+        let problem = match self.state.usage.run_pass_for_tests().await {
+            Ok(pass) => pass_problem(&pass, spent),
+            Err(_) => Some("the pass over spent Credits failed"),
+        };
+        if let Some(problem) = problem {
+            #[expect(
+                clippy::print_stdout,
+                reason = "The launcher shows these fixed reasons, and nothing else that this server says"
+            )]
+            {
+                println!("stopped: {problem}");
+            }
+            anyhow::bail!(problem);
+        }
+        Ok(())
+    }
+
+    /// Whether this is the next write. A wrong one doesn't use it up.
+    async fn takes(&self, path: &str) -> bool {
+        let mut writes = self.writes.lock().await;
+        let next = writes.front() == Some(&path);
+        if next {
+            writes.pop_front();
+        }
+        next
+    }
+
+    /// The run's one credit. The signer's key is gone before the answer leaves.
+    async fn authorize(
+        &self,
+        req: axum::extract::Request,
+    ) -> Result<axum::response::Response, axum::http::StatusCode> {
+        use axum::http::StatusCode;
+        use tower::ServiceExt;
+        let mut desk = self.desk.lock().await.take().ok_or(StatusCode::FORBIDDEN)?;
+        let (parts, body) = axum::Router::new()
+            .nest("/shop-api", credits::shop_router(desk.0.clone()))
+            .oneshot(req)
+            .await
+            .unwrap_or_else(|never| match never {})
+            .into_parts();
+        let bytes = axum::body::to_bytes(body, 8192)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if !desk.wipe() {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        Ok(axum::response::Response::from_parts(
+            parts,
+            axum::body::Body::from(bytes),
+        ))
+    }
+}
+
 fn trade_route(app: axum::Router, pool: sqlx::PgPool, book: SharedBook) -> axum::Router {
     app.layer(axum::middleware::from_fn(move |req, next| {
         store_trade(req, next, pool.clone(), book.clone())
@@ -467,6 +625,12 @@ async fn main() -> anyhow::Result<()> {
     let trades = counts.is_some();
     let stores = counts.map_or(0, |(stored, _)| stored);
     ensure!(!trades || purchase);
+    // The CreditsManager, and the first block after the fork's saved one.
+    let manager = match std::env::var("CREDITS_MANAGER") {
+        Ok(manager) => Some((manager, std::env::var("CREDITS_FROM")?.parse::<u64>()?)),
+        Err(_) => None,
+    };
+    ensure!(manager.is_none() || (trades && stores == 0));
     let links = if trades {
         let n = self::port(&std::env::var("GATEWAY_PORT")?)?;
         format!("https://127.0.0.1:{n}")
@@ -539,6 +703,7 @@ async fn main() -> anyhow::Result<()> {
     }
     let mut book = Book::default();
     let mut passes = std::collections::VecDeque::new();
+    let mut till = None;
     let (ticket, polygon, relayer_private_key) = if let Some((write, split)) = ports {
         use std::io::Read;
         use std::os::{fd::AsFd, unix::fs::FileTypeExt};
@@ -559,6 +724,13 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         input.read_exact(&mut *bytes)?;
+        if let Some((manager, from)) = &manager {
+            let mut signer = zeroize::Zeroizing::new([0; 32]);
+            input.read_exact(&mut *signer)?;
+            ensure!(signer[..] != bytes[64..]);
+            let settings = credits_settings(&amoy, manager, *from)?;
+            till = Some(Arc::new(Till::open(&state, settings, hex::encode(*signer))));
+        }
         ensure!(input.read(&mut [0])? == 0);
         let ticket = hex::encode(&bytes[..32]);
         let url = split_rpc(state.http.clone(), amoy.clone(), write, split, &ticket).await?;
@@ -621,11 +793,16 @@ async fn main() -> anyhow::Result<()> {
         },
         None,
     )?;
-    let app = market::router(state.clone())
-        .nest(
-            "/shop-api",
-            market::market_router(state.clone()).merge(mana::shop_router(Arc::new(quotes))),
-        )
+    let mut shop = market::market_router(state.clone()).merge(mana::shop_router(Arc::new(quotes)));
+    let mut app = market::router(state.clone());
+    if let Some(till) = &till {
+        // The node signs no credit before this index is published.
+        till.settle(0).await?;
+        shop = shop.merge(credits::shop_router(till.state.clone()));
+        app = app.nest("/credits", credits::router(till.state.clone()));
+    }
+    let app = app
+        .nest("/shop-api", shop)
         .merge(evm::contracts_document_router())
         .merge(catalyst_shop::treasury::router(payments.clone()));
     let app = if ports.is_some() {
@@ -653,6 +830,7 @@ async fn main() -> anyhow::Result<()> {
             let passes = passes.clone();
             let book = book.clone();
             let amoy = amoy.clone();
+            let till = till.clone();
             async move {
                 use axum::http::{Method, StatusCode};
                 if req.uri().path().starts_with("/local/") {
@@ -677,6 +855,9 @@ async fn main() -> anyhow::Result<()> {
                         ensure!(fork_head(&state, &amoy).await? == head);
                         publish(&state, &holdings, ChainNet::Matic, &amoy).await?;
                         check_publication(&state, &amoy).await?;
+                        if let Some(till) = &till {
+                            till.settle(1).await?;
+                        }
                         ensure!(fork_head(&state, &amoy).await? == head);
                         Ok::<_, anyhow::Error>(())
                     };
@@ -702,6 +883,17 @@ async fn main() -> anyhow::Result<()> {
                     && req.uri().path() == "/shop-api/v1/trades"
                     && req.method() == Method::POST
                 {
+                    return Ok(next.run(req).await);
+                } else if let Some(till) = &till
+                    && req.method() == Method::POST
+                    && CREDIT_WRITES.contains(&req.uri().path())
+                {
+                    if req.uri().query().is_some() || !till.takes(req.uri().path()).await {
+                        return Err(StatusCode::FORBIDDEN);
+                    }
+                    if req.uri().path() == AUTHORIZE {
+                        return till.authorize(req).await;
+                    }
                     return Ok(next.run(req).await);
                 } else if req.uri().path().starts_with("/notifications") {
                     if !purchase
@@ -738,6 +930,33 @@ async fn main() -> anyhow::Result<()> {
 }
 
 #[test]
+fn only_a_whole_pass_with_the_exact_count_goes_on() {
+    use credits::usage::PassOutcome;
+    let whole = PassOutcome {
+        consumed: 1,
+        published: true,
+        ..Default::default()
+    };
+    assert_eq!(pass_problem(&whole, 1), None);
+    assert!(pass_problem(&whole, 0).is_some_and(|p| p.contains("another number")));
+    for (change, reason) in [
+        ((|p| p.paused = true) as fn(&mut PassOutcome), "was paused"),
+        (|p| p.published = false, "did not publish"),
+        (|p| p.consumed = 2, "another number"),
+        (|p| p.failed = 1, "another number"),
+        (|p| p.deferred = 1, "another number"),
+    ] {
+        let mut pass = PassOutcome {
+            consumed: 1,
+            published: true,
+            ..Default::default()
+        };
+        change(&mut pass);
+        assert!(pass_problem(&pass, 1).is_some_and(|p| p.contains(reason)));
+    }
+}
+
+#[test]
 fn a_case_stores_and_publishes_only_its_declared_counts() {
     for (trades, publications, counts) in [
         ("0", "1", (0, 1)),
@@ -761,6 +980,62 @@ fn a_case_stores_and_publishes_only_its_declared_counts() {
     ] {
         assert!(trade_counts(trades, publications).is_err());
     }
+}
+
+#[cfg(test)]
+fn test_credits(key: Option<&str>) -> anyhow::Result<Arc<credits::State>> {
+    let manager = format!("0x{}", "1".repeat(40));
+    let mut settings = credits_settings("http://127.0.0.1:4100/amoy", &manager, 101)?;
+    settings.credits_signer_key = key.map(Into::into);
+    Ok(Arc::new(credits::State::new(
+        sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy_with(sqlx::postgres::PgConnectOptions::new()),
+        Outbound::for_tests(),
+        settings,
+        credits::Sources {
+            market: None,
+            price: None,
+        },
+        None,
+    )))
+}
+
+#[tokio::test]
+async fn the_credits_key_is_wiped_once_no_router_shares_it() -> anyhow::Result<()> {
+    let mut desk = Desk(test_credits(Some("test-only"))?);
+    let router = credits::shop_router(desk.0.clone());
+    assert!(!desk.wipe() && desk.0.settings.credits_signer_key.is_some());
+    drop(router);
+    assert!(desk.wipe() && desk.0.settings.credits_signer_key.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_credits_case_writes_each_route_once_and_in_order() -> anyhow::Result<()> {
+    let till = Till {
+        state: test_credits(None)?,
+        desk: tokio::sync::Mutex::new(None),
+        writes: tokio::sync::Mutex::new(CREDIT_WRITES.into()),
+    };
+    assert!(till.state.settings.credits_signer_key.is_none());
+    for (i, path) in CREDIT_WRITES.iter().enumerate() {
+        for other in CREDIT_WRITES.iter().skip(i + 1) {
+            assert!(!till.takes(other).await);
+        }
+        assert!(
+            !till
+                .takes("/shop-api/v1/credit-authorizations/cancel")
+                .await
+        );
+        assert!(till.takes(path).await && !till.takes(path).await);
+    }
+    // No desk is left, so no credit is signed.
+    let again = axum::extract::Request::post(AUTHORIZE).body(axum::body::Body::empty())?;
+    assert_eq!(
+        till.authorize(again).await.err(),
+        Some(axum::http::StatusCode::FORBIDDEN)
+    );
+    Ok(())
 }
 
 #[test]

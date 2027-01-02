@@ -12,10 +12,12 @@ import {
 } from "viem";
 import { contracts, envelope, exactCall, one, relayData, same, type Terms } from "./amoy-intent.mts";
 import { acceptance, bought, cancellation, direct, effect, handed, movements, permission, revocation, tradeState, type BoundOrder, type Call, type Kept } from "./stack-accept.mts";
+import { creditCall, creditMoves, creditState, type oneCredit } from "./stack-credits.mts";
+import type { Issued } from "./credits.mts";
 import { royalties } from "./stack-store.mts";
 import { admission, readStored, tradePath, validIdentity, walletDraft, type TradePost, type TradeStatus } from "./stack-intent.mts";
 import { isTrade, itemsOf, planFor, signsTrade, storeStep, tradeCases, type End, type TradeId } from "./stack-plan.mts";
-import type { Lifetime } from "./stack-life.mts";
+import { failedAt, type Lifetime } from "./stack-life.mts";
 import type { Rpc } from "./stack-store.mts";
 
 export const relayPath = "/transactions-api/v1/transactions";
@@ -53,6 +55,8 @@ type Lane = {
     bind(signer: Hex, digest: Hex, salt: Hex, listingHash?: Hex, price?: bigint): BoundOrder;
     headers(actor: "a" | "b"): Promise<Record<string, string>>;
     tick(id: string, effective: number, active: () => boolean): Promise<bigint>;
+    // Only a payment with Credits has one.
+    credit?: ReturnType<typeof oneCredit>;
   };
   buying?: boolean; publication: string; root: string; buyer: PrivateKeyAccount; relay: Hex; collection: Hex;
   read: Rpc; verify(): Promise<void>; send(raw: Hex): Promise<unknown>;
@@ -135,14 +139,22 @@ export async function inspectRelay(raw: Hex, relay: Hex, step: number, sig: Hex,
 }
 
 type State = Awaited<ReturnType<typeof tradeState>>;
+type Rates = State["rates"] & { funds?: bigint };
 // What the lane expects of the chain between two steps. `sent`: how many relayed calls ran.
-type Market = { order: Terms; rates: State["rates"]; sent: number; kept: Kept[] };
+type Market = { order: Terms; rates: Rates; sent: number; kept: Kept[] };
 // The relayed call being sent, and what the trades become once it is mined.
-type Deal = { action: string; call: Call; becomes?: "sold" | "cancelled" };
+type Deal = { action: string; call: Call; becomes?: "sold" | "cancelled"; credit?: Issued };
+
+async function stateOf(lane: Lane, order: Terms, sent: number, kept: Kept[] = []) {
+  check(lane.trade);
+  const { creator, credit } = lane.trade;
+  if (!credit) return tradeState(lane.read, order, lane.relay, creator, sent, kept);
+  check((sent === 0 || sent === 1) && !kept.length);
+  return creditState(lane.read, order, lane.relay, creator, sent);
+}
 
 async function marketState(lane: Lane, { order, rates, sent, kept }: Market) {
-  check(lane.trade);
-  const state = await tradeState(lane.read, order, lane.relay, lane.trade.creator, sent, kept);
+  const state = await stateOf(lane, order, sent, kept);
   check(state.marketIndex === order.marketIndex && isDeepStrictEqual(state.rates, rates));
   return state;
 }
@@ -182,7 +194,8 @@ async function reconcile(lane: Lane, step: number, tx: Decoded, before: Awaited<
     if (deal.becomes === "sold") {
       check("digest" in deal.call);
       movements(r.logs, market.order, market.rates, deal.call);
-    } else if (deal.action === "transfer") handed(r.logs, market.order);
+    } else if (deal.credit) creditMoves(r.logs, market.order, market.rates, deal.credit);
+    else if (deal.action === "transfer") handed(r.logs, market.order);
     else if (deal.action === "buy") bought(r.logs, market.order, market.rates);
     else effect(r.logs, market.order, deal.action, deal.call);
     await lane.verify();
@@ -270,7 +283,9 @@ export async function writeGate(life: Lifetime, lane: Lane) {
   const passes = trade ? [...trade.passes, lane.publication] : [];
   check(!trade || !count || (trade.tickets.length === count.trades && passes.length === count.publications &&
     new Set([...trade.tickets, ...passes]).size === count.trades + count.publications));
+  check(!trade || !trade.credit === (count!.end !== "credited"));
   let order: ReturnType<typeof admission> | undefined;
+  let reported = false;
   let stored = 0, published = 0;
   const plan = planFor(trade?.id ?? (lane.buying ? "UC-01a" : "--prove-relay"));
   const sends = trade ? plan.filter(part => !signsTrade(part.action)).length : plan.length;
@@ -281,7 +296,12 @@ export async function writeGate(life: Lifetime, lane: Lane) {
   let sig: Hex, posted: unknown, confirmed: Hex | undefined;
   const costs: Awaited<ReturnType<typeof reconcile>>[] = [];
   const close = () => { if (server.listening) server.close(); };
-  const refuse = () => { phase = "refused"; close(); };
+  // The first refusal says where it was: the page only sees that its request failed.
+  const refuse = (error?: unknown) => {
+    if (error && phase !== "refused") console.error("Refused while " + phase, failedAt(error));
+    phase = "refused";
+    close();
+  };
   const live = (state: string) => check(!life.closing && phase === state);
   const server = createServer({ requestTimeout: 5000 }, async (req, res) => {
     res.setHeader("connection", "close");
@@ -318,8 +338,8 @@ export async function writeGate(life: Lifetime, lane: Lane) {
       confirmed = tx.hash;
       phase = "mined";
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: call.id, result: tx.hash }));
-    } catch {
-      refuse();
+    } catch (error) {
+      refuse(error);
       res.writeHead(403).end();
     }
   });
@@ -340,13 +360,13 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     const targets = contracts(t);
     check(book.MarketplaceV5.toLowerCase() === targets.market.toLowerCase() && book.MANAToken.toLowerCase() === targets.mana.toLowerCase() &&
       book.RoyaltiesManager.toLowerCase() === royalties.toLowerCase() &&
-      (count.end !== "bought" || book.CollectionStore?.toLowerCase() === targets.store.toLowerCase()));
+      ((count.end !== "bought" && count.end !== "credited") || book.CollectionStore?.toLowerCase() === targets.store.toLowerCase()));
     // Every trade of a case has one signer. The other person only accepts. Without a trade, the signer is who sends the one call.
     const maker = (plan.find(part => signsTrade(part.action)) ?? plan[0]).actor;
     const signer = trade.actors[maker], other = trade.actors[maker === "a" ? "b" : "a"];
     check(signer !== other);
     const terms = { ...t, id: trade.id, account: signer.address, other: other.address, token: "1", items: cartOrder.slice(0, itemsOf(trade.id)) };
-    const { marketIndex, rates, balance } = await tradeState(lane.read, terms, lane.relay, trade.creator, 0);
+    const { marketIndex, rates, balance } = await stateOf(lane, terms, 0);
     check(balance >= plan.find(part => part.cap)!.cap * feeCap);
     terms.marketIndex = marketIndex;
     market = { order: terms, rates, sent: 0, kept: [] };
@@ -451,12 +471,17 @@ export async function writeGate(life: Lifetime, lane: Lane) {
       const becomes = part.action === "accept" || part.action === "resale" ? "sold" as const
         : part.action === "remove" || part.action === "withdraw" ? "cancelled" as const : undefined;
       check(!becomes === !stored);
-      if (!stored) call = count.trades ? permission(terms) : count.end === "revoked" ? revocation(terms, part) : await direct(terms);
+      // The page signs its payment with the one credit that the run took from the server. Nothing can sign it without a page.
+      const credit = trade.credit?.use();
+      if (credit) {
+        check(input);
+        call = await creditCall(terms, message(input, actor.address), credit, part.cap);
+      } else if (!stored) call = count.trades ? permission(terms) : count.end === "revoked" ? revocation(terms, part) : await direct(terms);
       check(call);
       check(call.account === actor.address);
       if (input) same(message(input, actor.address), call.asked);
       await call.check(call.data);
-      deal = { action: part.action, call, becomes };
+      deal = { action: part.action, call, becomes, credit };
       await lane.verify();
       live("checking trade");
       sig = await actor.signTypedData({ ...call.typed, primaryType: "MetaTransaction" });
@@ -519,7 +544,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     phase = ++step === sends ? (trade ? "publishing" : "done") : "ready";
   }
   return {
-    port: bound.port, ticket, refuse, relay, browserTrade: lane.browserTrade,
+    port: bound.port, ticket, refuse, relay, browserTrade: lane.browserTrade, credits: !!trade?.credit,
     page(port: number, api: number, notices: AfterPublication) {
       check(trade && lane.browserTrade);
       let index = 0, proof: ReturnType<typeof runTrade>;
@@ -538,18 +563,18 @@ export async function writeGate(life: Lifetime, lane: Lane) {
           live(last ? "done" : i % 2 ? "between" : "checking trade");
           index = i + 1;
           return result.value;
-        } catch { refuse(); throw Error("Local trade request refused"); }
+        } catch (error) { refuse(error); throw Error("Local trade request refused"); }
       };
     },
     async ask(port: number, params: unknown[]) {
       try {
         check(lane.buying && Array.isArray(params));
         return await sign(port, params);
-      } catch (error) { refuse(); throw error; }
+      } catch (error) { refuse(error); throw error; }
     },
     async reply(body: unknown, api: number) {
       try { check(lane.buying); await accept(body, api); }
-      catch (error) { refuse(); throw error; }
+      catch (error) { refuse(error); throw error; }
     },
     async verifyTrade() {
       live("done");
@@ -563,12 +588,30 @@ export async function writeGate(life: Lifetime, lane: Lane) {
         (count.trades ? market?.kept.at(-1)?.status === count.end : market?.sent === sends && !market.kept.length))));
       return costs;
     },
+    /** Takes the server's answer with the run's one credit, before the page sees it. */
+    async credit(asked: unknown, answer: unknown) {
+      try {
+        live("ready");
+        check(trade?.credit);
+        await trade.credit.issue(asked, answer);
+        live("ready");
+      } catch (error) { refuse(error); throw error; }
+    },
+    /** The page tells the Shop, once, which payment used its credit. */
+    submitted(body: unknown) {
+      try {
+        live("done");
+        check(deal?.credit && !reported);
+        reported = true;
+        same(body, { salts: [deal.credit.salt], txHash: confirmed });
+      } catch (error) { refuse(error); throw error; }
+    },
     admitTrade(body: unknown, headers: Record<string, unknown>) {
       try {
         live("storing");
         check(order);
         return order.take(body, headers);
-      } catch (error) { refuse(); throw error; }
+      } catch (error) { refuse(error); throw error; }
     },
     admit(body: unknown) {
       try {
@@ -576,7 +619,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
         check(isDeepStrictEqual(body, posted));
         phase = "posted";
         return ticket;
-      } catch (error) { refuse(); throw error; }
+      } catch (error) { refuse(error); throw error; }
     },
     async run(port: number, api?: number) {
       try {
@@ -592,7 +635,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
         }
         await lane.verify();
         return this.complete();
-      } catch (error) { refuse(); throw error; }
+      } catch (error) { refuse(error); throw error; }
     },
   };
 }

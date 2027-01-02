@@ -279,8 +279,8 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
       if (trade) {
         try {
           if (await trade.intercept(who, page, purchasing, route)) return;
-        } catch {
-          store.gate?.refuse();
+        } catch (error) {
+          store.gate?.refuse(error);
           life.abort(Error("Local trade request refused"));
           return route.abort().catch(() => {});
         }
@@ -331,7 +331,13 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
             url.pathname === "/shop/item/" + store.collection + "/0" && store.gate)
           return { result: await store.gate.ask(port, params) };
         return { result: await signer.ask(url.pathname === "/auth/login", method, params) };
-      } catch { store.gate?.refuse(); life.abort(Error("Wallet refused a request")); throw Error("Refused"); }
+      } catch (error) {
+        store.gate?.refuse(error);
+        // Here the bells count what the wallet refused. A search stopped above.
+        quiet?.wallet();
+        life.abort(Error("Wallet refused a request"));
+        throw Error("Refused");
+      }
     });
     if (!email) await page.addInitScript(PAGE_PROVIDER);
     // Production bundles omit the development RPC override.

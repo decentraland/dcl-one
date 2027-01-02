@@ -101,6 +101,12 @@ export class ReadFailure extends Error {
 }
 const readFailures = new Set(sources.flatMap(source => checks.map(check => new ReadFailure(source, check).message)));
 
+/** Where a check failed: our own files and lines only, never a message or a value. */
+export function failedAt(error: unknown) {
+  const calls = error instanceof Error ? error.stack?.split("\n").filter(line => /^ {4}at /.test(line)) ?? [] : [];
+  return calls.flatMap(line => /\/([\w.-]+\.mts:\d+:\d+)\)?$/.exec(line)?.[1] ?? []).slice(0, 6);
+}
+
 export function localFailure(error: unknown) {
   // Never print page text, wallet details or a raw exception.
   if (error instanceof ReadFailure && readFailures.has(error.message)) return error.message;
@@ -110,7 +116,7 @@ export function localFailure(error: unknown) {
     "This launcher requires macOS process isolation", "Browser stopped", "Outside browser request", "Fork unavailable",
     "amoy stopped", "sepolia stopped", "startup timed out after 90 seconds", "Stack shutdown failed", "Run directory replaced",
     "Unexpected local request", "Local trade request refused",
-    "Write to the local Ethereum fork", "Write to the local Amoy fork", "Write during a search", "Wallet request during a search", "Write while reading the bells",
+    "Write to the local Ethereum fork", "Write to the local Amoy fork", "Write during a search", "Wallet request during a search", "Write while reading the bells", "Wallet request while reading the bells",
     "Incomplete login", "Interrupted", "Shop stopped", "Sites stopped", "database stopped",
   ].includes(error.message) ? error.message : error instanceof Error && error.name === "TimeoutError"
     ? "timed out waiting for the page" : "check failed";

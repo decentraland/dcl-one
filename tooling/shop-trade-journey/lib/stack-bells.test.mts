@@ -75,6 +75,15 @@ test("while the bells are read, any write stops the run, also marking one as rea
   }
 });
 
+test("a request that the wallet refuses is counted, and stops the bells", t => {
+  const said = t.mock.method(console, "log", () => {});
+  const stopped: string[] = [], quiet = noActions(sites, error => stopped.push(error.message), "while reading the bells");
+  assert.throws(() => quiet.wallet(), /^Error: Wallet request while reading the bells$/);
+  assert.deepEqual(stopped, ["Wallet request while reading the bells"]);
+  assert.throws(() => quiet.finish(), /asked for an action/);
+  assert.deepEqual(said.mock.calls.map(c => c.arguments), [["Refused wallet requests", 1, "writes", 0]]);
+});
+
 test("the gateway takes the sale before the pages open, and nothing after", async t => {
   const root = mkdtempSync(join(tmpdir(), "bells-"));
   t.after(() => rmSync(root, { force: true, recursive: true }));

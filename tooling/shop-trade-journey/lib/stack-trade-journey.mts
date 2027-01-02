@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { BrowserContext, Page, Route } from "playwright-core";
 import { signIn } from "./actor.mts";
 import { CART_AND_CREDITS } from "./cases-cart.mts";
+import { WITH_CREDITS } from "./cases-credits.mts";
 import { TRADES } from "./cases-trade.mts";
 import { saveRecord, type StepTools } from "./evidence.mts";
 import { inbox, listenToBell } from "./notifications.mts";
@@ -14,9 +15,10 @@ import { nothingElse, opensBell, panelOf, watchBell, type Context, type Person, 
 import { untilReload } from "./shop.mts";
 import { throughSite } from "./stack-email.mts";
 import type { Store } from "./stack-gateway.mts";
-import { asksPermission, isOffer, planFor, tradeCases, type TradeId } from "./stack-plan.mts";
+import { asksPermission, isOffer, itemsOf, planFor, tradeCases, type TradeId } from "./stack-plan.mts";
 import { requireTrade as check, tradePath } from "./stack-intent.mts";
 import { localPicture, loginPictures } from "./stack-purchase.mts";
+import { creditTopup } from "./stack-credits.mts";
 import { relayOrigin, relayPath } from "./stack-send.mts";
 import { guardedReads, tradeChain, tradeNotices, tradeRead, tradeRequest, tradeSource, tradeWallet } from "./stack-trade.mts";
 
@@ -29,6 +31,13 @@ type Window = {
   enable(value: boolean): void;
 };
 
+/** The steps that the public run has for a case. Each local case has exactly one. */
+export function scenarioFor(id: TradeId) {
+  const found = [...TRADES, ...CART_AND_CREDITS, ...WITH_CREDITS].filter(s => s.id === id);
+  check(found.length === 1);
+  return found[0];
+}
+
 export function tradeJourney(store: Store, port: number, { id, revision, api }: TradeRun, evidence: TradeEvidence) {
   const { gate, inboxes, collection } = store;
   check(gate?.browserTrade && inboxes);
@@ -36,7 +45,7 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
   const stop = (): never => { gate.refuse(); throw Error("Direct action refused"); };
   const chain = tradeChain(sites, port, stop);
   let c: Context, phase = 0;
-  const { end } = tradeCases[id], offer = isOffer(id), planned = planFor(id).length;
+  const { end, buyer } = tradeCases[id], credits = end === "credited", offer = isOffer(id), planned = planFor(id).length;
   async function notices(state: typeof end) {
     const [a, b] = await Promise.all([c.a, c.b].map(x => inbox(x.key, sites)));
     tradeNotices(id, state, sites, collection, a, b);
@@ -65,7 +74,7 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
       const write = url.pathname === relayPath || (url.pathname === tradePath && method !== "GET");
       if (!write && url.origin !== sites) return false;
       if (!write) {
-        check(tradeRead(sites, method, url));
+        check(tradeRead(sites, method, url, credits));
         return false;
       }
       check(!request.redirectedFrom());
@@ -87,12 +96,12 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
       const ca = readFileSync(store.root + "/cert");
       for (const net of ["amoy", "sepolia"] as const) await throughSite(sites, port, ca, net);
       c = Object.freeze({ sites, gas: true, a: person("a", a), b: person("b", b), chain, known: new Set<string>(),
-        price: "1", topup: "0", item: Object.freeze({ contract: collection, itemId: "0" }) });
+        price: "1", topup: credits ? creditTopup : "0", item: Object.freeze({ contract: collection, itemId: "0" }) });
       const previous = getCACertificates(), original = globalThis.fetch;
       setDefaultCACertificates([ca]);
-      globalThis.fetch = guardedReads(sites, port, stop);
+      globalThis.fetch = guardedReads(sites, port, stop, credits ? c[buyer].address : undefined);
       try {
-        const scenario = [...TRADES, ...CART_AND_CREDITS].find(s => s.id === id)!;
+        const scenario = scenarioFor(id);
         const steps = scenario.steps(c);
         const create = steps.find(s => s.part === "given" && s.asks);
         const act = steps.find(s => s.part === "when");
@@ -166,6 +175,8 @@ function actNote(id: TradeId) {
   if (end === "sold") return "The local relay paid for one mined acceptance. After forced index publication the trade was sold. B paid 1 MANA and now owns the token.";
   if (end === "given") return "The local relay paid for one mined transfer. After forced index publication B owns the token. No MANA moved.";
   if (end === "bought") return "The local relay paid for one mined purchase. After forced index publication A owns one new copy of each item. A paid 2 MANA.";
+  if (end === "credited") return "The local relay paid for one mined purchase with Credits. After forced index publication A owns one new copy of each item. " +
+    "The Credits contract paid 1 MANA for each, and A paid no MANA. A paid 3 Credits for each item, rounded up.";
   if (end === "revoked") return "The local relay paid for three mined calls, one for each permission that A had given. A has none left. No MANA or token moved.";
   if (end === "cancelled") return "The local relay paid for one mined cancellation. After forced index publication the trade was cancelled. No MANA or token moved.";
   if (!permitted) return "The local relay paid for one mined permission. Then the Shop stored one signed trade, open after forced index publication. No MANA or token moved.";
@@ -174,12 +185,14 @@ function actNote(id: TradeId) {
 // What the report calls the person that the plan names as the seller, and the other one. Only a stored trade has a seller.
 const roles: Record<typeof tradeCases[TradeId]["end"], [string, string]> = {
   open: ["seller", "buyer"], sold: ["seller", "buyer"], cancelled: ["seller", "buyer"],
-  given: ["sender", "receiver"], bought: ["other account", "buyer"], revoked: ["holder", "other account"],
+  given: ["sender", "receiver"], bought: ["other account", "buyer"], credited: ["other account", "buyer"], revoked: ["holder", "other account"],
 };
 function scopeOf(id: TradeId) {
   const { seller, buyer, permitted, end } = tradeCases[id];
   if (end === "bought") return "Simulated on local forks with disposable accounts and the Marketplace switch on. Setup made two items, " +
     "funded " + buyer.toUpperCase() + " with 2 MANA and let the Collection Store spend it.";
+  if (end === "credited") return "Simulated on local forks with disposable accounts and the Marketplace switch on. Setup made " + (itemsOf(id) === 2 ? "two items" : "one item") +
+    ", gave A no MANA and no permission, and let this run's own key sign Credits on the fork. The local mock card gives A " + creditTopup + " Credits.";
   return "Simulated on local forks with disposable accounts and the Marketplace switch on. Setup issued one token to " + seller.toUpperCase() +
     ", funded " + buyer.toUpperCase() + " with 1 MANA and enabled " + (end === "revoked" ? "A's three permissions." : permitted ? "both permissions." : "no permission.");
 }

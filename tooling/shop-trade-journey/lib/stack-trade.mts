@@ -7,6 +7,7 @@ import { readOnly } from "./stack-forks.mts";
 import { requireTrade as check, tradePath } from "./stack-intent.mts";
 import { isOffer, planFor, signsTrade, tradeCases, type End, type TradeId } from "./stack-plan.mts";
 import { relayOrigin, relayPath } from "./stack-send.mts";
+import { creditPaths, creditTopup } from "./stack-credits.mts";
 
 const pages: Partial<Record<string, string>> = { listing: "/sell", "permit-items": "/sell", reprice: "/sell", accept: "/bids", remove: "/cancel", transfer: "/transfer" };
 const ownPages: Partial<Record<string, string>> = { withdraw: "/shop/my-items?section=bids", buy: "/shop/cart",
@@ -20,16 +21,17 @@ export function tradeSource(id: TradeId, sites: string, collection: string, who:
   // A new price takes the old listing down on the page that sells it again. An offer is cancelled from My items, a cart is paid on its own page,
   // and a permission is turned off in Settings.
   const suffix = id === "UC-14a" ? "/sell" : pages[part.action] ?? "";
-  check(url === sites + (ownPages[part.action] ?? "/shop/token/" + collection.toLowerCase() + "/1" + suffix));
+  const own = part.action !== "credits" ? ownPages[part.action] : id === "UC-07e" ? "/shop/cart" : "/shop/item/" + collection.toLowerCase() + "/0";
+  check(url === sites + (own ?? "/shop/token/" + collection.toLowerCase() + "/1" + suffix));
   return signsTrade(part.action) ? tradePath : relayPath;
 }
 
 const reads = new Set(["/rpc/amoy", "/rpc/sepolia", "/shop-api/v1/purchase-offers",
   "/shop-api/v1/profiles/faces", "/content/entities/active"]);
 
-export function tradeRead(sites: string, method: string, url: URL) {
+export function tradeRead(sites: string, method: string, url: URL, credits = false) {
   return method === "GET" || method === "HEAD" ||
-    (method === "POST" && url.origin === sites && reads.has(url.pathname) && url.href === sites + url.pathname);
+    (method === "POST" && url.origin === sites && (reads.has(url.pathname) || (credits && (url.pathname === creditPaths.batch || url.pathname === creditPaths.submitted))) && url.href === sites + url.pathname);
 }
 
 export function tradeRequest(sites: string, path: string, method: string, url: string,
@@ -78,14 +80,20 @@ export function tradeWallet(wallet: Pick<TradeWallet, "signsIn">, stop: Stop): T
 }
 
 // Only the private transport below can call the fork. Helpers that pick a default client fail here.
-export function guardedReads(sites: string, port: number, stop: Stop): typeof fetch {
+export function guardedReads(sites: string, port: number, stop: Stop, payer?: string): typeof fetch {
   relayOrigin(sites, port);
   const send = globalThis.fetch;
+  let card = !!payer;
   return async (input, init) => {
+    // A's one test pack, in a case that pays with Credits.
+    if (card && input === sites + creditPaths.card && init?.method === "POST" && init.body === JSON.stringify({ credits: creditTopup })) {
+      card = false;
+      return send(input, { ...init, redirect: "error" });
+    }
     if (typeof input !== "string" || (init?.method ?? "GET") !== "GET" || init?.body) return stop();
     const url = new URL(input);
     if (url.origin !== sites || url.username || url.password || url.hash ||
-        !(url.pathname.startsWith("/shop-api/") || input === sites + "/notifications/notifications?limit=50")) return stop();
+        !(url.pathname.startsWith("/shop-api/") || (payer && input === sites + "/credits/wallet/" + payer.toLowerCase() + "/balance") || input === sites + "/notifications/notifications?limit=50")) return stop();
     return send(url.href, { ...init, redirect: "error" });
   };
 }

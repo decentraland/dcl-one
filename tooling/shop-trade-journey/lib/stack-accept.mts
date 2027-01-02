@@ -79,7 +79,7 @@ export function revocation(order: Terms, step: ReturnType<typeof planFor>[number
   return { data, typed: envelope(t, asset, data, false), asked: envelope(t, asset, data, true), account: t.account, target: contracts(t)[asset],
     cap: step.cap, packed: step.packed, check: async (input: Hex) => { check(input === data); } };
 }
-export type Call = ReturnType<typeof permission> | Awaited<ReturnType<typeof tradeCall>>;
+export type Call = Awaited<ReturnType<typeof import("./stack-credits.mts").creditCall>> | ReturnType<typeof permission> | Awaited<ReturnType<typeof tradeCall>>;
 
 export function settlement(collector: Hex, fee: bigint, royalty: bigint, recipient: Hex) {
   return { collector, fee, royalty, payee: recipient, share: one * royalty / 1_000_000n };
@@ -133,10 +133,10 @@ export function handed(logs: Log[], t: Terms) {
 /** The Store numbers the copies of each item from 1, under the item's own id. */
 export const firstCopy = (id: string) => toHex((BigInt(id) << 216n) | 1n, { size: 32 });
 
-/** What the cart's one purchase moves, in the Store's order: each item's share and its new copy, then the whole fee. */
-export function bought(logs: Log[], t: Terms, { collector, payee, fee }: ReturnType<typeof settlement>) {
+/** What one purchase moves, in the Store's order: each item's share and its new copy, then the whole fee. `payer` is who has the MANA. */
+export function bought(logs: Log[], t: Terms, { collector, payee, fee }: Pick<ReturnType<typeof settlement>, "collector" | "payee" | "fee">, payer = t.account) {
   const share = one * fee / 1_000_000n;
-  const paid = (to: Hex, amount: bigint) => ({ address: AMOY.mana, topics: [transfer, pad(t.account), pad(to)], data: toHex(amount, { size: 32 }) });
+  const paid = (to: Hex, amount: bigint) => ({ address: AMOY.mana, topics: [transfer, pad(payer), pad(to)], data: toHex(amount, { size: 32 }) });
   const moved = logs.filter(l => l.topics[0] === transfer).map(({ address, topics, data }) => ({ address, topics, data }));
   same(moved, [
     ...t.items.flatMap(id => [paid(payee, one - share),
@@ -167,9 +167,9 @@ export function effect(logs: Log[], t: Terms, action: string, call: Call) {
 }
 
 export type BoundOrder = { key: Hex; tradeId: Hex };
-export type Kept = { bound: BoundOrder; status: Exclude<End, "given" | "bought" | "revoked"> };
+export type Kept = { bound: BoundOrder; status: Exclude<End, "given" | "bought" | "revoked" | "credited"> };
 
-function reader(read: Rpc) {
+export function reader(read: Rpc) {
   return async (to: Hex, declaration: string, ...args: Hex[]) => {
     const data = toFunctionSelector(declaration) + args.map(v => pad(v).slice(2)).join("");
     const result = await read("eth_call", [{ to, data }, "latest"]);
@@ -229,6 +229,8 @@ export async function tradeState(read: Rpc, t: Terms, relay: Hex, creator: Hex, 
   const caller = step.action === "accept" || step.action === "resale" ? t.other : t.account;
   const sold = sent && end === "sold", given = sent && end === "given";
   check(Number.isSafeInteger(sent) && sent >= 0 && sent <= planFor(t.id).filter(part => !signsTrade(part.action)).length);
+  // A payment with Credits has its own state, in stack-credits.mts.
+  check(end !== "credited");
   if (end === "revoked") return permissionState(read, t, relay, creator, sent);
   if (end === "bought") return cartState(read, t, relay, creator, sent);
   const before = String(await read("eth_blockNumber", []));

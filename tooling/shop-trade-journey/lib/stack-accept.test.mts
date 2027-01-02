@@ -251,7 +251,13 @@ for (const fault of ["listing", "bid", "page listing", "page bid", ...failures])
     assert.equal(ownerSign.mock.callCount(), Number(!unsigned.includes(fault)));
     const label = deniedPosts.get(fault);
     assert.equal(posts, Number(!unsigned.includes(fault) && !label));
-    if (label) assert.deepEqual(errors.mock.calls.map(c => c.arguments), [["Local trade refused at " + label]]);
+    if (label) {
+      const [first, ...more] = errors.mock.calls.map(c => c.arguments);
+      assert.deepEqual(first, ["Local trade refused at " + label]);
+      // Then only where it was, never a value. A gate that was already closed has nothing to add.
+      assert.deepEqual(more.map(([phase]) => phase), fault === "page closed gate" ? [] : ["Refused while checking trade"]);
+      for (const [, at] of more) assert.ok((at as string[]).length && (at as string[]).every(x => /^[a-z.-]+\.mts:\d+:\d+$/.test(x)));
+    }
     assert.equal(tick, Number(reached || ["unknown", "bad publication", "page wrong acceptance", "page seller accepts", "page seller posts", "page missing bid"].includes(fault)));
   });
 });

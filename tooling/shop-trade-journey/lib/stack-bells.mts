@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
-import type { Page } from "playwright-core";
+import type { BrowserContext, Page } from "playwright-core";
 import { signIn } from "./actor.mts";
 import { CREATOR_AND_BELL } from "./cases-creator.mts";
 import type { StepTools } from "./evidence.mts";
@@ -13,7 +13,7 @@ import { saleFor, tradeCases } from "./stack-plan.mts";
 import { relayOrigin } from "./stack-send.mts";
 import { guardedReads, tradeNotices } from "./stack-trade.mts";
 
-type Window = { page: Page; signer: { signed(): boolean; wallet: Pick<Person["wallet"], "signsIn"> } };
+type Window = { page: Page; context: BrowserContext; signer: { signed(): boolean; wallet: Pick<Person["wallet"], "signsIn"> } };
 /** What one person's bell showed, and what the site's signed inbox gave that person. */
 export type Bell = { address: string; listed: string[]; rows: string[]; inbox: Notice[] };
 export type StoredNotice = Pick<Notice, "id" | "type"> & { address: string; title: string; link: string };
@@ -75,6 +75,9 @@ export async function bellJourney(store: Store, port: number, a: Window, b: Wind
     }
     rightBells(sites, collection, stored(), bells[0], bells[1]);
     console.log("The bells show exactly the three local notifications");
+    // A page that is still open could ask for something after the last checks.
+    await a.context.close();
+    await b.context.close();
     await gate.verifyTrade();
     gate.complete();
   } finally {
