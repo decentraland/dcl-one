@@ -475,6 +475,28 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, guard.EXTERNAL_SHARD):
             check({"CATALYST_TEST_SHARD": "1/3", guard.EXTERNAL_SHARD: "4"}, listed)
 
+    def test_only_first_linux_pr_shard_avoids_duplicate_library_inventory(self):
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "pull_request", "RUNNER_OS": "Linux",
+               "CATALYST_TEST_SHARD": "1/3", guard.EXTERNAL_SHARD: "1"}
+        duplicate = {(f"catalyst_{name}", "lib") for name in ("jobs", "worlds", "storage", "config")}
+        full = set(guard.MANDATORY_ARCHIPELAGO)
+        external = {(name, kind) for name, kind, _ in guard.EXTERNAL}
+        self.assertTrue(duplicate <= full)
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(guard.external_targets(), (full - duplicate) | external)
+            with mock.patch.object(guard, "run", return_value="") as planner:
+                guard.provisioned_selection()
+            args = planner.call_args.args[0]
+            self.assertEqual(set(args[args.index("--") + 1:]),
+                             {f"{kind}/{name}" for name, kind in (full - duplicate) | external} | {"lib/dcl_auth"})
+        for override in ({"CATALYST_TEST_SHARD": value} for value in ("2/3", "3/3", "1/1", "1/4", "")):
+            with self.subTest(override=override), mock.patch.dict(os.environ, {**env, **override}, clear=True):
+                self.assertEqual(guard.external_targets(), full | external)
+        for key, value in (("GITHUB_ACTIONS", ""), ("GITHUB_EVENT_NAME", "push"), ("RUNNER_OS", "macOS"),
+                           (guard.EXTERNAL_SHARD, "2"), (guard.EXTERNAL_SHARD, "")):
+            with self.subTest(key=key, value=value), mock.patch.dict(os.environ, {**env, key: value}, clear=True):
+                self.assertEqual(guard.external_targets(), full | external)
+
     def test_runtime_rejects_missing_filtered_or_conditional_external_checks(self):
         script = (ROOT / "tooling/dev-test.sh").read_text()
         commands = [guard.EXTERNAL_COMMAND,
