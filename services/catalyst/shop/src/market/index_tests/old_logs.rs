@@ -273,3 +273,48 @@ async fn a_slow_archive_window_is_narrower_the_next_time() {
     assert_eq!(position().await.unwrap(), DEPLOYMENT + 5);
     db.drop().await;
 }
+
+/// The next window starts from the hash of a shortened window's end. One node
+/// on another branch must not leave a hash there that never matches again.
+#[tokio::test]
+async fn a_stray_hash_at_the_end_of_a_short_archive_window_is_not_stored() {
+    use crate::market::ethereum_bid_history::{self, DEPLOYMENT};
+    use crate::market::ethereum_sales::EthereumSalesIndex;
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let last = DEPLOYMENT as u64 + 8;
+    let chain = FakeChain::new(last + 12, vec![], 2_000_000, 100);
+    chain.chain_id.store(1, Ordering::SeqCst);
+    let url = serve(chain.clone()).await;
+    let st = state_over(db.pool.clone(), &url, index_settings(100, 2_000_000), false);
+    let ix = EthereumSalesIndex;
+    assert!(publish(&st, &url, &ix).await.published);
+    sqlx::query("DELETE FROM shop.worker_progress WHERE worker = 'ethereum_bid_history'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    // The same chain behind an endpoint that answers four blocks at a time.
+    let chain = FakeChain::new(last + 12, vec![], 4, 100);
+    chain.chain_id.store(1, Ordering::SeqCst);
+    let url = serve(chain.clone()).await;
+    let source = chain_walk::RpcSource::new(Rpc::at(&st.http, &url));
+    let owner = chain_walk::test_owner(&db.pool, &ix, &st.settings.market.indexes).await;
+    let step = || ethereum_bid_history::step(&db.pool, &source, &owner, 8, 20);
+    let position = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT position FROM shop.worker_progress WHERE worker = 'ethereum_bid_history' AND scope = 1",
+        )
+        .fetch_one(&db.pool)
+    };
+    let start = DEPLOYMENT - 1;
+    *chain.stray_after_logs.lock() = Some((start as u64 + 4, format!("0x{}", "ba".repeat(32))));
+    let error = step().await.unwrap_err().to_string();
+    assert!(error.contains("answered two hashes"), "{error}");
+    assert_eq!(position().await.unwrap(), start);
+    for end in [start + 4, start + 8, last as i64] {
+        step().await.unwrap();
+        assert_eq!(position().await.unwrap(), end);
+    }
+    db.drop().await;
+}

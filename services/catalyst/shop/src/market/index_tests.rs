@@ -156,6 +156,9 @@ struct FakeChain {
     strip_block_hash: std::sync::atomic::AtomicBool,
     /// The logs of the blocks below it are answered as if there were none.
     pruned_below: std::sync::atomic::AtomicU64,
+    /// The hash that the next header read of a block answers, once a range of
+    /// logs was asked for.
+    stray_after_logs: Mutex<Option<(u64, String)>>,
     /// Log reads of this many blocks or more take 10 s.
     slow_from: std::sync::atomic::AtomicU64,
     /// `eth_chainId` answers an error.
@@ -316,6 +319,7 @@ impl FakeChain {
             strip_timestamps: std::sync::atomic::AtomicBool::new(false),
             strip_block_hash: std::sync::atomic::AtomicBool::new(false),
             pruned_below: std::sync::atomic::AtomicU64::new(0),
+            stray_after_logs: Mutex::default(),
             slow_from: std::sync::atomic::AtomicU64::new(u64::MAX),
             fail_chain_id: std::sync::atomic::AtomicBool::new(false),
             invalid_http_response: AtomicUsize::new(0),
@@ -782,6 +786,11 @@ fn answer(chain: &FakeChain, body: &Value) -> Value {
                     .forks
                     .lock()
                     .insert(to, format!("0x{}", "ee".repeat(32)));
+            }
+            if f["blockHash"].is_null()
+                && let Some((block, hash)) = chain.stray_after_logs.lock().take()
+            {
+                chain.first_header_hash.lock().insert(block, hash);
             }
             if chain.dense_once.swap(false, Ordering::SeqCst) {
                 return refuse("too many results".into());

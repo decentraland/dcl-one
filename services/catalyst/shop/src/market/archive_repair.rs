@@ -319,15 +319,22 @@ impl<T> Archive<T> {
             }
         }
         let reached = source.header(reached_block).await?;
-        let upper_after = if reached_block == to {
-            None
-        } else {
-            Some(source.header(to).await?)
-        };
-        let end = upper_after.as_ref().unwrap_or(&reached);
+        let mut end_requests = reached.requests;
+        let mut upper_after = reached.value.clone();
+        if reached_block != to {
+            // The next window starts from this hash, which no read before it confirmed.
+            let again = source.header(reached_block).await?;
+            ensure!(
+                reached.value.same_block(&again.value),
+                "the end of a shortened {name} window answered two hashes or times"
+            );
+            let end = source.header(to).await?;
+            end_requests += again.requests + end.requests;
+            upper_after = end.value;
+        }
         let lower_after = source.header(position).await?;
         ensure!(
-            lower.value.same_block(&lower_after.value) && upper.value.same_block(&end.value),
+            lower.value.same_block(&lower_after.value) && upper.value.same_block(&upper_after),
             "{name} window bounds changed"
         );
         let after = source.header(block).await?;
@@ -342,9 +349,8 @@ impl<T> Archive<T> {
             + asked
             + window.requests
             + event_requests
-            + reached.requests
+            + end_requests
             + lower_after.requests
-            + upper_after.map_or(0, |h| h.requests)
             + after.requests;
         Ok(Window {
             tip,
