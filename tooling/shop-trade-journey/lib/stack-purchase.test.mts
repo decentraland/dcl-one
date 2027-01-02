@@ -4,7 +4,8 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { toHex } from "viem";
 import { contracts, envelope, exactCall } from "./amoy-intent.mts";
 import { browserIntent, terms } from "./stack-send.mts";
-import { captureMask } from "./stack-purchase.mts";
+import type { Page } from "playwright-core";
+import { captureMask, localPicture, loginPictures } from "./stack-purchase.mts";
 import { readsFor } from "../uc-01h-reads.mts";
 import { validate } from "./stack-cache.mts";
 import { anvilArgs } from "./stack-forks.mts";
@@ -80,4 +81,26 @@ test("a notice at the end of the full quiet period fails the real inbox check", 
   t.mock.timers.tick(1);
   await late;
   assert.equal(reads, 2);
+});
+
+test("the simulated buyer skips transient prompts and still needs the masked Shop picture", async () => {
+  const sites = "https://127.0.0.1:4123";
+  const notes: string[] = [], limits: (number | undefined)[] = [];
+  const page = {
+    url: () => sites + "/shop",
+    getByText: (match: RegExp) => match.test("000000") || match.test(fresh()),
+    locator: () => true,
+    async screenshot(options: { timeout?: number; mask: boolean[] }) {
+      limits.push(options.timeout);
+      assert.deepEqual(options.mask, [true, true, true]);
+      throw Error("unavailable");
+    },
+  } as unknown as Page;
+  const login = loginPictures(async () => { await localPicture(page, sites, true, note => notes.push(note)); });
+  await login.shot("Before pressing Sign in");
+  await login.shot("Continue");
+  await login.screen();
+  assert.deepEqual(notes, ["A sign-in picture couldn't be taken"]);
+  await assert.rejects(localPicture(page, sites, true), /unavailable/);
+  assert.deepEqual(limits, [1500, undefined]);
 });

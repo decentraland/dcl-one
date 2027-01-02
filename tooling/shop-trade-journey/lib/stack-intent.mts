@@ -64,7 +64,7 @@ export function validIdentity(headers: Record<string, string>, who: Hex) {
   const [first, login, signed] = [0, 1, 2].map(n => JSON.parse(headers["x-identity-auth-chain-" + n]));
   same(first, { type: "SIGNER", payload: who, signature: "" });
   requireTrade(login.type === "ECDSA_EPHEMERAL" && signed.type === "ECDSA_SIGNED_ENTITY" &&
-    signed.payload === requestPayload("POST", "/v1/trades", timestamp, metadata));
+    signed.payload === requestPayload("POST", tradePath, timestamp, metadata));
 }
 
 // One stored UUID per lane. Reserve before the first asynchronous operation, even on failure.

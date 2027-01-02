@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
@@ -18,12 +19,12 @@ import { authRequest, checkCode, cleanLogin, emailIntent, emailSession, localCli
 import { browserIntent, terms } from "./stack-send.mts";
 import { endpoint, gateway, laneCertificate, polygonMana, type LocalReads, type Store } from "./stack-gateway.mts";
 import { hex, pins } from "./stack-cache.mts";
-import { Lifetime } from "./stack-life.mts";
+import { Lifetime, localFailure } from "./stack-life.mts";
 import { shownBalance } from "./stack-purchase.mts";
-import { chromium, type Page } from "playwright-core";
+import { chromium, type Page, type Request } from "playwright-core";
 import type { TestnetWallet } from "./wallet.mts";
 
-import { visit } from "./stack-browser.mts";
+import { browserTraffic, visit, walletBalance } from "./stack-browser.mts";
 
 test("only the local launcher can import the simulated login, including type and dynamic imports", () => {
   const root = resolve(import.meta.dirname, "..");
@@ -241,6 +242,38 @@ const balance = (address: Hex) => encodeFunctionData({ abi: erc20Abi, functionNa
 const message = (address: Hex) => ({ id: 1, method: "eth_call", jsonrpc: "2.0",
   params: [{ to: polygonMana, data: balance(address) }, "latest"] });
 
+test("each wallet page gets a local refusal only for its own Polygon MANA balance", async () => {
+  const sites = "https://127.0.0.1:4123", url = sites + "/rpc/polygon";
+  const a = fresh().address, b = fresh().address;
+  for (const [owner, other] of [[a, b], [b, a]] as const) {
+    const frame = {}, page = { mainFrame: () => frame, url: () => sites + "/shop" } as Page;
+    const ask = (body: unknown, change = {}, signed = true) => walletBalance({
+      frame: () => frame, method: () => "POST", url: () => url, redirectedFrom: () => null,
+      postData: () => JSON.stringify(body), ...change,
+    } as Request, page, sites, owner, signed);
+    assert.deepEqual(ask(message(owner)), { jsonrpc: "2.0", id: 1, error: { code: -32000, message: "Unavailable locally" } });
+    const rejected = (request: () => unknown, check: string) => assert.throws(request, e =>
+      localFailure(e) === "Unexpected local read (browser balance, " + check + ")");
+    rejected(() => ask(message(other)), "account");
+    assert.throws(() => ask({ ...message(owner), method: "eth_sendTransaction" }));
+    const wrong = message(owner);
+    (wrong.params[0] as { to: Hex }).to = other;
+    assert.throws(() => ask(wrong));
+    rejected(() => ask(message(owner), {}, false), "before login");
+    rejected(() => ask({ ...message(owner), id: "private text" }), "id");
+    rejected(() => ask({ ...message(owner), extra: "private text" }), "parameters");
+    rejected(() => ask(message(owner), { frame: () => ({}) }), "frame");
+    rejected(() => ask(message(owner), { redirectedFrom: () => ({}) }), "redirect");
+    rejected(() => ask(message(owner), { method: () => "GET" }), "method");
+    rejected(() => ask(message(owner), { url: () => url + "?extra" }), "path");
+    rejected(() => ask(message(owner), { postData: () => "private text" }), "body");
+    rejected(() => ask(message(owner), { postData: () => "x".repeat(2049) }), "size");
+    rejected(() => ask(message(owner), { frame: () => { throw Error("private text"); } }), "frame");
+    for (const change of [{ frame: () => ({}) }, { url: () => url + "?extra" }, { method: () => "GET" },
+      { url: () => otherSite.href }, { redirectedFrom: () => ({}) }]) assert.throws(() => ask(message(owner), change));
+  }
+});
+
 test("the gateway counts an error for the buyer's balance and serves the one local picture", async () => {
   await withGateway(async (port, reads, ca) => {
     const reply = await call(port, ca, "/rpc/polygon", message(reads.store.buyer.address));
@@ -253,7 +286,55 @@ test("the gateway counts an error for the buyer's balance and serves the one loc
   });
 });
 
-for (const fault of ["account", "token", "selector", "method", "signed out", "picture"]) {
+// Use the Sites helpers without its bundler. Only the unrelated JSX icons are stand-ins.
+test("cards and both trade notices request the exact thumbnail served by the gateway", async () => {
+  const library = new URL("../../../library/", import.meta.url);
+  const hooks = registerHooks({ resolve(id, context, next) {
+    if (id === "./catalyst/client" || id === "../site") return next(id + ".ts", context);
+    if (id === "../../../foundations/icons/notifications") {
+      const icons = readFileSync(new URL(id + ".tsx", context.parentURL), "utf8");
+      const source = Array.from(icons.matchAll(/export const (\w+)/g), ([, name]) => "export const " + name + "=null;").join("");
+      return { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(source) };
+    }
+    return next(id, context);
+  } });
+  try {
+    const { publicThumbnail, publicThumbnailSet } = await import(new URL("web-core/thumbnail.ts", library).href);
+    const { notificationImage } = await import(new URL("web-core/notifications/notificationsView.ts", library).href);
+    const { notificationMedia } = await import(new URL("ui/apps/sites/chrome/notification-media.ts", library).href);
+    await assert.rejects(withGateway(async (port, reads, ca) => {
+      const origin = "https://127.0.0.1:" + port;
+      Object.assign(globalThis, { window: { location: { origin } } });
+      const path = "/lambdas/collections/contents/urn:decentraland:amoy:collections-v2:" +
+        reads.store.collection.toLowerCase() + ":0/thumbnail";
+      const image = origin + path;
+      const check = async (src: string) => {
+        const url = new URL(src, origin);
+        assert.equal(url.href, image);
+        assert.match(await call(port, ca, url.pathname + url.search), /^GIF89a/);
+      };
+      assert.equal(publicThumbnailSet(path, [320, 640]), undefined);
+      await check(publicThumbnail(path, 320));
+      for (const type of ["item_sold", "bid_accepted"]) {
+        const row = notificationMedia(type, notificationImage({ type, metadata: { image } }));
+        assert.deepEqual(row, { image });
+        await check(row.image);
+      }
+      assert.equal(reads.pictures, 3);
+      const resized = new URL(publicThumbnail(image, 320));
+      assert.equal(resized.href, image + "?width=320");
+      await call(port, ca, resized.pathname + resized.search).catch(() => {});
+    }), e => localFailure(e) === "Unexpected local read (gateway picture, query)");
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+    hooks.deregister();
+  }
+});
+
+for (const [fault, check] of Object.entries({
+  account: "account", token: "token", selector: "selector", method: "RPC method", "signed out": "before login", picture: "path",
+})) {
+  const source = fault === "picture" ? "gateway picture" : "gateway balance";
   test("the gateway stops the run on a different " + fault, async () => {
     await assert.rejects(withGateway(async (port, reads, ca) => {
       const data = message(reads.store.buyer.address);
@@ -265,21 +346,60 @@ for (const fault of ["account", "token", "selector", "method", "signed out", "pi
       if (fault === "signed out") reads.signedIn = false;
       const path = fault === "picture" ? "/lambdas/collections/contents/other/thumbnail" : "/rpc/polygon";
       await call(port, ca, path, data).catch(() => {});
-    }), /Unexpected local read/);
+    }), e => localFailure(e) === "Unexpected local read (" + source + ", " + check + ")");
   });
 }
 
-test("browser policy aborts off-site requests, preflights and sockets and stops on a service worker", { skip: process.platform !== "darwin" }, async t => {
+test("the browser counts only locally fulfilled sign-in requests separately", t => {
+  const local = "https://127.0.0.1:4101";
+  let failed = 0;
+  const traffic = browserTraffic(local, () => { failed++; });
+  const ask = (url: string, method: string, redirect = false) => ({
+    url: () => url, method: () => method, redirectedFrom: () => redirect ? {} : null, resourceType: () => "fetch",
+  }) as import("playwright-core").Request;
+  const records: unknown[][] = [];
+  t.mock.method(console, "log", (...args: unknown[]) => { records.push(args); });
+  for (const url of [initiate, complete]) {
+    for (const method of ["OPTIONS", "POST"]) {
+      const req = ask(url, method);
+      assert.ok(traffic.inspect(req, true));
+      traffic.intercept(req);
+      traffic.response(req);
+      traffic.fulfilled(req);
+    }
+  }
+  assert.equal(failed, 0);
+  for (const req of [ask(initiate, "GET"), ask(complete + "?secret", "POST"), ask(initiate, "POST", true)]) {
+    assert.equal(traffic.inspect(req, true), false);
+    assert.equal(traffic.inspect(req, true), false);
+  }
+  assert.equal(traffic.inspect(ask(initiate, "POST"), false), false);
+  const pending = ask(complete, "POST");
+  assert.ok(traffic.inspect(pending, true));
+  assert.equal(failed, 4);
+  traffic.finish();
+  assert.equal(failed, 5);
+  assert.equal(records[0][1], 5);
+  assert.deepEqual(records[0].at(-1), { initiateOptions: 1, initiatePost: 1, completeOptions: 1, completePost: 1 });
+  assert.doesNotMatch(JSON.stringify(records), /secret|https/);
+});
+
+for (const simulated of [true, false]) test("every outside request stops the browser even on failure, email simulation " + simulated, { skip: process.platform !== "darwin" }, async t => {
   const prior = process.env.HTTPS_PROXY;
   process.env.HTTPS_PROXY = otherSite.href;
   t.after(() => {
     if (prior === undefined) delete process.env.HTTPS_PROXY;
     else process.env.HTTPS_PROXY = prior;
   });
+  const records: string[] = [];
+  t.mock.method(console, "log", (...args: unknown[]) => { records.push(args.join(" ")); });
   const blocked: string[] = [];
   let outside = 0;
   const context = {
-    on(event: string, handler: () => void) { if (event === "serviceworker") handler(); },
+    on(event: string, handler: Function) {
+      if (event === "serviceworker") handler();
+      if (event === "request") handler({ url: () => otherSite.href, method: () => "GET", resourceType: () => "image" });
+    },
     async routeWebSocket(_path: string, handler: Function) {
       await handler({ close() { blocked.push("socket"); }, connectToServer() { outside++; } });
     },
@@ -307,10 +427,12 @@ test("browser policy aborts off-site requests, preflights and sockets and stops 
     const failures: Error[] = [];
     await life.run(async () => {
       life.abort = error => { failures.push(error); };
-      await assert.rejects(visit(life, reads.store, port, () => {}, { reads } as ReturnType<typeof emailSession>),
+      await assert.rejects(visit(life, reads.store, port, () => {}, simulated ? { reads } as ReturnType<typeof emailSession> : undefined),
         /end of browser probes/);
     });
-    assert.equal(failures.length, 6);
+    assert.equal(failures.length, 7);
+    assert.ok(records.some(line => line.includes("Outside browser attempts 7")));
+    assert.ok(records.every(line => !line.includes(otherSite.hostname)));
     assert.deepEqual(blocked, ["socket", "OPTIONS", "GET", "POST", "GET"]);
     assert.equal(outside, 0);
   });

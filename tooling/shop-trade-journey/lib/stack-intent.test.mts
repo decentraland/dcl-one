@@ -43,8 +43,13 @@ for (const action of ["list", "offer"] as const) test("exact local wallet " + ac
   assert.equal(post.checks.expiration, +order.typed.message.checks.expiration * 1000);
   order.checkPost(sig, post);
   for (const field of Object.keys(post)) assert.throws(() => order.checkPost(sig, { ...post, [field]: "changed" }));
-  const headers = await signedHeaders(key, "POST", "/v1/trades", Date.now(), { signer: "dcl:marketplace", intent: "dcl:create-trade" });
+  const sign = (path: string) => signedHeaders(key, "POST", path, now, { signer: "dcl:marketplace", intent: "dcl:create-trade" });
+  const headers = await sign("/shop-api/v1/trades");
   validIdentity(headers, account);
+  for (const path of ["/v1/trades", "/shop-api/v1/trades/", "/shop-api/v1/trades?extra", "/shop-api/v1/orders"]) {
+    const wrong = await sign(path);
+    assert.throws(() => validIdentity(wrong, account));
+  }
   assert.throws(() => validIdentity(headers, signer.address));
   for (const field of [...Object.keys(headers), "x-identity-auth-chain-3"])
     assert.throws(() => validIdentity({ ...headers, [field]: "wrong" }, account));
@@ -154,7 +159,7 @@ test("admission binds both the signed body and all identity headers to one reser
   const { admission } = await import("./stack-intent.mts");
   const key = generatePrivateKey();
   const who = privateKeyToAccount(key);
-  const headers = await signedHeaders(key, "POST", "/v1/trades", now, { signer: "dcl:marketplace", intent: "dcl:create-trade" });
+  const headers = await signedHeaders(key, "POST", "/shop-api/v1/trades", now, { signer: "dcl:marketplace", intent: "dcl:create-trade" });
   const order = walletDraft({ ...terms(who.address, fresh().address), token: "1" }, "list", String(now / 1000), salt, walletDeadline());
   const sig = await who.signTypedData(order.typed as never);
   const post = order.post(sig);

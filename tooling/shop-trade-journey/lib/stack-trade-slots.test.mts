@@ -75,8 +75,49 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " only serves this lan
   const asset = bid ? collection : mana, units = bid ? 1n : 10n ** 18n;
   const order = [hash(hash(signer, digest), 5), hash(hash(signer, digest), 6), hash(trade(salt, caller, asset, units), 9)];
   for (const key of order) deny(market, key);
+  const price = 10n ** 18n;
+  const quote = [
+    [market, hash(trade(salt, seller, mana, price), 9)],
+    [mana, hash(market, hash(seller, 1))],
+  ] as const;
+  for (const [to, key] of quote) deny(to, key);
   assert.throws(() => slots.bind(caller, digest, salt));
-  slots.bind(signer, digest, salt);
+  const orderHash = keccak256(word(17));
+  const older = (value: Hex) => [value, hash(signer, value)].flatMap(key => [hash(key, 5), hash(key, 6)]);
+  for (const key of older(orderHash)) deny(market, key);
+  if (bid) assert.throws(() => slots.bind(signer, digest, salt, orderHash));
+  const bound = slots.bind(signer, digest, salt, bid ? undefined : orderHash);
+  assert.equal(bound.tradeId, trade(salt, caller, asset, units));
+  const proof = tradeSlots(id, { seller, buyer }, creator);
+  proof.bind(signer, digest, salt);
+  const proofRead = fixtureReads("amoy", fresh, missing, undefined, true, true, undefined, proof);
+  for (const [to, key] of quote) {
+    assert.throws(() => proofRead("eth_getStorageAt", [to, key, pin]), /missing/);
+    if (bid) deny(to, key);
+    else {
+      assert.equal(read(to, key), word(0));
+      assert.equal(read(to, key, { blockHash: pins.amoy.hash, requireCanonical: true }), word(0));
+    }
+    deny(to === market ? mana : market, key);
+    for (const block of [hex(pins.amoy.block - 1), hex(pins.amoy.block + 1), "latest", "pending", "safe", "finalized",
+      { blockHash: pins.sepolia.hash }, { blockHash: pins.amoy.hash, extra: true }])
+      assert.throws(() => read(to, key, block), /missing/);
+  }
+  for (const other of [trade(salt, outsider, mana, price), trade(word(9), seller, mana, price),
+    trade(salt, seller, mana, price + 1n), trade(salt, seller, outsider, price)]) deny(market, hash(other, 9));
+  deny(mana, hash(outsider, hash(seller, 1)));
+  deny(mana, hash(market, hash(outsider, 1)));
+  for (const key of older(orderHash)) {
+    if (bid) deny(market, key);
+    else assert.equal(read(market, key, { blockHash: pins.amoy.hash, requireCanonical: true }), word(0));
+    deny(AMOY_TRADE_CONTRACTS[2] as Hex, key);
+    assert.throws(() => read(market, key, hex(pins.amoy.block + 1)), /missing/);
+  }
+  deny(market, hash(orderHash, 7));
+  deny(market, hash(hash(caller, orderHash), 5));
+  const another = keccak256(word(18));
+  assert.throws(() => slots.bind(signer, word(9), salt, another));
+  for (const key of older(another)) deny(market, key);
   for (const next of [[signer, digest, salt], [signer, word(9), salt], [caller, digest, salt], [signer, digest, word(9)]] as const)
     assert.throws(() => slots.bind(...next));
   for (const key of order) {
@@ -87,6 +128,7 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " only serves this lan
     deny(market, hash(hash(signer, word(9)), base));
     deny(market, hash(hash(caller, digest), base));
   }
-  for (const other of [trade(word(9), caller, asset, units), trade(salt, signer, asset, units),
+  if (bid) deny(market, hash(trade(salt, signer, asset, units), 9));
+  for (const other of [trade(word(9), caller, asset, units),
     trade(salt, caller, outsider, units), trade(salt, caller, asset, units + 1n)]) deny(market, hash(other, 9));
 });

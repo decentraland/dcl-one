@@ -86,7 +86,6 @@ export function setupCalls(plan: Plan, change: Rpc) {
       return (async () => {
         for (const address of plan.clear) await change("anvil_setBalance", [address, "0x0"]);
       })();
-      index = -1;
     },
   };
 }
@@ -120,17 +119,33 @@ export function tradeSlots(id: "UC-11b" | "UC-18a", { seller, buyer }: Holders, 
         throw Error("Unexpected trade actors");
     },
     target(key: Hex) { return targets.get(key); },
-    bind(owner: Hex, digest: Hex, salt: Hex) {
-      if (bound || owner !== signer || ![digest, salt].every(v => /^0x[0-9a-f]{64}$/i.test(v) && BigInt(v) !== 0n))
+    bind(owner: Hex, digest: Hex, salt: Hex, listingHash?: Hex) {
+      const fields = listingHash === undefined ? [digest, salt] : [digest, salt, listingHash];
+      if (bound || owner !== signer || (listingHash !== undefined && id !== "UC-11b") ||
+          !fields.every(v => /^0x[0-9a-f]{64}$/i.test(v) && BigInt(v) !== 0n))
         throw Error("Unexpected local order");
       // Marketplace.getTradeId packs the salt and caller, then the single received asset.
-      const prior = keccak256(concat([salt, caller]));
-      const tradeId = keccak256(concat([prior, bid ? collection : AMOY_MANA, word(bid ? 1n : 10n ** 18n)]));
+      const tradeIdFor = (who: Hex) => {
+        const prior = keccak256(concat([salt, who]));
+        return keccak256(concat([prior, bid ? collection : AMOY_MANA, word(bid ? 1n : 10n ** 18n)]));
+      };
+      const tradeId = tradeIdFor(caller);
       const key = mapping(signer, digest);
       bound = true;
-      allow(market, mapping(key, 5)); // cancelledSignatures
-      allow(market, mapping(key, 6)); // signatureUses
+      // Checkout also checks the two older keys. This listing's signature is fresh, so neither
+      // key could have been used or cancelled on the public chain at the pinned block.
+      const keys = listingHash ? [key, listingHash, mapping(signer, listingHash)] : [key];
+      for (const handle of keys) {
+        allow(market, mapping(handle, 5)); // cancelledSignatures
+        allow(market, mapping(handle, 6)); // signatureUses
+      }
       allow(market, mapping(tradeId, 9)); // usedTradeIds
+      if (listingHash !== undefined) {
+        // The seller's page quotes its own listing. Its fresh salt had no used trade ID at the pin.
+        allow(market, mapping(tradeIdFor(seller), 9));
+        // The newly generated seller had given the marketplace no MANA allowance at the pin.
+        allow(AMOY_MANA, mapping(market, mapping(seller, 1)));
+      }
       return { key, tradeId };
     },
   };
@@ -155,13 +170,13 @@ export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<type
   const contracts = net === "sepolia" ? [SEPOLIA_MANA] : trade ? [committee, factory] : [AMOY_MANA, committee, factory, ...(relay ? [store] : [])];
   if (net === "sepolia") {
     // The pinned token's balanceOf reads balances[owner] at mapping slot 1.
-    for (const owner of fresh) slots.add(keccak256(concat([word(BigInt(owner)), word(1)])));
+    for (const owner of fresh) slots.add(mapping(owner, 1));
   } else {
     for (const owner of fresh) {
       for (let i = 0; i < 16; i++) {
-        const slot = keccak256(concat([word(BigInt(owner)), word(i)]));
+        const slot = mapping(owner, i);
         slots.add(slot);
-        if (!trade) slots.add(keccak256(concat([word(BigInt(store)), slot])));
+        if (!trade) slots.add(mapping(store, slot));
       }
     }
   }
@@ -193,7 +208,7 @@ export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<type
 
 // Only during fixture setup. At this pin the Polygon token uses mapping slot zero.
 export async function fundProof(change: Rpc, buyer: Hex, relay: Hex) {
-  const balance = keccak256(concat([word(BigInt(buyer)), word(0)]));
+  const balance = mapping(buyer, 0);
   await change("anvil_setStorageAt", [AMOY_MANA, balance, word(10n ** 18n)]);
   await change("anvil_setBalance", [relay, toHex(10n ** 18n)]);
 }

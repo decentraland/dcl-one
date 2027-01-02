@@ -17,6 +17,7 @@ import { priceIn, type Token } from "./shop.mts";
 import { buyOne, type Step, CREATOR_NOTICE, nothingElse, opensBell, panelOf, type Context, type Person } from "./scenarios.mts";
 import type { Mail } from "./email.mts";
 import type { Store, LocalReads } from "./stack-gateway.mts";
+import { ReadFailure } from "./stack-life.mts";
 import { relayOrigin } from "./stack-send.mts";
 
 type Window = {
@@ -28,18 +29,50 @@ type Window = {
 
 export const captureMask = /0x[a-f0-9]{2,}|[a-f0-9]{4,}(?:…|\.{3})[a-f0-9]{3,}/i;
 
+// The first shot precedes the Sign in click. Later prompts can disappear during the redirect.
+export function loginPictures(before: () => Promise<void>): Pick<StepTools, "shot" | "screen"> {
+  let taken = false;
+  return {
+    async screen() {},
+    async shot() {
+      if (taken) return;
+      taken = true;
+      await before();
+    },
+  };
+}
+
+export async function localPicture(page: Page, sites: string, simulated: boolean, missed?: (note: string) => void, timeout?: number) {
+  function checkPage() {
+    const url = new URL(page.url());
+    if (url.origin !== sites || !(url.pathname === "/shop" || url.pathname.startsWith("/shop/") ||
+        (missed && ["/auth/login", "/auth/quick-setup"].includes(url.pathname)))) throw Error("Unexpected capture page");
+  }
+  checkPage();
+  // Hide background frames in place so their boxes cannot obscure a foreground dialog.
+  const mask = [...(simulated ? [page.getByText(/@|local-simulated-|\b\d{6}\b/)] : []),
+    page.getByText(captureMask), page.locator('[aria-label^="Account: "]')];
+  let png: Buffer;
+  try {
+    png = await page.screenshot({ timeout: missed ? 1500 : timeout, animations: "disabled", maskColor: "#292337", mask,
+      style: "iframe, input, textarea { visibility: hidden !important }" });
+  } catch (error) {
+    if (!missed || error instanceof ReadFailure || (error instanceof Error && error.name === "AbortError")) throw error;
+    checkPage();
+    missed("A sign-in picture couldn't be taken");
+    return;
+  }
+  checkPage();
+  return png;
+}
+
 function pictures(sites: string, simulated: boolean) {
   const folder = mkdtempSync(join(tmpdir(), "shop-captures-"));
   console.log("Private captures in", folder);
   let count = 0;
-  return async (page: Page, step: number, actor: string) => {
-    const url = new URL(page.url());
-    if (url.origin !== sites || !(url.pathname.startsWith("/shop") || (simulated && ["/auth/login", "/auth/quick-setup"].includes(url.pathname)))) throw Error("Unexpected capture page");
-    // Hide background frames in place so their boxes cannot obscure a foreground dialog.
-    const png = await page.screenshot({
-      animations: "disabled", style: "iframe, input, textarea { visibility: hidden !important }",
-      maskColor: "#292337", mask: [...(simulated ? [page.getByText(/@|local-simulated-|\b\d{6}\b/)] : []), page.getByText(captureMask), page.locator('[aria-label^="Account: "]')],
-    });
+  return async (page: Page, step: number, actor: string, missed?: (note: string) => void) => {
+    const png = await localPicture(page, sites, simulated, missed);
+    if (!png) return;
     writeFileSync(join(folder, String(++count).padStart(3, "0") + "-" + step + "-" + actor + ".png"),
       png, { mode: 0o600, flag: "wx" });
   };
@@ -147,7 +180,7 @@ export async function purchaseJourney(store: Store, port: number, a: Window, b: 
       if (local && x === c.b) {
         progress(++number);
         console.log("The local buyer signs in with a simulated login");
-        await signIn(x, sites, 5000, tools);
+        await signIn(x, sites, 5000, loginPictures(() => capture(x.page, number, x.name, console.log)));
         b.signer.signed();
         local.signedIn = true;
         await shot();

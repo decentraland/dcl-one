@@ -1,16 +1,18 @@
 import { createHash, X509Certificate } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import type { LocalSession } from "../local.mts";
-import { laneCertificate } from "./stack-gateway.mts";
-import { chromium, type Request } from "playwright-core";
+import { denyBalance, laneCertificate } from "./stack-gateway.mts";
+import { chromium, type Page, type Request } from "playwright-core";
 import { hexToString, type Hex } from "viem";
+import { initiate, complete } from "./email-login.mts";
 import { relayPath } from "./stack-send.mts";
+import { tradeJourney, type TradeEvidence, type TradeRun } from "./stack-trade-journey.mts";
 import { purchaseJourney } from "./stack-purchase.mts";
 import { BUY_NEW } from "./cases-new.mts";
 import type { Context } from "./scenarios.mts";
 import type { StepTools } from "./evidence.mts";
 import { DEFAULT_RPC, PAGE_PROVIDER } from "./wallet.mts";
-import { profile, type Lifetime } from "./stack-life.mts";
+import { profile, ReadFailure, type ReadCheck, type Lifetime } from "./stack-life.mts";
 import type { Store } from "./stack-gateway.mts";
 
 export function loginOnly(account: Pick<Store["lane"]["actors"]["a"], "address" | "signMessage">) {
@@ -40,7 +42,82 @@ export function loginOnly(account: Pick<Store["lane"]["actors"]["a"], "address" 
   return { ask, wallet, signed: () => signed };
 }
 
-export async function visit(life: Lifetime, store: Store, port: number, progress: (step: number) => void, login?: LocalSession) {
+export function walletBalance(req: Request, page: Page, sites: string, account: Hex, signed: boolean) {
+  const fail = (check: ReadCheck) => new ReadFailure("browser balance", check);
+  if (!signed) throw fail("before login");
+  let check: ReadCheck = "frame";
+  try {
+    if (req.frame() !== page.mainFrame()) throw fail(check);
+    check = "origin";
+    if (new URL(page.url()).origin !== sites) throw fail(check);
+    if (req.redirectedFrom()) throw fail("redirect");
+    if (req.method() !== "POST") throw fail("method");
+    if (req.url() !== sites + "/rpc/polygon") throw fail("path");
+    check = "body";
+    const data = req.postData();
+    if (!data || Buffer.byteLength(data) > 2048) throw fail("size");
+    return denyBalance(JSON.parse(data), account, "browser balance");
+  } catch (error) {
+    throw error instanceof ReadFailure ? error : fail(check);
+  }
+}
+
+// Request events include redirects that routing alone does not see. An exact login candidate
+// remains outstanding until the existing local email handler validates and fulfills it.
+export function browserTraffic(sites: string, refuse: () => void) {
+  const denied = new WeakSet<Request>();
+  const pending = new Map<Request, keyof typeof simulated>();
+  const handled = new WeakSet<Request>();
+  const simulated = { initiateOptions: 0, initiatePost: 0, completeOptions: 0, completePost: 0 };
+  const attempts = { image: 0, font: 0, document: 0, fetch: 0, other: 0, socket: 0, serviceWorker: 0 };
+  let external = 0;
+  function block(kind: keyof typeof attempts) {
+    attempts[kind]++;
+    refuse();
+  }
+  function outside(req: Request) {
+    if (denied.has(req)) return;
+    denied.add(req);
+    pending.delete(req);
+    const kind = req.resourceType?.();
+    block(kind === "image" || kind === "font" || kind === "document" || kind === "fetch" ? kind : "other");
+  }
+  function inspect(req: Request, login: boolean) {
+    const url = new URL(req.url());
+    if (url.origin === sites && !url.username && !url.password) return true;
+    if (login && (req.url() === initiate || req.url() === complete) && !req.redirectedFrom() &&
+        (req.method() === "OPTIONS" || req.method() === "POST")) {
+      const first = req.url() === initiate;
+      pending.set(req, req.method() === "POST" ? (first ? "initiatePost" : "completePost") :
+        (first ? "initiateOptions" : "completeOptions"));
+      return true;
+    }
+    outside(req);
+    return false;
+  }
+  return {
+    inspect, block, outside,
+    intercept(req: Request) {
+      if (pending.has(req)) handled.add(req);
+    },
+    fulfilled(req: Request) {
+      const kind = pending.get(req);
+      if (kind) { simulated[kind]++; pending.delete(req); }
+    },
+    response(req: Request) {
+      if (new URL(req.url()).origin !== sites && !handled.has(req)) { external++; outside(req); }
+    },
+    finish() {
+      for (const req of pending.keys()) outside(req);
+      const total = Object.values(attempts).reduce((a, b) => a + b, 0);
+      console.log("Outside browser attempts", total, attempts, "external responses", external, "simulated login", simulated);
+    },
+  };
+}
+
+export async function visit(life: Lifetime, store: Store, port: number, progress: (step: number) => void, login?: LocalSession, run?: TradeRun) {
+  const evidence: TradeEvidence = { answered: 0 };
+  const trade = run && tradeJourney(store, port, run, evidence);
   const sites = "https://127.0.0.1:" + port;
   const root = store.root;
   const cert = new X509Certificate(login ? laneCertificate(store, port) : readFileSync(root + "/cert"));
@@ -52,43 +129,85 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
     args: ["--disable-background-networking", "--disable-component-update", "--disable-extensions",
       "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-sync", "--disable-quic", "--disable-domain-reliability", "--no-proxy-server",
       "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--ignore-certificate-errors-spki-list=" + pin] });
-  life.own(async () => (await opening).close());
+  let late: Error | undefined;
+  const traffic = browserTraffic(sites, () => {
+    store.gate?.refuse();
+    const error = Error("Outside browser request");
+    if (life.closing) late ??= error;
+    life.abort(error);
+  });
+  life.own(async () => {
+    if (evidence.onStop) {
+      store.gate?.refuse();
+      await evidence.onStop().catch(() => {});
+    }
+    try { await (await opening).close(); }
+    finally {
+      traffic.finish();
+      if (!login) console.log("Polygon MANA balance reads answered locally ×" + evidence.answered);
+    }
+    if (late) throw late;
+  });
   const browser = await opening;
   browser.on("disconnected", () => life.abort(Error("Browser stopped")));
-  let blocked = 0, external = 0;
   async function open(who: "a" | "b") {
     const context = await browser.newContext({ serviceWorkers: "block" });
-    const answered = new WeakSet<Request>();
-    context.on("response", response => {
-      const url = new URL(response.url());
-      if (/^https?:$/.test(url.protocol) && url.origin !== sites && !answered.has(response.request())) {
-        external++;
-        life.abort(Error("Unexpected external response"));
-      }
-    });
-    context.on("serviceworker", () => life.abort(Error("Unexpected service worker")));
+    const simulated = who === "b" && !!login;
+    context.on("request", req => traffic.inspect(req, simulated));
+    context.on("response", res => traffic.response(res.request()));
+    context.on("serviceworker", () => traffic.block("serviceWorker"));
     await context.routeWebSocket("**/*", socket => {
-      blocked++;
-      if (login) life.abort(Error("Unexpected socket"));
+      traffic.block("socket");
       void socket.close();
     });
     const page = await context.newPage();
     let purchasing = false;
     const email = who === "b" ? login?.connect(page, () => purchasing) : undefined;
     await context.route("**/*", async route => {
-      const url = new URL(route.request().url());
+      const req = route.request();
+      if (!traffic.inspect(req, simulated)) return route.abort().catch(() => {});
+      const url = new URL(req.url());
+      if (!login && url.pathname.startsWith("/rpc/polygon")) {
+        try {
+          const json = walletBalance(req, page, sites, store.lane.actors[who].address, signer.signed());
+          await route.fulfill({ json });
+          evidence.answered++;
+          return;
+        } catch (cause) {
+          store.gate?.refuse();
+          const error = cause instanceof ReadFailure ? cause : new ReadFailure("browser balance", "reply");
+          if (life.closing) late ??= error;
+          life.abort(error);
+          return route.abort().catch(() => {});
+        }
+      }
+      if (trade) {
+        try {
+          if (await trade.intercept(who, page, purchasing, route)) return;
+        } catch {
+          store.gate?.refuse();
+          life.abort(Error("Local trade request refused"));
+          return route.abort().catch(() => {});
+        }
+      }
       if (login) {
         try {
           if (url.username || url.password) throw Error();
           if (email && (url.origin !== sites || url.pathname === "/internal/thirdweb-sign")) {
-            answered.add(route.request());
-            if (await email.handle(route)) return;
+            traffic.intercept(req);
+            if (await email.handle(route)) {
+              traffic.fulfilled(req);
+              return;
+            }
           }
           if (url.origin !== sites || url.pathname === "/internal/thirdweb-sign" ||
               (url.pathname === "/rpc/polygon" && (!email || route.request().frame() !== page.mainFrame())))
             throw Error();
         } catch {
-          blocked++;
+          if (url.origin !== sites) {
+            traffic.outside(req);
+            return route.abort().catch(() => {});
+          }
           store.gate?.refuse();
           life.abort(Error("Unexpected local request"));
           return route.abort().catch(() => {});
@@ -101,7 +220,7 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
         return route.abort();
       }
       if (url.origin === sites && !url.username && !url.password) return route.continue();
-      blocked++;
+      traffic.outside(req);
       return route.abort();
     });
     const signer = loginOnly(store.lane.actors[who]);
@@ -109,7 +228,10 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
       try {
         const url = new URL(frame.url());
         if (frame !== page.mainFrame() || url.origin !== sites) throw Error();
-        if (who === "b" && purchasing && signer.signed() && method === "eth_signTypedData_v4" &&
+        if (trade && method === "eth_signTypedData_v4") {
+          return { result: await trade.ask(who, url.href, purchasing && signer.signed(), params) };
+        }
+        if (!trade && who === "b" && purchasing && signer.signed() && method === "eth_signTypedData_v4" &&
             url.pathname === "/shop/item/" + store.collection + "/0" && store.gate)
           return { result: await store.gate.ask(port, params) };
         return { result: await signer.ask(url.pathname === "/auth/login", method, params) };
@@ -125,12 +247,12 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
         return fetch(path && init?.method === "POST" ? path : input, init);
       };
     }, [[DEFAULT_RPC[80002], "/rpc/amoy"], [DEFAULT_RPC[11155111], "/rpc/sepolia"],
-      ...(login ? [[new URL("/polygon", DEFAULT_RPC[80002]).href, "/rpc/polygon"]] : [])]);
+      [new URL("/polygon", DEFAULT_RPC[80002]).href, "/rpc/polygon"]]);
     return { page, context, signer: email ?? signer, mail: email?.mail, enable(value: boolean) { purchasing = value; } };
   }
   if (store.inboxes) {
-    await purchaseJourney(store, port, await open("a"), await open("b"), progress, login?.reads);
-    console.log("Blocked browser requests", blocked, "external responses", external);
+    if (trade) await trade.run(await open("a"), await open("b"), progress);
+    else await purchaseJourney(store, port, await open("a"), await open("b"), progress, login?.reads);
     return;
   }
   const { page, context, signer } = await open("a");
@@ -146,5 +268,4 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
   }
   if (!signer.signed() || steps.length !== 3) throw Error("Incomplete login");
   await context.close();
-  console.log("Blocked browser requests", blocked, "external responses", external);
 }

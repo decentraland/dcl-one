@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { cleanRevision, verifyBuilds } from "./build-local.mts";
 import { startStore } from "./lib/stack-forks.mts";
 import { Lifetime, localFailure, profile } from "./lib/stack-life.mts";
-import { endpoint, gateway } from "./lib/stack-gateway.mts";
+import { endpoint, gateway, flagsSource, requireFlags } from "./lib/stack-gateway.mts";
 import { emailSession, localClient, localLabel, serverLock } from "./lib/stack-email.mts";
 import { visit } from "./lib/stack-browser.mts";
 
@@ -21,7 +21,8 @@ try {
     const client = id === "UC-01i" ? localClient() : undefined;
     const buying = id === "UC-01a" || !!client;
     if (client) console.log(localLabel, "with a local buyer and 1 local MANA. The staged 5 MANA check is separate.");
-    const trade = id === "--prove-11b" ? "UC-11b" : id === "--prove-18a" ? "UC-18a" : undefined;
+    const journey = id === "UC-11b" || id === "UC-18a" ? id : undefined;
+    const trade = journey ?? (id === "--prove-11b" ? "UC-11b" : id === "--prove-18a" ? "UC-18a" : undefined);
     const proof = id === "--prove-relay" || buying || !!trade;
     if ((!proof && id !== "UC-01h") || !exclusions || process.argv.length !== 6) throw Error();
     stage = "platform";
@@ -32,7 +33,7 @@ try {
     verifyBuilds(revision);
     console.log("Verified Sites and Shop at", revision);
     stage = "fork setup";
-    const store = await startStore({ revision, cache, exclusions }, life, proof, buying, !!client, trade);
+    const store = await startStore({ revision, cache, exclusions }, life, proof, buying, !!client, trade, !!journey);
     const reserved = trade ? createServer().listen(0, "127.0.0.1") : undefined;
     let gatewayPort = 0;
     if (reserved) {
@@ -58,13 +59,15 @@ try {
         if (!bound || typeof bound === "string") throw Error();
         extra.push(gate.port, bound.port);
       }
-      const child = spawn("/usr/bin/sandbox-exec", ["-p", profile(port, extra), ...args], {
-        cwd: dir, env: { ...env, SHOP_LOCAL_REVISION: revision, PORT: "0", HOST: "127.0.0.1", READ_PORT: String(port ?? ""),
+      const childEnv = { ...env, SHOP_LOCAL_REVISION: revision, PORT: "0", HOST: "127.0.0.1", READ_PORT: String(port ?? ""),
+          ...(name === "Sites" && { FEATURE_FLAGS_URL: flagsSource }),
           ...(client && name === "Sites" && { THIRDWEB_CLIENT_ID: client }),
-          ...(client && gate && { LOCAL_PICTURE: "1" }),
+          ...(name === "Shop" && (id === "UC-01h" || buying || journey) && { LOCAL_PICTURE: "1" }),
           ...(gate && { WRITE_PORT: String(extra[0]), SPLIT_PORT: String(extra[1]), ...((buying || trade) && { PURCHASE: "1" }),
-            ...(trade && { TRADES: "1", GATEWAY_PORT: String(gatewayPort) }) }) },
-        stdio: ["pipe", "pipe", "pipe"],
+            ...(trade && { TRADES: "1", GATEWAY_PORT: String(gatewayPort) }) }) };
+      if (name === "Sites") requireFlags(childEnv);
+      const child = spawn("/usr/bin/sandbox-exec", ["-p", profile(port, extra), ...args], {
+        cwd: dir, env: childEnv, stdio: ["pipe", "pipe", "pipe"],
       });
       life.watch(child, name);
       child.stdin.on("error", () => life.abort(Error(name + " stopped")));
@@ -88,7 +91,7 @@ try {
     db("psql", "-X", "-U", "forktest", "-h", store.root, "-d", "postgres", "-v", "ON_ERROR_STOP=1",
       "-c", 'CREATE COLLATION IF NOT EXISTS pg_catalog."en_US.utf8" (provider=libc, locale=\'en_US.UTF-8\')');
     const api = await start("Shop", [cwd + "services/catalyst/target/debug/examples/shop_local"], /^shop (\d+)$/, reads);
-    if (store.gate && !buying) {
+    if (store.gate && !buying && !journey) {
       stage = "guarded relay";
       if (reserved) await new Promise<void>(resolve => reserved.close(() => resolve()));
       const port = await gateway(life, store.root, reads, api, undefined, revision, store.gate, undefined, gatewayPort);
@@ -100,14 +103,16 @@ try {
       /^\[sites\] http:\/\/127\.0\.0\.1:(\d+)$/, undefined, cwd + "apps/sites");
     stage = "gateway";
     if (client) await serverLock(web);
-    const local = client ? { store, signedIn: false, pictures: 0, refused: 0 } : undefined;
-    const port = await gateway(life, store.root, reads, api, web, revision, store.gate, local);
+    const local = { store, signedIn: false, pictures: 0, refused: 0 };
+    if (reserved) await new Promise<void>(resolve => reserved.close(() => resolve()));
+    const port = await gateway(life, store.root, reads, api, web, revision, store.gate, local, gatewayPort);
     stage = id;
-    const login = client && local ? emailSession(local, port, client) : undefined;
+    const login = client ? emailSession(local, port, client) : undefined;
     try {
-      await visit(life, store, port, step => { stage = id + " step " + step; }, login);
+      await visit(life, store, port, step => { stage = id + " step " + step; }, login, journey && { id: journey, api, revision });
     } finally {
-      if (local) console.log("mainnet balance refused ×" + local.refused, "local thumbnail stand-in ×" + local.pictures);
+      if (client) console.log("mainnet balance refused ×" + local.refused);
+      console.log("local thumbnail stand-in ×" + local.pictures);
     }
     await store.verify();
   });

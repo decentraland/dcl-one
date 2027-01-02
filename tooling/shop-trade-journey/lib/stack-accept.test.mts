@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { type Hex, maxUint256, toFunctionSelector, concat, decodeFunctionData, encodeFunctionData, hashTypedData, keccak256, pad, toEventSelector, toHex, zeroAddress, zeroHash } from "viem";
+import { type Hex, maxUint256, toFunctionSelector, concat, decodeFunctionData, encodeFunctionData, hashTypedData, keccak256, pad, toEventSelector, toHex, zeroHash } from "viem";
 import { CALLS } from "./asked.mts";
-import { one, relayData } from "./amoy-intent.mts";
+import { one, relayData, envelope } from "./amoy-intent.mts";
 import { AMOY } from "./places.mts";
 import { walletDeadline, walletDraft } from "./stack-intent.mts";
 import { signedHeaders } from "./signed.mts";
@@ -53,37 +53,42 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " only accepts this si
   const mana = (to: Hex, amount: bigint) => ({ address: AMOY.mana, topics: [transfer, pad(b.address), pad(to)], data: word(amount) });
   const nft = { address: collection, topics: [transfer, pad(a.address), pad(b.address), word(1n)], data: "0x" };
   const event = { address: AMOY.marketplace, topics: [traded, pad(caller.address), keccak256(sig), hashTypedData(draft.typed as never)] };
-  for (const recipient of [creator, zeroAddress]) {
-    const payee = recipient === creator ? creator : collector;
-    const other = recipient === creator ? collector : creator;
-    const cut = recipient === creator ? one * 15n / 1000n : one / 100n;
-    const seller = mana(a.address, one - cut);
-    const logs = [event, nft, mana(payee, cut), seller];
-    const verify = (values: unknown[]) => movements(values as never, order, settlement(collector, 10000n, 15000n, recipient), proof);
-    verify(logs);
-    for (const bad of [logs.slice(1), [...logs, nft], [...logs, event], [...logs, mana(other, 1n)],
-      [event, nft, mana(other, cut), seller], [event, nft, mana(relay.address, cut), seller],
-      [event, nft, mana(payee, cut - 1n), mana(a.address, one - cut + 1n)],
-      [event, nft, mana(collector, one / 100n), mana(creator, one * 15n / 1000n), mana(a.address, one * 975n / 1000n)],
-      [nft, { ...event, topics: [...event.topics.slice(0, 3), zeroHash] }, ...logs.slice(2)],
-      [event, nft, seller], [event, nft, mana(a.address, one)], logs.slice(0, -1)]) assert.throws(() => verify(bad));
-  }
+  const cut = one * 15n / 1000n;
+  const seller = mana(a.address, one - cut);
+  const logs = [event, nft, mana(creator, cut), seller];
+  const verify = (values: unknown[]) => movements(values as never, order, settlement(collector, 10000n, 15000n, creator), proof);
+  verify(logs);
+  for (const bad of [logs.slice(1), [...logs, nft], [...logs, event], [...logs, mana(collector, 1n)],
+    [event, nft, mana(collector, cut), seller], [event, nft, mana(relay.address, cut), seller],
+    [event, nft, mana(creator, cut - 1n), mana(a.address, one - cut + 1n)],
+    [event, nft, mana(collector, one / 100n), mana(creator, one * 15n / 1000n), mana(a.address, one * 975n / 1000n)],
+    [nft, { ...event, topics: [...event.topics.slice(0, 3), zeroHash] }, ...logs.slice(2)],
+    [event, nft, seller], [event, nft, mana(a.address, one)], logs.slice(0, -1)]) assert.throws(() => verify(bad));
 });
 
 const stale = ["stale allowance", "stale nonce", "stale uses", "stale id", "cancelled"];
-const failures = [...stale, "lost", "id only", "changed", "bad read", "no row", "unknown", "bad publication", "bad nonce", "wrong recipient", "wrong status",
+const unsigned = ["bad nonce", "wrong recipient", "page extra", "page wrong window", "page concurrent"];
+const deniedPosts = new Map([
+  ["page changed body", "signed body"],
+  ["page unmounted path bid", "identity headers"],
+  ["page invalid signature", "acceptance"],
+  ["page closed gate", "reservation"],
+]);
+const failures = [...deniedPosts.keys(), ...stale, ...unsigned.slice(2), "page missing bid", "page wrong acceptance", "page seller accepts", "page seller posts", "lost", "id only", "changed", "bad read", "no row", "unknown", "bad publication", "bad nonce", "wrong recipient", "wrong status",
   "missing receipt", "wrong head", "wrong debit"];
-for (const fault of ["listing", "bid", ...failures]) test("guarded order through the gateway / " + fault, async t => {
+for (const fault of ["listing", "bid", "page listing", "page bid", ...failures]) test("guarded order through the gateway / " + fault, async t => {
   t.mock.timers.enable({ apis: ["Date"], now });
   const root = mkdtempSync(join(tmpdir(), "accept-"));
   t.after(() => rmSync(root, { force: true, recursive: true }));
+  const errors = t.mock.method(console, "error", () => {});
   const keys = { a: generatePrivateKey(), b: generatePrivateKey() };
   const seller = privateKeyToAccount(keys.a), buyer = privateKeyToAccount(keys.b), relay = fresh();
   const a = seller.address, b = buyer.address, creator = fresh().address, collector = fresh().address;
-  const collection = item(creator).collection, bid = fault === "bid";
+  const collection = item(creator).collection, bid = fault.endsWith("bid"), page = fault.startsWith("page");
   const caller = bid ? a : b, id = crypto.randomUUID();
   const ownerSign = t.mock.method(bid ? buyer : seller, "signTypedData");
   const callerSign = t.mock.method(bid ? seller : buyer, "signTypedData");
+  if (fault === "page invalid signature") ownerSign.mock.mockImplementationOnce(async () => zeroHash);
   const { mana, marketplace: market } = AMOY;
   const head = word(5n), fee = 1000000000n, gas = 330000n;
   let boundOrder = false;
@@ -135,17 +140,18 @@ for (const fault of ["listing", "bid", ...failures]) test("guarded order through
   await life.run(async () => {
     const firstPass = word(1n).slice(2), publication = word(2n).slice(2);
     const gate = await writeGate(life, {
-      root, buyer, collection, relay: relay.address, verify: async () => {}, read, publication,
+      browserTrade: page, root, buyer, collection, relay: relay.address, verify: async () => {}, read, publication,
       trade: { ticket: "trade", firstPass, deadline: walletDeadline(), id: bid ? "UC-18a" : "UC-11b", creator, seller,
-        bind(signer, digest, salt) {
+        bind(signer, digest, salt, listingHash) {
           assert.ok(!boundOrder && posts === 1 && !callerSign.mock.callCount() && !sent);
           assert.equal(signer, bid ? b : a);
           assert.equal(digest, hashTypedData(ownerSign.mock.calls[0].arguments[0] as never));
           assert.equal(salt, row.checks.salt);
+          assert.equal(listingHash, page && !bid ? keccak256(row.signature) : undefined);
           boundOrder = true;
-          return tradeSlots(bid ? "UC-18a" : "UC-11b", { seller: a, buyer: b }, creator).bind(signer, digest, salt);
+          return tradeSlots(bid ? "UC-18a" : "UC-11b", { seller: a, buyer: b }, creator).bind(signer, digest, salt, listingHash);
         },
-        headers: actor => signedHeaders(keys[actor], "POST", "/v1/trades", now, { signer: "dcl:marketplace", intent: "dcl:create-trade" }),
+        headers: actor => signedHeaders(keys[actor], "POST", "/shop-api/v1/trades", now, { signer: "dcl:marketplace", intent: "dcl:create-trade" }),
         async tick(uuid, _, active) {
           assert.ok(active() && uuid === id && !tick && !sent && !published);
           tick++;
@@ -195,20 +201,57 @@ for (const fault of ["listing", "bid", ...failures]) test("guarded order through
     const bound = api.address();
     assert.ok(bound && typeof bound !== "string");
     const port = await gateway(life, root, 0, bound.port, undefined, "test", gate);
-    const run = () => gate.run(port, bound.port);
+    const run = async () => {
+      if (!page) return gate.run(port, bound.port);
+      const signer = bid ? "b" : "a", taker = bid ? "a" : "b";
+      const who = bid ? b : a;
+      const t = { ...terms(who, collection), other: caller, token: "1", marketIndex: 3, id: bid ? "UC-18a" : "UC-11b" };
+      const draft = walletDraft(t, bid ? "offer" : "list", String(now / 1000), word(1n), walletDeadline());
+      const api = gate.page(port, bound.port, async state => {
+        assert.equal(published, state === "sold" ? 2 : 1);
+        if (fault === "page missing bid") throw Error("missing notice");
+      });
+      const typed = { ...draft.typed, types: { EIP712Domain: envelope(t, "market", "0x", true).types.EIP712Domain, ...draft.typed.types } };
+      if (fault === "page extra") Object.assign(typed, { extra: 1 });
+      const first = { params: [who, JSON.stringify(typed)] };
+      if (fault === "page concurrent") {
+        await Promise.allSettled([api(signer, first), api(signer, first)]);
+        return gate.complete();
+      }
+      const signed = await api(fault === "page wrong window" ? taker : signer, first) as Hex;
+      const path = fault === "page unmounted path bid" ? "/v1/trades" : "/shop-api/v1/trades";
+      const headers = await signedHeaders(keys[signer], "POST", path, now, { signer: "dcl:marketplace", intent: "dcl:create-trade" });
+      const body = draft.post(signed);
+      if (fault === "page changed body") body.checks.uses++;
+      if (fault === "page closed gate") gate.refuse();
+      await api(signer, { headers, body });
+      assert.equal(published, 1);
+      const proof = await acceptance(t, draft, draft.post(signed));
+      const meta = envelope({ ...t, account: caller }, "market", proof.data, true);
+      if (fault === "page wrong acceptance") Object.assign(meta, { extra: true });
+      const requester = fault === "page seller accepts" ? "a" : taker;
+      const sig = await api(requester, { params: [caller, JSON.stringify(meta)] }) as Hex;
+      const sender = fault === "page seller posts" ? "a" : taker;
+      await api(sender, { headers: {}, body: { transactionData: { from: caller, params: [market, relayData(caller, proof.data, sig, true)] } } });
+      assert.equal(published, 2);
+      return gate.complete();
+    };
     const pass = !failures.includes(fault);
     if (pass) assert.equal((await run()).length, 1);
     else await assert.rejects(run());
     await assert.rejects(run());
     const reached = pass || [...stale, "wrong status", "wrong head", "missing receipt", "wrong debit"].includes(fault);
-    assert.equal(callerSign.mock.callCount(), Number(reached));
+    assert.equal(callerSign.mock.callCount(), Number(reached || fault === "page seller posts"));
     if (reached) assert.equal(boundOrder, true);
+    if (["lost", "changed", "bad read", "no row"].includes(fault)) assert.equal(boundOrder, false);
     if (pass) for (const count of [0, 1]) for (const who of [a, b])
       for (const fn of ["getNonce(address)", "signerSignatureIndex(address)"])
         assert.ok(observed.has(count + toFunctionSelector(fn) + pad(who).slice(2)));
     assert.equal(sent, Number(reached));
-    assert.equal(ownerSign.mock.callCount(), Number(!["bad nonce", "wrong recipient"].includes(fault)));
-    assert.equal(posts, Number(!["bad nonce", "wrong recipient"].includes(fault)));
-    assert.equal(tick, Number(reached || fault === "unknown" || fault === "bad publication"));
+    assert.equal(ownerSign.mock.callCount(), Number(!unsigned.includes(fault)));
+    const label = deniedPosts.get(fault);
+    assert.equal(posts, Number(!unsigned.includes(fault) && !label));
+    if (label) assert.deepEqual(errors.mock.calls.map(c => c.arguments), [["Local trade refused at " + label]]);
+    assert.equal(tick, Number(reached || ["unknown", "bad publication", "page wrong acceptance", "page seller accepts", "page seller posts", "page missing bid"].includes(fault)));
   });
 });

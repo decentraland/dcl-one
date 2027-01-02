@@ -1,0 +1,188 @@
+import { readFileSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { ReadFailure } from "./stack-life.mts";
+import { tradeReport, type TradeEvidence } from "./stack-trade-journey.mts";
+import type { Context, Step } from "./scenarios.mts";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { toHex } from "viem";
+import { tradeSource, tradeRead, tradeRequest, tradeNotices, guardedReads, tradeChain, tradeWallet } from "./stack-trade.mts";
+import { clientAt, topUp } from "./funding.mts";
+import { AMOY } from "./places.mts";
+import { tradePath } from "./stack-intent.mts";
+import { relayPath } from "./stack-send.mts";
+import type { Notice } from "./notifications.mts";
+
+const sites = "https://127.0.0.1:8008";
+const contract = toHex(1, { size: 20 });
+const token = sites + "/shop/token/" + contract + "/1";
+for (const id of ["UC-11b", "UC-18a"] as const) test(id + " admits only the acting main window on its exact page", () => {
+  const bid = id === "UC-18a";
+  const owner = bid ? "b" : "a";
+  for (const who of ["a", "b"] as const) {
+    const page = token + (who === "a" ? (bid ? "/bids" : "/sell") : "");
+    const accept = who !== owner;
+    const pass = (url = page, main = true, on = true, step = Number(accept)) =>
+      tradeSource(id, sites, contract, who, url, main, on, step);
+    assert.equal(pass(), accept ? relayPath : tradePath);
+    for (const bad of [page + "/more", page + "?x", page.replace("8008","8009"), page.replace("127.0.0.1","192.0.2.1")])
+      assert.throws(() => pass(bad));
+    assert.throws(() => pass(page, false));
+    assert.throws(() => pass(page, true, false));
+    assert.throws(() => pass(page, true, true, Number(!accept)));
+  }
+});
+
+test("only the existing read posts pass through without a trade ticket", () => {
+  for (const path of ["/rpc/amoy", "/rpc/sepolia", "/shop-api/v1/purchase-offers", "/shop-api/v1/profiles/faces", "/content/entities/active"]) {
+    assert.ok(tradeRead(sites, "POST", new URL(sites + path)));
+    assert.ok(!tradeRead(sites, "POST", new URL(sites + path + "?x")));
+  }
+  for (const path of [relayPath, tradePath, "/local/publish", "/shop-api/v1/new-route", "/rpc/mainnet"])
+    assert.ok(!tradeRead(sites, "POST", new URL(sites + path)));
+});
+
+test("trade requests have a bounded body, exact origin and one set of headers", () => {
+  const headers = [{ name: "origin", value: sites }, { name: "content-type", value: "application/json" }];
+  const parse = (h = headers, data = "{}", method = "POST", url = sites + tradePath) =>
+    tradeRequest(sites, tradePath, method, url, h, Buffer.from(data));
+  assert.deepEqual(parse(), { body: {}, headers: {} });
+  for (const name of ["x-local-proof", "Origin", "x-identity-auth-chain-3", "content-encoding"])
+    assert.throws(() => parse([...headers, { name, value: sites }]));
+  assert.throws(() => parse(headers, "{}", "PUT"));
+  assert.throws(() => parse(headers, "{}", "POST", sites + tradePath + "?x"));
+  assert.throws(() => parse(headers, JSON.stringify("x".repeat(8192))));
+  assert.throws(() => parse(headers, '{"a":1,"a":2}'));
+});
+
+test("both signed inboxes keep only the expected notices for this asset", () => {
+  const link = sites + "/shop/contracts/" + contract + "/tokens/1";
+  const notice = (type: string, title: string, url = link) =>
+    ({ id: type, type, metadata: { title, link: url, price: String(10n ** 18n) } }) as Notice;
+  const bid = notice("bid_received", "Bid Received", sites + "/shop/account?section=bids");
+  const sold = notice("item_sold", "Item Sold"), accepted = notice("bid_accepted", "Bid Accepted");
+  const verify = (a: Notice[], b: Notice[]) => tradeNotices("UC-18a", "sold", sites, contract, a, b);
+  tradeNotices("UC-11b", "sold", sites, contract, [sold], []);
+  tradeNotices("UC-18a", "open", sites, contract, [bid], []);
+  verify([sold,bid], [accepted]);
+  for (const extra of [bid, accepted, sold]) assert.throws(() => verify([sold, bid], [accepted, extra]));
+  assert.throws(() => verify([sold], [accepted]));
+  assert.throws(() => verify([sold, bid], []));
+  for (const url of [new URL(link).pathname, link.replace("8008", "8009"), link.replace(contract, "another")])
+    assert.throws(() => verify([bid, notice("item_sold", "Item Sold", url)], [accepted]));
+  assert.throws(() => verify([bid, notice("item_sold", "Item Sold", link+"2")], [accepted]));
+  assert.throws(() => verify([sold, notice("bid_received", "Bid Received", sites + "/shop")], [accepted]));
+});
+
+test("a missing or different RPC and direct wallet sends fail before any connection", async t => {
+  let requests = 0, denied = 0;
+  const trap = createServer((_,r) => { requests++; r.end("{}"); }).listen(0,"127.0.0.1");
+  t.after(() => trap.close());
+  await once(trap, "listening");
+  const addr = trap.address();
+  assert.ok(addr && typeof addr !== "string");
+  const stop = () => { denied++; throw Error("blocked"); };
+  const fetcher = guardedReads(sites, 8008, stop);
+  const old = globalThis.fetch;
+  globalThis.fetch = fetcher;
+  try {
+    for (const url of [undefined, "http://127.0.0.1:" + addr.port])
+      await assert.rejects(clientAt(AMOY, url).getChainId());
+    for (const path of ["/rpc/mainnet","/rpc/amoy?x","/rpc/sepolia","/rpc/amoy/"])
+      await assert.rejects(fetcher(sites + path, { method: "POST" }));
+    const chain = tradeChain(sites, 8008, stop);
+    await assert.rejects(topUp(chain, "0x", [], stop));
+    assert.throws(() => tradeChain(sites, 8009, stop));
+    for (const actor of ["a","b"]) {
+      const wallet = tradeWallet({}, stop);
+      assert.throws(() => wallet.sendOwn());
+      assert.throws(() => wallet.request());
+    }
+  } finally { globalThis.fetch = old; }
+  assert.ok(denied >= 10);
+  assert.equal(requests, 0);
+});
+
+test("a stop on the local sign-in page saves a masked picture and a failed step", async () => {
+  let url = sites + "/shop";
+  const evidence: TradeEvidence = { answered: 0 };
+  const page = {
+    url: () => url,
+    getByText: (match: RegExp) => match.test(contract),
+    locator: (selector: string) => selector.includes("Account: "),
+    async screenshot(options: { mask: boolean[]; style: string }) {
+      assert.deepEqual(options.mask, [true, true]);
+      assert.match(options.style, /iframe, input, textarea/);
+      return Buffer.from("masked");
+    },
+  };
+  const c = { sites, a: { name: "A", page }, b: { name: "B" } } as unknown as Context;
+  const step = { part: "given", actor: "A", name: "Sign in" } as Step;
+  const report = tradeReport("UC-18a", "fixture", c, "Offer", [step], evidence);
+  try {
+    await assert.rejects(report.record(step, async tools => {
+      await tools.shot("Before pressing Sign in");
+      url = sites + "/auth/login";
+      await evidence.onStop!();
+      for (url of [sites + "/auth/other", "https://192.0.2.1/auth/login"]) {
+        await assert.rejects(evidence.onStop!());
+      }
+    }, true), /Local trade/);
+    const [row] = JSON.parse(readFileSync(join(report.folder, "run.json"), "utf8")).steps;
+    assert.equal(row.ok, false);
+    assert.equal(row.shots.length, 2);
+    for (const shot of row.shots) assert.equal(readFileSync(join(report.folder, shot.file), "utf8"), "masked");
+  } finally {
+    rmSync(dirname(dirname(report.folder)), { recursive: true, force: true });
+  }
+});
+
+for (const fault of ["slow", "read refused", "aborted", "stop during picture", "wrong origin", "still on login", "last picture"]) {
+  test("sign-in pictures with " + fault, async () => {
+    const evidence: TradeEvidence = { answered: 0 };
+    const limits: (number | undefined)[] = [];
+    let url = fault === "wrong origin" ? "https://192.0.2.1/shop" : sites + "/shop";
+    const page = {
+      url: () => url, getByText() {}, locator() { return {}; },
+      async screenshot({ timeout }: { timeout?: number }) {
+        limits.push(timeout);
+        if (limits.length === 1) {
+          if (fault === "slow") throw Object.assign(Error("private detail"), { name: "TimeoutError" });
+          if (fault === "read refused") throw new ReadFailure("browser balance", "before login");
+          if (fault === "aborted") throw new DOMException("interrupted", "AbortError");
+          if (fault === "stop during picture") await evidence.onStop!();
+        } else if (fault === "last picture") throw Error("strict capture");
+        return Buffer.from("masked");
+      },
+    };
+    const c = { sites, a: { name: "A", page }, b: { name: "B", page: { url: () => "about:blank" } } } as unknown as Context;
+    const step = { part: "given", actor: "A", name: "Sign in" } as Step;
+    const report = tradeReport("UC-11b", "fixture", c, "Listing", [step], evidence);
+    try {
+      const result = report.record(step, async s => {
+        await s.shot("Before pressing Sign in");
+        assert.notEqual(fault, "stop during picture", "the click must not go ahead");
+        url = sites + "/auth/login";
+        await s.shot("Wallet choice");
+        await s.screen();
+        if (fault !== "still on login") url = sites + "/shop/overview";
+      }, true);
+      if (fault === "slow") await result;
+      else await assert.rejects(result, fault === "read refused" ? /Unexpected local read/ :
+        fault === "aborted" ? /interrupted/ : fault === "stop during picture" ? /Local trade refused/ :
+        fault === "last picture" ? /strict capture/ : /Unexpected capture page/);
+      const [row] = JSON.parse(readFileSync(join(report.folder, "run.json"), "utf8")).steps;
+      assert.equal(row.ok, fault === "slow");
+      if (fault === "slow") {
+        assert.deepEqual(limits, [1500, undefined]);
+        assert.equal(row.shots.length, 1);
+        assert.equal(row.notes.at(-1), "A sign-in picture couldn't be taken");
+        assert.doesNotMatch(JSON.stringify(row), /private detail/);
+      } else if (fault === "wrong origin") assert.equal(limits.length, 0);
+    } finally {
+      rmSync(dirname(dirname(report.folder)), { recursive: true, force: true });
+    }
+  });
+}
