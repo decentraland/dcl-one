@@ -1,12 +1,12 @@
 import { spawn } from "node:child_process";
-import { contained, type Lifetime } from "./stack-life.mts";
+import { contained, Lifetime } from "./stack-life.mts";
 import { once } from "node:events";
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { createConnection } from "node:net";
 import { cleanRevision } from "../build-local.mts";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { anchors, cacheFolder, hex, pins, replay, type Network } from "./stack-cache.mts";
+import { anchors, cacheFolder, hex, isPinnedHash, pins, replay, type Network, type Read } from "./stack-cache.mts";
 import { forkSource, localEndpoint } from "./stack-source.mts";
 import { writeGate } from "./stack-send.mts";
 import { isTrade, itemsOf, sellsItem, tradeCases, type TradeId } from "./stack-plan.mts";
@@ -117,6 +117,17 @@ async function start(net: Network, root: string, lookup: ReturnType<typeof repla
     return rpc(method, params);
   });
   return { read, rpc };
+}
+
+/** Starts one offline fork on the saved values and one more, held only in memory, and checks that the deployed code reads it. */
+export async function proveUnsaved(cache: string, [asked, value]: [Read, unknown]) {
+  const life = new Lifetime(), pinned = replay(cache, "amoy");
+  await life.run(async () => {
+    const fork = await start("amoy", life.createRoot(), (method, params) => method === asked.method && params.length === asked.params.length &&
+      String(params[0]).toLowerCase() === asked.params[0] && BigInt(String(params[1])) === BigInt(String(asked.params[1])) &&
+      (params[2] === asked.params[2] || params[2] === "latest" || isPinnedHash("amoy", params[2])) ? value : pinned(method, params), life, false);
+    await proveTolerance(fork.read);
+  });
 }
 
 function freshLane(folder: string, simulated = false) {

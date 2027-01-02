@@ -1098,7 +1098,8 @@ collections and of items, and setup copies both rows there from the Shop's index
 The local run leaves it out, and its report says so.
 Its price is in dollars, so it also needs how old the marketplace lets the MANA price be. `uc-01h-reads.mts amoy --trade-tolerance` and
 `prepare-cache.mts amoy "$CACHE" --trade-tolerance` save that one public value, after `--trade-pages`. It is asked once, under the same rules as
-`--settings`, and a refused answer stays in `refused-tolerance.json`. Setup stops unless the deployed code reads the same value.
+`--settings`, and a refused answer stays in `refused-tolerance.json`. Before saving, an offline fork takes the value from memory, and the
+deployed code has to read the same one. So this option needs `PATH` to find `anvil`. Every run's setup checks the saved value again.
 
 UC-02a and UC-07e store no trade and publish the indexes once, after the payment. A has no MANA: it tops up 10 Credits with
 the mock card, and the Credits contract pays the Store 1 MANA for each item. The page shows 3 Credits for each item, rounded up.
