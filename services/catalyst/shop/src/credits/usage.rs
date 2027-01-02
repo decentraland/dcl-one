@@ -140,7 +140,7 @@ pub struct Settings {
     pub handover_block: Option<i64>,
     /// `CREDITS_USAGE_INDEX_INTERVAL_SECS` (30).
     pub interval: Duration,
-    /// `CREDITS_USAGE_INDEX_REQUESTS_PER_PASS` (50).
+    /// `CREDITS_USAGE_INDEX_REQUESTS_PER_PASS` (50, minimum 2).
     pub requests_per_pass: usize,
     /// `CREDITS_USAGE_REPLAY_FROM_BLOCK`: rewind durably once at the first pass.
     pub replay_from_block: Option<u64>,

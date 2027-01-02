@@ -977,7 +977,7 @@ pub struct ShopConfig {
     #[arg(long, env = "CREDITS_USAGE_INDEX_INTERVAL_SECS", default_value_t = 30)]
     pub credits_usage_index_interval_secs: u64,
 
-    /// eth_getLogs requests one pass may make before it yields with its cursor persisted.
+    /// eth_getLogs requests one pass may make before it yields with its cursor persisted (minimum 2).
     #[arg(
         long,
         env = "CREDITS_USAGE_INDEX_REQUESTS_PER_PASS",

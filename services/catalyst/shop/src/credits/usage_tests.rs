@@ -1651,6 +1651,32 @@ async fn a_refused_window_stays_within_the_budget_and_the_next_pass_asks_for_les
     db.drop().await;
 }
 
+/// The smallest budget still moves past an endpoint of short ranges. The last
+/// 128 blocks fill four of its windows, so the next one is tried at twice the
+/// width, and a pass needs a second request after that refusal.
+#[tokio::test]
+async fn the_smallest_budget_advances_behind_a_short_range_limit() {
+    let Some(db) = OwnDatabase::create("usage_least_budget").await else {
+        return;
+    };
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let (mut index, chain) = stub_index(&db.pool, 137, &contract, vec![]).await;
+    index.settings.requests_per_pass = Settings::parse(RawSettings {
+        usage_requests_per_pass: 1,
+        ..RawSettings::default()
+    })
+    .unwrap()
+    .usage
+    .requests_per_pass;
+    chain.lock().unwrap().limit = 32;
+    let mut reached = vec![999];
+    for _ in 0..8 {
+        reached.push(index.run_pass(None, true).await.unwrap().indexed_to);
+    }
+    assert!(reached.is_sorted_by(|a, b| a < b), "{reached:?}");
+    db.drop().await;
+}
+
 /// The last request of a pass can be the client's probe of a single block. The
 /// next pass asks for an eighth of the refused window, not for one block.
 #[tokio::test]
