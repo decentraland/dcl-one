@@ -411,6 +411,8 @@ const REPEATABLE_RASTER = [
 export type CaptureRun = {
   /** What to build and capture. */
   target: CaptureTarget
+  /** Prefer speed over compression for temporary PNGs. The screenshot remains lossless. */
+  fastPng?: boolean
   log?: (line: string) => void
   /** Added to the page's address: what a test tells its page with. */
   search?: string
@@ -422,7 +424,7 @@ export type CaptureRun = {
 
 export async function capture(
   options: CaptureOptions,
-  { log = console.log, target, search = '', tree, onCapture }: CaptureRun
+  { log = console.log, target, search = '', tree, onCapture, fastPng }: CaptureRun
 ): Promise<CaptureManifest> {
   // First: a run that cannot say which tree it draws stops before it builds anything or empties a folder.
   const { commit, dirty } = stamp(tree ? { cwd: tree, paths: ['.'] } : target.stamp, options.out)
@@ -710,6 +712,7 @@ export async function capture(
 
           const shot = (await opened.send('Page.captureScreenshot', {
             format: options.format,
+            ...(fastPng && options.format === 'png' ? { optimizeForSpeed: true } : {}),
             ...(options.format === 'webp' ? { quality: options.quality } : {})
           })) as { data: string }
           const last = index === flow.steps.length - 1 && flow.effects !== undefined
