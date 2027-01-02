@@ -868,7 +868,7 @@ async fn an_award_waiting_on_a_revoke_leaves_the_badge_away() {
     .await
     .unwrap();
     revoke.commit().await.unwrap();
-    assert_eq!(waiting.await.unwrap(), Applied::Unchanged);
+    assert_eq!(waiting.await.unwrap(), Applied::Revoked);
     assert!(progress(&pool, &addr, &badge).await.is_none());
 
     assert!(

@@ -92,8 +92,11 @@ pub(crate) enum TierGrant {
 pub enum Applied {
     /// Unknown, unpublished or archived badge: nothing written.
     NotAwardable,
+    /// An administrator revoked the badge and nobody granted it since: nothing
+    /// written.
+    Revoked,
     /// The closure left the document as it was and no target was newly
-    /// reached, or an administrator revoked the badge: nothing written.
+    /// reached: nothing written.
     Unchanged,
     Written(ProgressChange),
 }
@@ -226,7 +229,7 @@ where
         && options.granted_by.is_none()
         && revoked(&mut *conn, address, badge_id).await?
     {
-        return Ok(Applied::Unchanged);
+        return Ok(Applied::Revoked);
     }
     let achieved: HashSet<String> = sqlx::query_scalar(
         "SELECT tier_id FROM social.user_achieved_tiers WHERE address = $1 AND badge_id = $2",

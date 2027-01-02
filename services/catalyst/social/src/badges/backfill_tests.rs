@@ -314,6 +314,53 @@ async fn a_tiered_backfill_stamps_each_tier_with_the_item_that_reached_it() {
     assert_eq!(notifications(pool, &addr).await, 0);
 }
 
+/// A revoked badge keeps none of a backfill's tiers, and the answer names the wallet.
+#[tokio::test]
+async fn a_backfill_leaves_a_revoked_badge_away_until_it_is_granted() {
+    let Some(state) = state().await else {
+        return;
+    };
+    let pool = state.badges.pool();
+    let (addr, badge) = (fresh_address(), "emotionista");
+    let bought: Vec<Value> = (0..10)
+        .map(|i| json!({ "nftId": format!("n{i}"), "transactionHash": format!("0xtx{i}"), "saleAt": 1_780_000_000_000_i64 + i }))
+        .collect();
+    let again = || {
+        post(
+            &state,
+            badge,
+            json!([registry(&addr, json!({ "emotesBought": bought }))]),
+        )
+    };
+    assert_eq!(again().await.1["data"]["userProgressesMerged"], json!(1));
+    assert_eq!(tiers(pool, &addr, badge).await.len(), 2);
+
+    assert!(
+        state
+            .badges
+            .revoke_badge(&addr, badge, "mod")
+            .await
+            .unwrap()
+    );
+    let (status, body) = again().await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["userProgressesMerged"], json!(0));
+    assert_eq!(
+        body["data"]["failures"][0]["errors"],
+        json!(["The badge was revoked"])
+    );
+    assert!(row(pool, &addr, badge).await.is_none());
+    assert!(tiers(pool, &addr, badge).await.is_empty());
+
+    state
+        .badges
+        .grant_badge(&addr, badge, Some("emotionista-starter"), "mod")
+        .await
+        .unwrap();
+    assert_eq!(again().await.1["data"]["userProgressesMerged"], json!(1));
+    assert_eq!(tiers(pool, &addr, badge).await.len(), 2);
+}
+
 #[tokio::test]
 async fn event_enthusiast_and_moves_master_merge_as_upstream() {
     let Some(state) = state().await else {
