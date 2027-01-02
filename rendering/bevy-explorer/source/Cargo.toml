@@ -369,6 +369,21 @@ icu_provider_adapters = { version = "~2.2", default-features = false }
 icu_provider_blob = { version = "~2.2", default-features = false, features = [
   "alloc",
 ] }
+# its tables, which `intl_host`'s build script writes to a file, and what their macros name
+icu_calendar_data = "~2.2"
+icu_casemap_data = "~2.2"
+icu_collator_data = "~2.2"
+icu_datetime_data = "~2.2"
+icu_decimal_data = "~2.2"
+icu_experimental_data = "~0.5"
+icu_list_data = "~2.2"
+icu_locale_data = "~2.2"
+icu_normalizer_data = "~2.2"
+icu_plurals_data = "~2.2"
+icu_time_data = "~2.2"
+icu_pattern = "0.4"
+zerotrie = "0.2"
+zerovec = "0.11"
 fixed_decimal = "0.7"
 writeable = "0.6"
 jiff = "0.2"
