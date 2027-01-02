@@ -256,6 +256,9 @@ async fn main() -> anyhow::Result<()> {
     let eth = format!("{base}/sepolia");
     let mut cfg = market::Settings::for_tests();
     cfg.eth_network = "sepolia".into();
+    if std::env::var("LOCAL_PICTURE").as_deref() == Ok("1") {
+        cfg.item_image_base_url = Some(String::new());
+    }
     // This node owns its empty trade book. Restrict HTTP access to reads below.
     cfg.data_writes_enabled = true;
     cfg.eth_rpc_url = Some(eth.clone());
@@ -343,6 +346,7 @@ async fn main() -> anyhow::Result<()> {
     )?
     .with_flags(state.dapps_flags());
     // The signer now owns the parsed key. Wipe the original allocation before sharing the state.
+    // The local health endpoint will report a relay mode of "none".
     if let Some(hex) = payments.settings.relayer_private_key.take() {
         drop(zeroize::Zeroizing::new(hex));
     }
@@ -495,7 +499,7 @@ fn startup_accepts_only_the_two_chains_and_distinct_local_ports() -> anyhow::Res
 async fn inbox_has_no_delivery_routes_or_outbound_requests() -> anyhow::Result<()> {
     use axum::{
         body::Body,
-        http::{Request, StatusCode},
+        http::{Method, Request, StatusCode},
     };
     use tower::ServiceExt;
     let pool = sqlx::postgres::PgPoolOptions::new()
@@ -504,6 +508,11 @@ async fn inbox_has_no_delivery_routes_or_outbound_requests() -> anyhow::Result<(
     assert!(settings.email.api_url.is_empty());
     assert!(settings.email.sendgrid_api_key.is_none());
     assert!(settings.email.sendgrid_account_api_key.is_none());
+    assert!(settings.email.from_email.is_none());
+    assert!(settings.email.notification_template_id.is_none());
+    assert!(settings.email.validate_email_template_id.is_none());
+    assert!(settings.email.validate_credits_email_template_id.is_none());
+    assert!(settings.signing_key.is_none());
     assert!(!settings.event_slack_notices && !settings.first_wear_enabled);
     assert!(settings.notification_service_token.is_none());
     // Give any attempted delivery a reachable destination. No dispatcher is installed.
@@ -513,16 +522,48 @@ async fn inbox_has_no_delivery_routes_or_outbound_requests() -> anyhow::Result<(
         .email
         .api_url
         .clone_from(&settings.service_base_url);
+    settings.email.sendgrid_api_key.replace("test-only".into());
+    settings
+        .email
+        .sendgrid_account_api_key
+        .replace("test-only".into());
+    settings.email.from_email = Some("test-sender".into());
+    settings.email.notification_template_id = Some("notification".into());
+    settings.email.validate_email_template_id = Some("validation".into());
+    settings.email.validate_credits_email_template_id = Some("credits".into());
+    settings.signing_key = Some("test-only".into());
+
+    // Prove the sink sees a real attempt with this test configuration.
+    let sender =
+        notifications::email::EmailSender::new(settings.email.clone(), Outbound::for_tests())
+            .with_unsubscribe(settings.signing_key.as_deref(), &settings.service_base_url);
+    assert!(sender.notifications_configured() && sender.has_signing_key());
+    tokio::select! {
+        connection = sink.accept() => drop(connection?),
+        _ = sender.send_generic("test-recipient", serde_json::json!({}), serde_json::json!({})) =>
+            anyhow::bail!("test email did not reach the sink"),
+        _ = tokio::time::sleep(std::time::Duration::from_secs(3)) =>
+            anyhow::bail!("test email timed out"),
+    }
     let app = inbox(pool, Outbound::for_tests(), settings);
     let calls = async {
-        for route in [
-            "notifications",
-            "notifications/email",
-            "push",
-            "webhook",
-            "broadcast",
+        for (method, route) in [
+            (Method::POST, "notifications"),
+            (Method::POST, "notifications/email"),
+            (Method::POST, "notifications/broadcast"),
+            (Method::POST, "subscription/opt-outs"),
+            (Method::PUT, "notifications/read"),
+            (Method::PUT, "set-email"),
+            (Method::PUT, "confirm-email"),
+            (Method::PUT, "subscription"),
+            (Method::POST, "push"),
+            (Method::POST, "webhook"),
+            (Method::POST, "broadcast"),
         ] {
-            let req = Request::post(format!("/notifications/{route}")).body(Body::empty())?;
+            let req = Request::builder()
+                .method(method)
+                .uri(format!("/notifications/{route}"))
+                .body(Body::empty())?;
             let reply = app.clone().oneshot(req).await?;
             assert!(matches!(
                 reply.status(),

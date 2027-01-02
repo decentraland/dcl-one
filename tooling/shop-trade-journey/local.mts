@@ -7,7 +7,10 @@ import { cleanRevision, verifyBuilds } from "./build-local.mts";
 import { startStore } from "./lib/stack-forks.mts";
 import { Lifetime, profile } from "./lib/stack-life.mts";
 import { endpoint, gateway } from "./lib/stack-gateway.mts";
+import { emailSession, localClient, localLabel, serverLock } from "./lib/stack-email.mts";
 import { visit } from "./lib/stack-browser.mts";
+
+export type LocalSession = ReturnType<typeof emailSession>;
 
 process.umask(0o077);
 const life = new Lifetime();
@@ -15,7 +18,9 @@ let stage = "arguments";
 try {
   await life.run(async () => {
     const [id, revision, cache, exclusions] = process.argv.slice(2);
-    const buying = id === "UC-01a";
+    const client = id === "UC-01i" ? localClient() : undefined;
+    const buying = id === "UC-01a" || !!client;
+    if (client) console.log(localLabel, "with a local buyer and 1 local MANA. The staged 5 MANA check is separate.");
     const proof = id === "--prove-relay" || buying;
     if ((!proof && id !== "UC-01h") || !exclusions || process.argv.length !== 6) throw Error();
     stage = "platform";
@@ -26,7 +31,7 @@ try {
     verifyBuilds(revision);
     console.log("Verified Sites and Shop at", revision);
     stage = "fork setup";
-    const store = await startStore({ revision, cache, exclusions }, life, proof, buying);
+    const store = await startStore({ revision, cache, exclusions }, life, proof, buying, !!client);
     const reads = await endpoint(life, store);
     const cwd = fileURLToPath(new URL("../../", import.meta.url));
     const env = { HOME: store.root, PATH: process.env.PATH, LC_ALL: "C", POLYGON_CHAIN_ID: "80002", ETHEREUM_CHAIN_ID: "11155111" };
@@ -45,6 +50,8 @@ try {
       }
       const child = spawn("/usr/bin/sandbox-exec", ["-p", profile(port, extra), ...args], {
         cwd: dir, env: { ...env, SHOP_LOCAL_REVISION: revision, PORT: "0", HOST: "127.0.0.1", READ_PORT: String(port ?? ""),
+          ...(client && name === "Sites" && { THIRDWEB_CLIENT_ID: client }),
+          ...(client && gate && { LOCAL_PICTURE: "1" }),
           ...(gate && { WRITE_PORT: String(extra[0]), SPLIT_PORT: String(extra[1]), ...(buying && { PURCHASE: "1" }) }) },
         stdio: ["pipe", "pipe", "pipe"],
       });
@@ -80,12 +87,19 @@ try {
     const web = await start("Sites", [process.execPath, "scripts/serve/main.mts", "build/server/index.js"],
       /^\[sites\] http:\/\/127\.0\.0\.1:(\d+)$/, undefined, cwd + "apps/sites");
     stage = "gateway";
-    const port = await gateway(life, store.root, reads, api, web, revision, store.gate);
+    if (client) await serverLock(web);
+    const local = client ? { store, signedIn: false, pictures: 0, refused: 0 } : undefined;
+    const port = await gateway(life, store.root, reads, api, web, revision, store.gate, local);
     stage = id;
-    await visit(life, store, port, step => { stage = id + " step " + step; });
+    const login = client && local ? emailSession(local, port, client) : undefined;
+    try {
+      await visit(life, store, port, step => { stage = id + " step " + step; }, login);
+    } finally {
+      if (local) console.log("mainnet balance refused ×" + local.refused, "local thumbnail stand-in ×" + local.pictures);
+    }
     await store.verify();
   });
-  console.log(process.argv[2] === "--prove-relay" ? "Relay proof passed" : process.argv[2] + " passed");
+  console.log(process.argv[2] === "--prove-relay" ? "Relay proof passed" : process.argv[2] + (process.argv[2] === "UC-01i" ? " passed (" + localLabel + ")" : " passed"));
 } catch (error) {
   // Never print page text, wallet details or a raw exception.
   const reason = error instanceof Error && [

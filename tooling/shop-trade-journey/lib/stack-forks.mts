@@ -112,7 +112,7 @@ async function start(net: Network, root: string, lookup: ReturnType<typeof repla
   return { read, rpc };
 }
 
-function freshLane(folder: string) {
+function freshLane(folder: string, simulated = false) {
   if (Object.keys(process.env).some(k => k.startsWith("E2E_"))) throw Error("Unexpected wallet configuration");
   const read = (file: string) => {
     const path = join(cacheFolder(folder), file);
@@ -122,14 +122,16 @@ function freshLane(folder: string) {
   const env = { E2E_LOCAL_DENY_WALLETS: read("exclude"), E2E_LOCAL_DENY_WALLETS_SHA256: read("exclude.sha256") };
   const fresh = () => privateKeyToAccount(generatePrivateKey());
   const a = generatePrivateKey(), b = generatePrivateKey();
+  const email = simulated ? generatePrivateKey() : undefined;
   // Keep no relay signer in the launcher. The address conversion uses a temporary hex value.
   const secret = randomBytes(32);
   const relay = { address: privateKeyToAddress(`0x${secret.toString("hex")}`) };
-  const actors = { a: privateKeyToAccount(a), b: privateKeyToAccount(b), treasury: fresh(), curator: fresh(), relay };
+  const actors = { a: privateKeyToAccount(a), b: privateKeyToAccount(b), treasury: fresh(), curator: fresh(), relay,
+    ...(email && { email: privateKeyToAccount(email) }) };
   const addresses = Object.values(actors).map(a => a.address);
   if (new Set(addresses).size !== addresses.length || !disposableWallets(env, addresses))
     throw Error("Invalid exclusion list or excluded wallet");
-  return { lane: { actors, addresses, env }, secret, inboxes: { a, b } };
+  return { lane: { actors, addresses, env }, secret, inboxes: { a, b: email ?? b } };
 }
 
 export function laneAccounts(folder: string) {
@@ -138,12 +140,19 @@ export function laneAccounts(folder: string) {
   return lane;
 }
 
+const emailStores = new WeakSet<object>();
+export function requireEmailStore(store: Awaited<ReturnType<typeof startStore>>) {
+  if (!emailStores.has(store) || !store.lane.actors.email || store.buyer !== store.lane.actors.email ||
+      !disposableWallets(store.lane.env, [store.buyer.address])) throw Error("Outside the local email lane");
+}
+
 type Options = { cache: string; exclusions: string; revision: string };
-export async function startStore(opts: Options, life: Lifetime, proof = false, buying = false) {
+export async function startStore(opts: Options, life: Lifetime, proof = false, buying = false, simulated = false) {
   if (Object.keys(opts).sort().join() !== "cache,exclusions,revision") throw Error("Invalid stack options");
   if (!opts.revision || opts.revision !== cleanRevision()) throw Error("Wrong stack revision");
+  if (simulated && !buying) throw Error("Local purchase required");
   if (buying && !proof) throw Error("The purchase needs the guarded relay");
-  const { lane, secret, inboxes } = freshLane(opts.exclusions);
+  const { lane, secret, inboxes } = freshLane(opts.exclusions, simulated);
   if (!proof) secret.fill(0);
   life.own(() => secret.fill(0));
   const creator = (buying ? lane.actors.a : lane.actors.treasury).address;
@@ -171,12 +180,13 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   await sepolia.rpc("anvil_mine", ["0xc", "0x1"]);
   const collection = await provision(amoy.read, change, creator, lane.actors.curator.address,
     owners => disposableWallets(lane.env, owners));
-  const { b, relay } = lane.actors;
-  if (proof) await fundProof(change, b.address, relay.address);
+  const { b, relay, email } = lane.actors;
+  const buyer = email ?? b;
+  if (proof) await fundProof(change, buyer.address, relay.address);
   setup = false;
   await verify();
   const gate = proof ? await writeGate(life, {
-    root, buyer: b, relay: relay.address, collection, buying, verify, read: amoy.read,
+    root, buyer, relay: relay.address, collection, buying, verify, read: amoy.read,
     send: raw => amoy.rpc("eth_sendRawTransaction", [raw]),
   }) : undefined;
   let supplied = false;
@@ -187,5 +197,12 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
     secret.fill(0);
     pipe.end(bytes, () => bytes.fill(0));
   }
-  return { root, lane, collection, verify, inboxes: buying ? inboxes : undefined, amoy: amoy.read, sepolia: sepolia.read, gate, supply };
+  Object.freeze(lane.actors);
+  const store = Object.freeze({ root, lane: Object.freeze(lane), buyer, collection, verify,
+    inboxes: buying ? inboxes : undefined, amoy: amoy.read, sepolia: sepolia.read, gate, supply });
+  if (email) {
+    emailStores.add(store);
+    life.own(() => emailStores.delete(store));
+  }
+  return store;
 }
