@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { useAllEntitiesHaveComponent } from '../../../hooks/sdk/useHasComponent';
 import { useMultiComponentInput } from '../../../hooks/sdk/useComponentInput';
@@ -54,12 +55,14 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
 
   return (
     <Container
-      label="Light Source"
+      label={t('Light Source')}
       className="LightSource"
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="Use lights to illuminate your scene beyond the default environmental light. See SDK7 Lights docs."
+          text={t(
+            'Use lights to illuminate your scene beyond the default environmental light. See SDK7 Lights docs.',
+          )}
           link="https://docs.decentraland.org/creator/scenes-sdk7/3d-content-essentials/lights"
           type="help"
         />
@@ -70,21 +73,21 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
     >
       <Block>
         <Dropdown
-          label="Type"
+          label={t('Type')}
           options={LIGHT_TYPE_OPTIONS}
           {...type}
         />
       </Block>
-      <Block label="Active">
+      <Block label={t('Active')}>
         <CheckboxField
           checked={!!active.value}
           {...active}
         />
       </Block>
-      <Block label="Color">
+      <Block label={t('Color')}>
         <ColorField {...getInputProps('color')} />
       </Block>
-      <Block label="Intensity">
+      <Block label={t('Intensity')}>
         <RangeField
           min={0}
           max={300000}
@@ -93,22 +96,22 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
         />
       </Block>
       {isSpot && (
-        <Block label="Cast Shadows">
+        <Block label={t('Cast Shadows')}>
           <CheckboxField
             checked={!!shadow.value}
             {...shadow}
           />
         </Block>
       )}
-      <Block label="Shadow mask texture">
+      <Block label={t('Shadow mask texture')}>
         <FileUploadField
-          label="Path"
+          label={t('Path')}
           accept={ACCEPTED_FILE_TYPES['image']}
           options={imageOptions}
           {...getInputProps('shadowMaskSrc')}
         />
       </Block>
-      <Block label="Range (optional)">
+      <Block label={t('Range (optional)')}>
         <RangeField
           min={-1}
           max={1000}
@@ -119,11 +122,11 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
 
       {isSpot && (
         <Container
-          label="Spotlight"
+          label={t('Spotlight')}
           border
           initialOpen={false}
         >
-          <Block label="Inner angle">
+          <Block label={t('Inner angle')}>
             <RangeField
               min={0}
               max={180}
@@ -131,7 +134,7 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
               {...(getInputProps as any)('spot.innerAngle')}
             />
           </Block>
-          <Block label="Outer angle">
+          <Block label={t('Outer angle')}>
             <RangeField
               min={0}
               max={180}

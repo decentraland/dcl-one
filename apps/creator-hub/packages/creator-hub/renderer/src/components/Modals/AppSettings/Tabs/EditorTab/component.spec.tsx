@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { RENDERER, type AppSettings } from '/shared/types/settings';
+import { RENDERER, type AppSettings, type SettingsChanges } from '/shared/types/settings';
 import type { EditorConfig } from '/shared/types/config';
 
 import { TestProviders } from '../../../../../../tests/utils/TestProviders';
@@ -22,7 +22,7 @@ describe('EditorTab', () => {
   let onAddEditor: ReturnType<typeof vi.fn<(path: string) => void>>;
   let onRemoveEditor: ReturnType<typeof vi.fn<(path: string) => void>>;
   let onSelectEditorPath: ReturnType<typeof vi.fn<() => Promise<string | null>>>;
-  let updateSettings: ReturnType<typeof vi.fn<(settings: AppSettings) => void>>;
+  let updateSettings: ReturnType<typeof vi.fn<(changes: SettingsChanges) => void>>;
 
   function renderTab(editors: EditorConfig[], settings: AppSettings = SETTINGS) {
     render(
@@ -46,7 +46,7 @@ describe('EditorTab', () => {
     onAddEditor = vi.fn<(path: string) => void>();
     onRemoveEditor = vi.fn<(path: string) => void>();
     onSelectEditorPath = vi.fn<() => Promise<string | null>>().mockResolvedValue('/apps/new');
-    updateSettings = vi.fn<(settings: AppSettings) => void>();
+    updateSettings = vi.fn<(changes: SettingsChanges) => void>();
   });
 
   afterEach(cleanup);
@@ -110,6 +110,18 @@ describe('EditorTab', () => {
     });
   });
 
+  describe('when a preview option is switched on', () => {
+    it('should save only that option', () => {
+      renderTab([], { ...SETTINGS, previewOptions: { showWarnings: true } } as AppSettings);
+
+      fireEvent.click(screen.getByRole('checkbox', { name: /open_debugger|debugger/ }));
+
+      expect(updateSettings).toHaveBeenCalledExactlyOnceWith({
+        previewOptions: { debugger: true },
+      });
+    });
+  });
+
   describe('when the scene renderer is Bevy', () => {
     it('should show the Bevy switch on', () => {
       renderTab([]);
@@ -128,7 +140,6 @@ describe('EditorTab', () => {
       );
 
       expect(updateSettings).toHaveBeenCalledExactlyOnceWith({
-        ...SETTINGS,
         renderer: RENDERER.BABYLON,
       });
     });
@@ -146,7 +157,6 @@ describe('EditorTab', () => {
       fireEvent.click(toggle);
 
       expect(updateSettings).toHaveBeenCalledExactlyOnceWith({
-        ...babylon,
         renderer: RENDERER.BEVY,
       });
     });

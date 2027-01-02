@@ -2,6 +2,7 @@ import React from 'react';
 import type { Entity } from '@dcl/ecs';
 
 import { YGU_PERCENT, YGU_POINT } from '../../../../../lib/sdk/ui-transform-constants';
+import { t } from '../../../../../lib/i18n';
 import { TextField } from '../../../../ui';
 import { BindableSubField } from '../BindableSubField';
 
@@ -13,10 +14,25 @@ interface Edge {
   glyph: string;
 }
 
+const LABELS = {
+  padding: {
+    top: t('padding top'),
+    right: t('padding right'),
+    bottom: t('padding bottom'),
+    left: t('padding left'),
+  },
+  margin: {
+    top: t('margin top'),
+    right: t('margin right'),
+    bottom: t('margin bottom'),
+    left: t('margin left'),
+  },
+};
+
 const edges = (prefix: 'padding' | 'margin'): Edge[] =>
   (['top', 'right', 'bottom', 'left'] as const).map(side => ({
     path: `${prefix}${side[0].toUpperCase()}${side.slice(1)}`,
-    label: `${prefix} ${side}`,
+    label: LABELS[prefix][side],
     glyph: `${prefix}-${side}`,
   }));
 

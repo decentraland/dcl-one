@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 
+import { t } from '../../lib/i18n';
 import { useSdk } from '../../hooks/sdk/useSdk';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { useAppDispatch } from '../../redux/hooks';
@@ -46,8 +47,9 @@ class TransferError extends Error {}
 /** A transfer's written paths, plus what went wrong after: sources not removed, references not updated. */
 type TransferOutcome = { written: string[]; leftBehind: string[]; staleReferences: boolean };
 
-const READ_ONLY_HINT =
-  'the scene data, the files and folders the build reads by name, dot files and built-in animations stay where they are';
+const READ_ONLY_HINT = t(
+  'the scene data, the files and folders the build reads by name, dot files and built-in animations stay where they are',
+);
 
 /** File and folder operations of the Local Assets tab. Paths are relative to the scene folder. */
 export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options) {
@@ -225,7 +227,12 @@ export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options
       const node = tree.get(path);
       if (!node) return undefined;
       if (isLockedPath(path)) {
-        notifyError(`"${getBaseName(path)}" can't be renamed: ${READ_ONLY_HINT}`);
+        notifyError(
+          t('"{path}" can\'t be renamed: {READ_ONLY_HINT}', {
+            path: getBaseName(path),
+            READ_ONLY_HINT,
+          }),
+        );
         return undefined;
       }
       const isFolder = node.type !== 'asset';
@@ -237,17 +244,19 @@ export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options
       }
       if (trimmed === getBaseName(path)) return undefined;
       if (trimmed.toLowerCase() === getBaseName(path).toLowerCase()) {
-        notifyError('Changing only the letter case is not supported; pick a different name');
+        notifyError(t('Changing only the letter case is not supported; pick a different name'));
         return undefined;
       }
       const newPath = joinPath(getParentPath(path), trimmed);
       try {
         const { leftBehind, staleReferences } = await transfer(path, newPath, isFolder, true);
-        if (leftBehind.length) notifyError(`Renamed, but could not remove ${getBaseName(path)}`);
-        if (staleReferences) notifyError('Renamed, but some scene references could not be updated');
+        if (leftBehind.length)
+          notifyError(t('Renamed, but could not remove {path}', { path: getBaseName(path) }));
+        if (staleReferences)
+          notifyError(t('Renamed, but some scene references could not be updated'));
       } catch (e) {
         if (e instanceof TransferError) notifyError(e.message);
-        else notifyError(`Failed to rename ${getBaseName(path)}`, e);
+        else notifyError(t('Failed to rename {path}', { path: getBaseName(path) }), e);
         return undefined;
       }
       return newPath;
@@ -267,8 +276,11 @@ export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options
     ): Promise<string[]> => {
       const verb = move ? 'move' : 'copy';
       if (targetFolder !== undefined && isReadOnlyPath(targetFolder)) {
+        const refusal = { folder: getBaseName(targetFolder), reason: READ_ONLY_HINT };
         notifyError(
-          `Nothing can be ${move ? 'moved' : 'copied'} into "${getBaseName(targetFolder)}": ${READ_ONLY_HINT}`,
+          move
+            ? t('Nothing can be moved into "{folder}": {reason}', refusal)
+            : t('Nothing can be copied into "{folder}": {reason}', refusal),
         );
         return [];
       }
@@ -291,7 +303,7 @@ export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options
         const isFolder = node.type !== 'asset';
         const destination = targetFolder ?? getParentPath(path);
         if (isFolder && (destination === path || destination.startsWith(path + '/'))) {
-          notifyError(`"${name}" cannot be placed inside itself`);
+          notifyError(t('"{name}" cannot be placed inside itself', { name }));
           continue;
         }
         if (move && destination === getParentPath(path)) continue;
@@ -322,17 +334,28 @@ export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options
         }
       }
       if (readOnly.length) {
+        const refusal = { files: readOnly.join(', '), reason: READ_ONLY_HINT };
         notifyError(
-          `${readOnly.join(', ')} can't be ${move ? 'moved' : 'copied'}: ${READ_ONLY_HINT}`,
+          move
+            ? t("{files} can't be moved: {reason}", refusal)
+            : t("{files} can't be copied: {reason}", refusal),
         );
       }
       if (failed.length) {
-        notifyError(`Failed to ${verb} ${failed.join(', ')}`);
+        notifyError(
+          move
+            ? t('Failed to move {files}', { files: failed.join(', ') })
+            : t('Failed to copy {files}', { files: failed.join(', ') }),
+        );
       }
       if (leftBehind.length) {
-        notifyError(`Moved, but could not remove ${leftBehind.map(getBaseName).join(', ')}`);
+        notifyError(
+          t('Moved, but could not remove {files}', {
+            files: leftBehind.map(getBaseName).join(', '),
+          }),
+        );
       }
-      if (staleReferences) notifyError('Moved, but some scene references could not be updated');
+      if (staleReferences) notifyError(t('Moved, but some scene references could not be updated'));
       if (created.length) dispatch(getAssetCatalog());
       return created;
     },
@@ -342,7 +365,7 @@ export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options
   const copyLines = useCallback(
     (lines: string[]) =>
       copyToClipboard(lines.join('\n')).catch(error =>
-        notifyError('Could not copy to the clipboard', error),
+        notifyError(t('Could not copy to the clipboard'), error),
       ),
     [notifyError],
   );

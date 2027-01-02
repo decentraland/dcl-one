@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AiOutlineSearch as SearchIcon } from 'react-icons/ai';
 import { MdClose as ClearIcon } from 'react-icons/md';
+import { t } from '../../lib/i18n';
 import { cx } from '../../lib/utils/cx';
 
 type Props = {
@@ -70,7 +71,7 @@ export function AssetSearchField({
         <button
           className="Assets-search-clear"
           onClick={handleClear}
-          aria-label="Clear search"
+          aria-label={t('Clear search')}
         >
           <ClearIcon />
         </button>

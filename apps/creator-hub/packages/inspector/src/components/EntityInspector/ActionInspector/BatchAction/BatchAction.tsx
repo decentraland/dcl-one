@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { type ActionPayload, type ActionType } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import { Block } from '../../../Block';
 import { Dropdown } from '../../../ui';
@@ -43,7 +44,7 @@ const BatchAction: React.FC<Props> = ({ availableActions, value, onUpdate }: Pro
     <div className="BatchActionContainer">
       <Block>
         <Dropdown
-          label="Action(s)"
+          label={t('Action(s)')}
           options={actions}
           value={payload.actions}
           multiple

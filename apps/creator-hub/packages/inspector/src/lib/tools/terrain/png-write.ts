@@ -86,6 +86,7 @@ const MAX_STORED = 0xffff;
 export function encodeSmallPngRgba(width: number, height: number, pixels: Uint8Array): Uint8Array {
   const stride = 1 + width * 4;
   const raw = new Uint8Array(height * stride); // each row's first byte stays 0: no filter
+  // untranslated: an error for developers
   if (raw.length > MAX_STORED) throw new Error('Image too large to store uncompressed');
   for (let y = 0; y < height; y++) {
     raw.set(pixels.subarray(y * width * 4, (y + 1) * width * 4), y * stride + 1);

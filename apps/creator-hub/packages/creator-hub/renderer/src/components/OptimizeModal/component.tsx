@@ -22,13 +22,16 @@ import { misc, optimizer as optimizerPreload } from '#preload';
 import { useDispatch, useSelector } from '#store';
 import { useSettings } from '/@/hooks/useSettings';
 import { actions } from '/@/modules/store/optimizer';
-import { t } from '/@/modules/store/translation/utils';
+import { getFormatLocale, t } from '/@/modules/store/translation/utils';
 
 import { Modal, type ModalCloseReason } from '../Modals';
 import './styles.css';
 
 function formatDate(epochMs: number): string {
-  return new Date(epochMs).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  return new Date(epochMs).toLocaleString(getFormatLocale(), {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  });
 }
 
 const TEXTURE_CATEGORIES: TextureCategory[] = ['baseColor', 'normal', 'orm', 'emissive', 'other'];
@@ -259,9 +262,9 @@ export function OptimizeModal({ project }: { project?: Project | null }) {
   );
 
   const handleAcknowledge = useCallback(() => {
-    if (dontShowAgain) updateAppSettings({ ...settings, optimizerConsentAcknowledged: true });
+    if (dontShowAgain) updateAppSettings({ optimizerConsentAcknowledged: true });
     dispatch(actions.acknowledge());
-  }, [dontShowAgain, settings, updateAppSettings, dispatch]);
+  }, [dontShowAgain, updateAppSettings, dispatch]);
 
   const handleRun = useCallback(() => {
     if (projectPath) dispatch(actions.runOptimize({ path: projectPath, options }));

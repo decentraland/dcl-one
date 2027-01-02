@@ -2,6 +2,7 @@ import React, { useCallback, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { RgbaColorPicker } from 'react-colorful';
 
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 import { usePopoverPosition } from '../usePopoverPosition';
 import { TextField } from '../TextField';
@@ -53,7 +54,7 @@ export const RgbaColorField: React.FC<RgbaColorFieldProps> = ({ value, onChange 
     <div className="RgbaColorField">
       <TextField
         className="RgbaColorHex"
-        aria-label="Hex color"
+        aria-label={t('Hex color')}
         value={color4ToRgbHex(value).slice(1)}
         onChange={e => commitHex(e.target.value)}
         leftContent={
@@ -62,7 +63,7 @@ export const RgbaColorField: React.FC<RgbaColorFieldProps> = ({ value, onChange 
             type="button"
             className="RgbaColorSwatch"
             onClick={() => setOpen(o => !o)}
-            aria-label="Pick color"
+            aria-label={t('Pick color')}
           >
             <span
               className="RgbaColorSwatchFill"
@@ -74,7 +75,7 @@ export const RgbaColorField: React.FC<RgbaColorFieldProps> = ({ value, onChange 
       <TextField
         className="RgbaColorAlpha"
         type="number"
-        aria-label="Opacity percent"
+        aria-label={t('Opacity percent')}
         rightLabel="%"
         value={String(Math.round((value.a ?? 1) * 100))}
         onChange={e => commitAlpha(e.target.value)}

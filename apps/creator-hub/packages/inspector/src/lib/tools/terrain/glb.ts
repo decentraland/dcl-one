@@ -89,6 +89,7 @@ const align4 = (n: number) => (n + 3) & ~3;
 
 export function writeGlb(
   nodes: GlbNode[],
+  // untranslated: the generator a GLB names
   generator = 'Decentraland Creator Hub terrain',
   animation?: GlbAnimation,
   /** Data of the tool's own, kept in the model's root `extras`; viewers ignore it. */

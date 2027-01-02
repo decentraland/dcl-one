@@ -1,4 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 import { formatAddress, isAddress } from '../../../lib/logic/ethereum';
 import { TextField } from '../TextField';
@@ -37,7 +38,7 @@ export const WalletField: React.FC<Props> = ({
     (event: React.SyntheticEvent<HTMLInputElement>, raw: string) => {
       const value = raw.trim();
       if (value && !isAddress(value)) {
-        setError('Not a valid Ethereum address.');
+        setError(t('Not a valid Ethereum address.'));
         return;
       }
       setError(undefined);

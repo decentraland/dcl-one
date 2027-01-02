@@ -1,0 +1,2156 @@
+{
+  "install": {
+    "message": "Decentraland Creator Hub v{version}をインストールしています",
+    "errors": {
+      "moveAppFailed": "Creator Hubアプリを「アプリケーション」フォルダに移動し、そこから開いてください",
+      "checkUpdatesFailed": "アップデートを確認できません",
+      "downloadFailed": "アップデートをダウンロードできません",
+      "installFailed": "アップデートをインストールできません",
+      "unknown": "不明なエラーが発生しました"
+    }
+  },
+  "home": {
+    "header": {
+      "title": "Creator Hubへようこそ"
+    },
+    "creator_fund_banner": {
+      "title": "Creator Fund：Decentralandで収益を得よう",
+      "description": "プレイヤーを呼び込み、楽しませ続けて、USDCで報酬を受け取りましょう。",
+      "cta": "詳しく見る",
+      "close": "閉じる"
+    },
+    "rows": {
+      "my_scenes": {
+        "title": "マイシーン"
+      },
+      "templates": {
+        "title": "テンプレート",
+        "description": "再利用できるメカニクスやプレハブ、探索や交流のための空間を備えた既製の体験で、時間を節約できます。"
+      },
+      "learn": {
+        "title": "学ぶ",
+        "description": "自信を持って制作できるように、ガイド、チュートリアル、実践的なサンプルでクリエイターツールをマスターしましょう。",
+        "videos": "動画",
+        "documentation": "ドキュメント"
+      }
+    },
+    "cards": {
+      "sign_in": {
+        "title": "サインインしてシーンを公開しましょう",
+        "action": "サインイン"
+      }
+    }
+  },
+  "editor": {
+    "loading": {
+      "title": "読み込み中…",
+      "installing": "依存関係をインストールしています… 初回は少し時間がかかることがあります。",
+      "failed": {
+        "title": "読み込みに失敗しました",
+        "timeout": "シーンの読み込みに時間がかかりすぎています。コードにエラーがある可能性があります。",
+        "back": "シーン一覧に戻る",
+        "retry": "再試行",
+        "outdated_deps": "このシーンの依存関係は古く、Bevyレンダラーに対応していません。続行するには更新してください。",
+        "update_deps": "依存関係を更新",
+        "data_layer_crashed": "シーンが予期せず停止を繰り返しています。再試行するか、戻って開き直すか、ログを確認してください。"
+      }
+    },
+    "realm_server_restarting": "マルチプレイヤーサーバーが予期せず停止しました。再起動しています。エディターも再読み込みされます。",
+    "bevy_unsupported_sdk": "このシーンのSDKは7.24より古いため、Babylonレンダラーで開きます。Bevyで編集するには依存関係を更新してください。",
+    "realm_server_unavailable": "このコンピューターではマルチプレイヤーサーバーを実行できないため、シーンはサーバーなしで実行されます。",
+    "realm_restarted": "シーンが予期せず停止したため、再読み込みしました。直前の数秒間の変更は保存されていない可能性があります。",
+    "realm_restart_failed": "シーンの再起動に失敗しました。もう一度試しています。",
+    "header": {
+      "save_status": {
+        "saving": "保存中…",
+        "saved": "すべての変更を保存しました"
+      },
+      "actions": {
+        "code": "コード",
+        "optimize": "最適化",
+        "play": "プレイ",
+        "publish": "公開",
+        "refresh": "シーンをディスクから再読み込み",
+        "preview_options": {
+          "title": "プレイオプション",
+          "client": {
+            "desktop": "デスクトップクライアント",
+            "bevy_web": "Web（Bevy）"
+          },
+          "debugger": "デバッグコンソールを開く",
+          "skip_auth_screen": "認証画面をスキップ",
+          "open_new_instance": "複数のインスタンスを開く",
+          "landscape_terrain_enabled": "周辺の地形を有効にする",
+          "load_raw_gltfs": "未加工のGLTFを読み込む",
+          "landscape_terrain_disabled_by_scene": "周辺の地形は、このシーンの設定により非表示になっています",
+          "multi_instance": "マルチインスタンスプレビュー",
+          "mcp": "MCPサーバーを有効にする",
+          "mobile_preview": "モバイル用QRコードを表示"
+        },
+        "publish_options": {
+          "title": "公開オプション",
+          "publish_scene": "シーンを公開",
+          "republish_to_world": "{name}に再公開",
+          "republish_to_land": "{coords}に再公開"
+        },
+        "publish_status": {
+          "preparing": "準備中…",
+          "publishing": "公開中…",
+          "published": "公開済み",
+          "failed": "失敗"
+        }
+      }
+    },
+    "console": {
+      "clear": "コンソールをクリア",
+      "dock": "エディター内に戻す",
+      "empty": "シーンを実行すると、デバッグ出力が表示されます"
+    },
+    "ai": {
+      "title": "AIアシスタント",
+      "toggle": "AIアシスタントの表示を切り替え",
+      "pop_out": "別ウィンドウで開く",
+      "dock": "エディター内に戻す",
+      "close": "AIアシスタントを閉じる",
+      "open": "AIアシスタント",
+      "detached_message": "アシスタントは別ウィンドウで開いています。",
+      "detached_dock": "ここに戻す",
+      "new_chat": "新しいチャット",
+      "placeholder": "アシスタントに質問",
+      "quick_actions": {
+        "title": "クイックアクション",
+        "turn_on": "ゲームを企画したりSNSの投稿を作成したりするには、設定 → AIでAIアシスタントをオンにしてください。",
+        "plan_game": {
+          "label": "ゲームを企画",
+          "prompt": "ゲームの企画とデザインドキュメント（GDD）の作成を手伝ってください。まだ何も作らないでください。足りない情報があれば、1つずつ質問してください。\n- アイデア（自分の言葉で）：\n- プレイヤーが主にすること：\n- 目標と、勝ち負けの条件：\n- ソロか、他の人と一緒か：\n- 目指す雰囲気：\n- 対象のプレイヤー：\n- 似ているゲーム："
+        },
+        "social_posts": {
+          "label": "ゲームを宣伝",
+          "prompt": "promote-sceneスキルを使って、私のシーンのSNS投稿を作成してください。まず投稿文を書き、画像や動画を作る前に私に確認してください。\n- 対象の人と、その人たちがよく集まるオンラインの場所：\n- 似ているゲームや映画（投稿で名前を出してよいかも記入）：\n- 公開済みか、近日公開か（日付）：\n- 宣伝するイベントはあるか（日時、UTC）：\n- 秘密にすること（結末、どんでん返し、答え）："
+        }
+      },
+      "send": "送信",
+      "stop": "停止",
+      "thinking": "考え中…",
+      "busy_elsewhere": "アシスタントはまだ別のシーンで作業中です。",
+      "open_file_failed": "このファイルを開けませんでした。シーン内にない可能性があります。",
+      "empty": "こんにちは！お手伝いします。シーンについての質問、スクリプト作成の相談、作りたいものや変えたいことなど、何でもお聞かせください。シーンを調べて、アイデアを形にするために必要なコードを書きます。",
+      "billing_title": "AIの使用量について",
+      "billing": "AIアシスタントを使うと、接続したアカウントのトークンが消費されます。アカウントの使用量にご注意ください。",
+      "billing_dismiss": "了解",
+      "outdated": "Claude CLI（v{version}）が古くなっています。最新のモデルを使うには、ターミナルで「claude update」を実行してください。",
+      "screenshot_alt": "アシスタントからのスクリーンショット",
+      "attach": {
+        "button": "ファイルを添付",
+        "remove": "削除",
+        "drop_hint": "ファイルをドロップして添付"
+      },
+      "history": {
+        "title": "チャット履歴",
+        "empty": "保存されたチャットはまだありません。",
+        "delete": "チャットを削除",
+        "shared_stays": "ここでチャットを削除しても、共有した内容は消去されません。消去するには、設定 → AIで操作してください。",
+        "now": "たった今",
+        "minutes": "{n}分前",
+        "hours": "{n}時間前",
+        "days": "{n}日前"
+      },
+      "retry": "再試行",
+      "revert": "AIの変更を元に戻す",
+      "revert_blocked": "元に戻せませんでした。この後に別のAIアプリがシーンを変更したため、今元に戻すとその変更も失われます。代わりに、エディターの「元に戻す」を使ってください。",
+      "revert_scene_closed": "元に戻せませんでした。この後にシーンが閉じられたため、エディターにはその手順が残っていません。",
+      "revert_failed": "AIの変更を元に戻せませんでした。代わりに、エディターの「元に戻す」を使ってください。",
+      "selection": "選択中：{names}",
+      "selection_clear": "クリア",
+      "asset_mention": "アセット：{name}",
+      "asset_mention_built_in": "内蔵アニメーション：{name}",
+      "asset_mention_remove": "削除",
+      "provider": "アシスタント",
+      "provider_signin": "サインイン",
+      "prompt": {
+        "confirm": "確定",
+        "other_placeholder": "回答を入力…",
+        "dismissed": "この質問は無効になりました。"
+      },
+      "setup": {
+        "title": "AIアシスタントを設定",
+        "description": "アシスタントは、ご自身でインストールしてサインインしたコーディングCLIを実行します。ご自身のサブスクリプションを使うため、APIキーは不要です。",
+        "install": "インストール：",
+        "signin": "サインイン：",
+        "signin_button": "{provider}でサインイン",
+        "signin_cancel": "サインインをキャンセル",
+        "signin_starting": "サインインを開始しています…",
+        "signin_browser": "ブラウザーでサインインを完了してから、ここに戻ってください。",
+        "signin_code_hint": "ブラウザーからここに戻りませんでしたか？上のリンクを開いてサインインし、ページに表示されるコードを貼り付けてください。",
+        "signin_code_placeholder": "コードを貼り付け",
+        "signin_code_submit": "コードを送信",
+        "manual_title": "ターミナルを使いたい場合は、ご自身でインストールとサインインを行ってください：",
+        "recheck": "再確認",
+        "ready": "準備完了",
+        "alt_title": "CLIがない場合：すでに使っているツールを接続",
+        "alt_description": "Claude Desktop、VS Code拡張機能など、MCP対応のツールにすでにサインインしていますか？それをこのシーンに接続すれば、CLIは不要です。ツールのMCP設定に次の内容を追加してください：",
+        "alt_copy": "設定をコピー",
+        "alt_copied": "コピーしました",
+        "alt_note": "localhost専用です。URLとトークンは、Creator Hubを再起動するたびに変わります。",
+        "alt_access_off": "接続するには、設定 → AIで「他のAIアプリによるシーンの編集を許可」をオンにしてください。",
+        "install_guide": "うまくいかない場合は、{provider}のインストールガイドに従ってください",
+        "desktop_detected": "Claude Desktopはインストールされていますが、アシスタントにはAnthropicのターミナルツールであるClaude Codeが必要です。Desktopのサインインは共有されないため、Claude Codeに一度サインインしてください。",
+        "gemini_plan_note": "Gemini CLIは現在、有料のGemini APIキーまたはGemini Code Assist Standard/Enterpriseライセンスでのみ動作します。",
+        "needs_login_status": "サインインが必要",
+        "needs_login_title": "{provider}からサインインを求められました",
+        "needs_login_help": "接続済みと表示されていても、保存されたサインインの有効期限が切れている可能性があります。一度サインアウトして、もう一度サインインしてください。ターミナルで次のコマンドを1つずつ実行し、ブラウザーで完了してください。その後、メッセージをもう一度送信してください：",
+        "needs_login_managed_help": "接続済みと表示されていても、保存されたサインインの有効期限が切れている可能性があります。設定 → AIで「サインアウト」、「サインイン」の順にクリックしてから、メッセージをもう一度送信してください。",
+        "api_key_alternative": "または、APIキーを使います。{envVar}を設定し、設定 → AIで「{setting}」をオンにしてください。"
+      },
+      "recording": {
+        "chip": "セッションの記録 · {duration} · 操作{actions}件",
+        "chip_no_speech": "セッションの記録 · {duration} · 操作{actions}件（音声なし）",
+        "remove": "記録を破棄",
+        "attachment": "セッションの記録 {duration}",
+        "chip_many": "記録{count}件 · {duration} · 操作{actions}件",
+        "chip_many_no_speech": "記録{count}件 · {duration} · 操作{actions}件（音声なし）",
+        "attachment_many": "記録{count}件 {duration}"
+      },
+      "sharing": {
+        "card_title": "AIアシスタントの改善にご協力ください",
+        "card_body": "会話をDecentralandと共有して、アシスタントの改善にご協力ください。AIモデルが会話を読み、うまくいっている点とそうでない点を見つけます。送信前に、キー、シードフレーズ、メールアドレスなどの一般的な個人情報がお使いのコンピューター上で削除されます。",
+        "signin_body": "サインインして会話を共有し、アシスタントの改善にご協力ください。",
+        "details_toggle": "共有される内容と共有されない内容",
+        "details_shared": "共有されるもの：入力した内容、アシスタントの返信、アシスタントが使ったツールとそのファイル名やコマンド、エージェントとモデル、各返信にかかった時間、あなたの評価、Creator Hubのバージョンとオペレーティングシステム。",
+        "details_not_shared": "共有されないもの：画像、ファイルの内容、シーンの名前、共有しないと指定した会話。",
+        "details_analysis": "利用方法：Decentralandの委託先プロバイダーのAIモデルが、各会話を要約します。プロバイダーとは、コピーを保持せず、学習にも使用しないという契約を結んでいます。当社は、多くのクリエイターに共通して見られる傾向を保持し、アシスタントの改善に役立てます。",
+        "details_publish": "チームはそうした傾向について話し合います。それに基づく変更は、アシスタントの公開されている指示、スキル、ドキュメント、および変更の説明に掲載されることがあります。一度公開されると、共有した内容を削除しても公開されたままになります。",
+        "details_control": "共有の停止や、共有したすべての内容の削除は、設定からいつでも行えます。停止すると分析が終了し、要約は削除されますが、すでに共有した内容は期限が切れるまで保持されます。削除すると、その内容も削除されます。共有した会話は最長180日間保持され、削除したデータは暗号化されたバックアップに最長35日間残ることがあります。",
+        "accept": "共有して改善に協力",
+        "decline": "共有しない",
+        "not_now": "後で",
+        "chip": "共有中",
+        "chip_excluded": "共有していません",
+        "chip_menu": "共有オプション",
+        "rate_up": "良い返信",
+        "rate_down": "悪い返信",
+        "menu_share_chat": "このチャットを共有",
+        "menu_share_all": "すべてのチャットを共有",
+        "menu_chat_erased": "このチャットで共有した内容は削除されました。",
+        "menu_chat_confirm": "このチャットの共有を停止しますか？すでに共有した内容は削除されます。",
+        "menu_chat_confirm_yes": "停止して削除",
+        "menu_chat_confirm_no": "共有を続ける"
+      }
+    },
+    "publish": {
+      "save_failed": "公開前にシーンを保存できなかったため、古い内容がデプロイされないように公開を中止しました。{reason}"
+    },
+    "recording": {
+      "record": "記録",
+      "record_panel": "音声と操作を記録",
+      "stop": "記録を停止",
+      "stop_with_time": "停止 · {time} / {limit}",
+      "live": "記録中",
+      "discard": "記録を破棄",
+      "discard_confirm": {
+        "title": "この記録を破棄しますか？",
+        "body": "記録が停止し、これまでに記録した内容が削除されます。この操作は元に戻せません。",
+        "cancel": "記録を続ける",
+        "confirm": "破棄"
+      },
+      "starting": "開始しています…",
+      "transcribing": "文字起こし中…",
+      "downloading": "音声モデルをダウンロード中… {percent}%",
+      "default_mic": "システムの既定のマイク",
+      "tooltip_idle": "AIアシスタントのために、話した内容と操作を最長{minutes}分間記録します。システムの既定のマイクを使用します。別のマイクを使うには、システムのサウンド設定で入力デバイスを変更してください。",
+      "tooltip_live": "{mic}から記録しています。{minutes}分後に自動で停止します。別のマイクを使うには、システムのサウンド設定で入力デバイスを変更して、もう一度記録してください。",
+      "error": "記録できませんでした：{message}",
+      "no_transcript": "音声を文字起こしできませんでした。行った操作はすべて記録に残っています。",
+      "limit_reached": "{minutes}分の上限に達したため、記録を停止しました。文字起こしが終わりしだい送信されます。",
+      "consent": {
+        "title": "AIアシスタント用にセッションを記録",
+        "intro": "作業しながら話しかけてください。Creator Hubが音声とエディターでの操作を一緒に記録し、AIアシスタントが状況に沿って指示を理解できるようにします。たとえば、エンティティを指しながら「これを削除して」と言えば、何を指しているのかがアシスタントに正確に伝わります。",
+        "what_title": "何が記録されますか？",
+        "what": "音声、マウスの動き、クリック、選択、ホバー、メニュー、検索、編集など、エディターでの操作。",
+        "local_title": "データはお使いのコンピューターに残ります",
+        "local": "記録は<b>記録</b>ボタンがオンの間だけ行われます。プロジェクトまたはCreator Hubを閉じると、すぐに停止します。",
+        "stored": "音声、操作ログ、文字起こしはお使いのコンピューターに残ります。記録を送信すると、文字起こしと操作ログだけがAIプロバイダーに共有されます。音声は共有されません。",
+        "first_title": "初めて記録する前に",
+        "download": "Creator Hubが音声認識モデル（約{size} MB）をダウンロードします。",
+        "microphone": "記録にはシステムの既定のマイクを使用します。マイクはシステムのサウンド設定で変更できます。",
+        "cancel": "キャンセル",
+        "accept": "了解"
+      },
+      "microphone_lost": "マイクの接続が切れたため、記録を停止しました。文字起こしが終わりしだい送信されます。",
+      "record_tooltip": "音声と操作を記録",
+      "send": "停止して送信"
+    }
+  },
+  "scene_list": {
+    "my_scenes": "マイシーン",
+    "import_scene": "シーンをインポート",
+    "templates": "テンプレート",
+    "sort_by": "並べ替え",
+    "project_actions": {
+      "delete_project": "マイシーンから削除",
+      "duplicate_project": "複製",
+      "open_folder": "フォルダの場所を開く",
+      "rename_folder": "フォルダ名を変更",
+      "view_deployments": "デプロイを表示"
+    },
+    "no_scenes": {
+      "title": "最初のシーンを作成しましょう",
+      "description": "創造力を解き放ちましょう。LANDやワールドのシーンを作り、コミュニティと共有しましょう。<a>シーンの作成について詳しく見る</a>"
+    },
+    "sort": {
+      "name": "名前",
+      "newest": "新しい順",
+      "size": "サイズ"
+    },
+    "results": "{count}件のシーン",
+    "parcel_count": "{parcels}区画",
+    "loading": "読み込み中…",
+    "badges": {
+      "published": "公開済み"
+    }
+  },
+  "optimize": {
+    "title": "モデルを最適化",
+    "subtitle": "テクスチャの圧縮と重複除去、メッシュの整理によって、シーンのGLBを小さくします。元のファイルはバックアップされるため、復元できます。",
+    "docs_link": "各オプションの仕組み",
+    "consent": {
+      "blurb": "最適化はすべて、オープンソースのツールを使ってお使いのコンピューター上で行われます。ツールは初めて続行するときにnpmからダウンロードされ、バージョンは固定で、アプリのデータフォルダに保存されます。モデルがコンピューターの外に送信されることはありません。",
+      "show_tools": "{count}個のオープンソースツールを表示",
+      "hide_tools": "ツール一覧を非表示",
+      "dont_show_again": "今後表示しない",
+      "npm": "npm",
+      "source": "ソース",
+      "note": "元のモデルはバックアップされ、いつでも復元できます。",
+      "download": "約{size} MBを今からダウンロードします。",
+      "continue": "続行",
+      "cancel": "キャンセル",
+      "purpose": {
+        "sharp": "テクスチャのサイズ変更、再エンコード、可逆圧縮を行います。",
+        "gltf": "GLBの読み書きと、メッシュの整理を行います。",
+        "meshopt": "メッシュの並べ替えとMeshoptコーデック。"
+      }
+    },
+    "tools": {
+      "installing_blurb": "最適化ツールを準備しています。この処理は初回のみです。",
+      "installing": "最適化ツールをダウンロード中…",
+      "failed": "最適化ツールをダウンロードできませんでした：{message}",
+      "retry": "再試行"
+    },
+    "select_project": "シーンを選択",
+    "no_projects": "シーンが見つかりません。まずシーンを作成またはインポートしてください。",
+    "scan": {
+      "glbs": "{count}個のモデル",
+      "size": "合計サイズ：{size}（モデル{models} + テクスチャ{textures}）",
+      "textures": "埋め込みテクスチャ{embedded}個 · 外部テクスチャ{external}個",
+      "last_optimized": "{date}に最適化済み · 元のファイルに戻せます",
+      "empty": "このシーンには最適化できるGLBモデルがありません。"
+    },
+    "options": {
+      "title": "最適化",
+      "mesh": {
+        "title": "メッシュ",
+        "enabled": "メッシュを最適化（結合、並べ替え、整理）",
+        "enabled_tip": "可逆の整理処理：重複する頂点の結合（weld）、GPUキャッシュ効率のためのインデックスの並べ替え、未使用・重複データの削除、単色テクスチャのマテリアルカラーへの統合を行います。出力はすべてのランタイムで読み込めます。"
+      },
+      "textures": {
+        "title": "テクスチャ",
+        "compress": "テクスチャを圧縮・リサイズ",
+        "compress_tip": "各テクスチャを種類ごとの最大サイズに縮小し、再エンコードします。PNGは可逆で再圧縮されます（画質の劣化なし）。JPEG/WebPには「品質」スライダーの値が使われます。",
+        "dedup": "重複テクスチャを削除",
+        "dedup_tip": "ピクセルが同一のテクスチャを検出し（SHA-256）、すべてのモデルが1つの共有コピーを参照するようにします。同じテクスチャを多くのモデルで使い回している場合に最も効果的です。",
+        "externalize": "埋め込みテクスチャをファイルに抽出",
+        "externalize_tip": "テクスチャをGLBからassets/optimized-textures/内の共有ファイルに取り出し、共有テクスチャのダウンロードがモデルごとではなく1回で済むようにします。モデル間の重複除去に必要です。これらのファイルはシーンと一緒にデプロイされます。",
+        "format": "形式",
+        "format_tip": "出力する画像の形式。PNGは可逆です（推奨）。JPEGとWebPはサイズが小さくなりますが非可逆で、「品質」スライダーの値が使われます。",
+        "quality": "品質",
+        "quality_tip": "JPEG/WebPのエンコード品質（1～100）。高いほど細部が残りますが、ファイルサイズは大きくなります。PNGでは無視されます。",
+        "denoise": "ノイズ除去",
+        "sizes": "テクスチャの最大サイズ（px）",
+        "sizes_tip": "テクスチャの種類ごとの最大の高さ（ピクセル）。これより高いものは、縦横比を保って縮小されます。通常、ベースカラーとノーマルマップには、ORMやエミッシブよりも高い解像度が必要です。",
+        "baseColor": "ベースカラー",
+        "normal": "ノーマル",
+        "orm": "ORM",
+        "emissive": "エミッシブ",
+        "other": "その他"
+      }
+    },
+    "run": "最適化",
+    "run_again": "もう一度最適化",
+    "done": "完了",
+    "running": "最適化中…",
+    "revert": "元のファイルに戻す",
+    "reverting": "元のファイルを復元中…",
+    "revert_error": "元のファイルを復元できませんでした：{message}",
+    "result": {
+      "title": "完了",
+      "saved": "{saved}削減（{percent}%）",
+      "before_after": "{before} → {after}（モデル + テクスチャ）",
+      "glbs_changed": "{count}個のモデルを更新",
+      "textures_extracted": "{count}個のテクスチャを抽出",
+      "textures_deduped": "{count}個の重複を削除",
+      "textures_removed": "不要になったテクスチャを{count}個削除（{bytes}）",
+      "unchanged_skipped": "変更なし{unchanged}個 · スキップ{skipped}個",
+      "failed": "{count}個のモデルで失敗しました。モデルごとの詳細を確認してください",
+      "ignored_files": "抽出したテクスチャ{count}個が.dclignoreのパターンに一致するため、デプロイされません。パターンを編集しないと、モデルはこれらのテクスチャなしで読み込まれます：{files}",
+      "up_to_date": "{count}個は最適化済みのため、そのままにしました",
+      "show_details": "モデルごとの詳細を表示",
+      "hide_details": "モデルごとの詳細を非表示",
+      "status": {
+        "optimized": "最適化済み",
+        "unchanged": "変更なし",
+        "skipped": "スキップ",
+        "up_to_date": "すでに最適化済み",
+        "failed": "失敗"
+      }
+    },
+    "error": "最適化に失敗しました：{message}"
+  },
+  "navbar": {
+    "menu": {
+      "home": "ホーム",
+      "scenes": "シーン",
+      "templates": "テンプレート",
+      "collections": "コレクション",
+      "analytics": "分析",
+      "manage": "管理",
+      "earn": "収益",
+      "learn": "学ぶ",
+      "more": "その他"
+    },
+    "earn_not_joined": "収益、未参加",
+    "earn_payout_pending": "収益、支払い設定が未完了",
+    "feedback": "フィードバックを送信",
+    "user_menu": {
+      "sign_in": "サインイン",
+      "sign_out": "サインアウト",
+      "account_tooltip": "アカウント"
+    },
+    "create": {
+      "label": "作成",
+      "options": "作成オプション",
+      "new_scene": "新しいシーン",
+      "import_scene": "シーンをインポート"
+    },
+    "logo_menu": {
+      "main_menu_tooltip": "メインメニュー",
+      "about": "Creator Hubについて",
+      "check_for_updates": "アップデートを確認",
+      "settings": "設定",
+      "report_bug": "問題を報告",
+      "help": {
+        "label": "ヘルプとサポート",
+        "faq": "よくある質問",
+        "contact_support": "サポートに問い合わせ",
+        "discord": "Discord"
+      }
+    }
+  },
+  "modal": {
+    "cancel": "キャンセル",
+    "confirm": "確定",
+    "missing_projects": {
+      "title": "参照ファイルが見つからないシーン",
+      "find": "探す",
+      "discard": "削除",
+      "discard_all": "すべて削除"
+    },
+    "delete_project": {
+      "title": "「マイシーン」から{title}を削除してもよろしいですか？",
+      "files_checkbox": "このシーンのファイルもコンピューターから削除する",
+      "files_warning": "コンピューターからシーンのファイルを削除すると元に戻せず、このシーンには二度とアクセスできなくなります。"
+    },
+    "rename_folder": {
+      "title": "フォルダ名を変更",
+      "field_label": "フォルダ名",
+      "errors": {
+        "invalid_name": "この名前は使用できません。空の名前や、/ \\ : * ? \" < > | などの文字は避けてください。",
+        "name_taken": "同じ名前のフォルダがすでに存在します。",
+        "rename_failed": "フォルダ名を変更できませんでした。もう一度お試しください。"
+      }
+    },
+    "publish_project": {
+      "title": "「{title}」を公開",
+      "select": "シーンをどこにデプロイしますか？",
+      "roles": {
+        "owner": "所有者",
+        "collaborator": "コラボレーター"
+      },
+      "worlds": {
+        "title": "ワールド",
+        "description": "Genesis Cityとは別の、あなただけのバーチャル空間です。NAMEを取得すると手に入ります。",
+        "action": "ワールドに公開",
+        "select_world": {
+          "title": "あなたのワールドに公開",
+          "description": "ワールドを公開するドメインを選択してください。",
+          "domain_type_label": "ドメインの種類",
+          "world_name_label": "ワールド名",
+          "world_name": "ワールド（NAME）",
+          "placeholder": "NAMEを選択",
+          "claim_new_name": "新しいNAMEを取得",
+          "claim_new_ens_domain": "ENSドメインを取得",
+          "actions": {
+            "select_location": "場所を選択",
+            "review": "確認",
+            "publish": "公開",
+            "reset": "リセット",
+            "cancel": "キャンセル",
+            "confirm": "確定",
+            "retry": "再試行"
+          },
+          "ens_providers": {
+            "dcl": "NAME",
+            "ens": "ENSドメイン"
+          },
+          "multi_scene": {
+            "title": "マルチシーンワールド（上級）",
+            "description": "ワールドに複数のシーンを配置できるようにします。ワールド全体のサイズは、公開したワールドのレイアウトによって決まります。",
+            "current_world": "現在のワールド",
+            "scenes_count": "{count}件のシーン"
+          },
+          "location": {
+            "description": "シーンを公開する場所を選択してください。",
+            "parcels_place": "{count}区画の配置先：",
+            "available_parcels_count": "利用可能な区画：{count}",
+            "no_parcels_fit_error": "現在のシーンのサイズは、利用可能な区画に収まりません。"
+          },
+          "confirm_overwrite": {
+            "title": "シーンを上書きしますか？",
+            "description": "ここにシーンを公開すると、選択した区画にあるシーンが丸ごと削除されます。",
+            "scenes_count": "選択した区画には、すでに<b>{count}件のシーン</b>があります：",
+            "scene_title_placeholder": "シーン{index}"
+          },
+          "load_error": "このワールドの詳細を読み込めませんでした。接続を確認して、もう一度お試しください。"
+        },
+        "empty_names": {
+          "title": "利用可能なワールドがありません",
+          "description": "<b>NAMEを所有すると、無料のワールドを1つ入手できます</b>。<br></br>NAME 1つにつき、1つのワールドを利用できます。いくつでも持つことができます。",
+          "action": "新しいNAMEを取得"
+        },
+        "loading_names": {
+          "title": "ワールドを探しています…"
+        },
+        "names_error": {
+          "title": "ワールドを読み込めませんでした",
+          "description": "Decentralandへの接続に問題が発生しました。接続を確認して、もう一度お試しください。",
+          "action": "再試行"
+        }
+      },
+      "land": {
+        "title": "マイLAND",
+        "description": "DecentralandのGenesis Cityマップを構成する区画です。マーケットプレイスで自分の区画を購入またはレンタルできます。",
+        "action": "LANDに公開",
+        "select_parcel": {
+          "select_parcel": "シーンを配置するLANDを選択してください",
+          "place_scene": "シーンを{coords}に配置",
+          "actions": {
+            "publish": "公開",
+            "reset": "リセット"
+          }
+        }
+      },
+      "alternative_servers": {
+        "title": "別のサーバーに公開",
+        "list": "代替サーバー",
+        "options": {
+          "custom_server": "カスタムサーバー"
+        },
+        "custom_server_url": "サーバーURL",
+        "action": {
+          "custom_server": "カスタムサーバーに公開"
+        },
+        "errors": {
+          "url": "無効なURLです"
+        }
+      },
+      "deploy": {
+        "world": "あなたのワールドに公開",
+        "land": "あなたのLANDに公開",
+        "server": "サーバーに公開",
+        "scene_size": "シーンのサイズ：{size}",
+        "loading": "読み込み中…",
+        "error": "エラー",
+        "warning": {
+          "message_replacing_world_content": "よくお読みください：<ul><li>ワールドの既存のコンテンツの全部または一部が、これから公開する新しいコンテンツに置き換えられます。</li></ul>",
+          "checkbox": "今後表示しない",
+          "continue": "続行",
+          "back": "戻る"
+        },
+        "ethereum": {
+          "mainnet": "メインネット",
+          "testnet": "テストネット"
+        },
+        "files": {
+          "count": "{count}個のファイル",
+          "size": "合計サイズ <b>{size}</b>",
+          "size_with_limit": "合計サイズ <b>{size} / {limit}</b>",
+          "checking_limit": "上限を確認中…",
+          "publish": "公開"
+        },
+        "deploying": {
+          "publish": "公開中…",
+          "failed": "公開に失敗しました",
+          "try_again": "もう一度お試しください",
+          "step": {
+            "uploading": "アップロード",
+            "converting": "変換",
+            "unpublishing": "公開停止",
+            "loading": "処理中…",
+            "failed": "エラー"
+          },
+          "progress": {
+            "checking": "アップロードを準備中…",
+            "uploading": "アップロード中：{sent} / {total}",
+            "processing": "公開中…",
+            "batches": "バッチ{completed} / {total}をアップロード済み",
+            "cancel_too_early": "以前のシーンを削除している間はキャンセルできません。しばらくしてからもう一度お試しください。",
+            "cancel_unauthorized": "ここからデプロイをキャンセルできませんでした。停止するにはCreator Hubを終了してください。",
+            "cancel_unsupported": "ここからデプロイをキャンセルするには、このシーンのSDKを更新してください。"
+          },
+          "errors": {
+            "details": "詳細",
+            "code_error": "シーンのコードに1つ以上のエラーがあります。\n修正してから、もう一度お試しください。",
+            "fetch_status": "デプロイ情報を取得できませんでした。\nもう一度お試しください。",
+            "fetch_timeout_error": "デプロイ情報を取得できませんでした。\nインターネット接続を確認して、もう一度お試しください。",
+            "no_internet_connection": "インターネットに接続されていません。\n接続を確認して、もう一度お試しください。",
+            "catalyst": "Catalystノードへのデプロイに失敗しました。\n再試行するか、インターネット接続を確認してください。",
+            "max_retries": "再試行の上限を超えました。\n後でもう一度お試しください。",
+            "not_found": "問題が発生しました。\nもう一度お試しください。",
+            "failed": "問題が発生しました。\nもう一度お試しください。",
+            "invalid_url": "問題が発生しました。\nもう一度お試しください。",
+            "invalid_identity": "本人確認に失敗しました。",
+            "max_file_size_exceeded": "1つ以上のアセットが上限（{maxFileSizeInMb}MB）を超えています。\n大きなファイルを最適化または削除して、もう一度お試しください。",
+            "max_scene_size_exceeded": "シーンが最大許容サイズを超えています。\nアセットの数またはサイズを減らして、もう一度お試しください。",
+            "deploy_state_lost": "デプロイの状況を追跡できなくなりましたが、このまま完了する可能性があります。\nもう一度公開する前に、「管理」セクションでシーンを確認してください。",
+            "deploy_request_timeout": "デプロイは60分以内に完了せず、まだ実行中の可能性があります。\nもう一度公開する前に、「管理」セクションでシーンを確認してください。",
+            "registry_unreachable": "シーンはアップロードされましたが、アセットバンドルサービスが応答しないため、処理状況を確認できません。\nインターネット接続を確認してから、「管理」セクションでシーンを確認してください。",
+            "unknown": "問題が発生しました。\nもう一度お試しください。",
+            "invalid_creator_wallet": "作成者は有効なEthereumウォレットアドレスである必要があります。"
+          },
+          "actions": {
+            "report_issue": "問題を報告",
+            "retry": "再試行",
+            "cancel": "キャンセル",
+            "cancelling": "キャンセル中…"
+          },
+          "redirect": {
+            "sign_in": "{seconds}秒後にサインイン画面に移動します…"
+          }
+        },
+        "success": {
+          "message": "シーンが公開されました",
+          "url": "{target}にジャンプインするためのURL：",
+          "world": "ワールド",
+          "land": "LAND",
+          "jump_in": "ジャンプイン",
+          "world_settings": "ワールド設定",
+          "indexing_note": "シーン自体はすでに公開されています。エクスプローラーのカード（タイトル、説明、サムネイル）は別途インデックスされるため、反映まで数分かかることがあります。"
+        }
+      },
+      "place_continuity": {
+        "title": "シーンのPlacesでの掲載情報が失われます",
+        "land_description": "これらの区画ですでに公開されているシーンは、Placesディレクトリに掲載されています。今回の公開ではベース区画も区画の構成も維持されないため、Decentralandは掲載情報を更新せず、新しいプレイスとして登録します。",
+        "world_merge_description": "この配置はこのワールドの既存のシーン{overlap}件と重なるため、Decentralandは新しいプレイスとして登録し、既存のシーンの掲載情報は無効になります。掲載情報が維持されるのは、既存のシーンをちょうど1件だけ置き換える場合に限られます。",
+        "world_replace_description": "シングルシーンとして公開すると、最初にこのワールドのすべてのシーンが削除されるため、Decentralandは新しいプレイスとして登録し、現在の掲載情報は無効になります。",
+        "consequences_title": "以前の掲載情報に残るもの",
+        "consequences": {
+          "engagement": "いいね、お気に入り、Placesランキングでの順位。",
+          "analytics": "シーンの分析データ。新しい掲載情報はゼロから始まります。",
+          "storage": "マルチプレイヤーサーバーのストレージ内のデータ（消去される可能性があります）。"
+        },
+        "tip": "現在の掲載情報を維持するには、以前と同じベース区画、または同じ区画の構成に公開してください。",
+        "world_tip": "現在の掲載情報を維持するには、このワールドの既存のシーンをちょうど1件だけ置き換えるように配置してください。",
+        "world_replace_tip": "現在の掲載情報を維持するには、戻ってこのワールドの複数シーンをオンにし、置き換えるシーンの上に配置してください。",
+        "cancel": "戻る",
+        "confirm": "このまま公開",
+        "checking": "確認中…"
+      }
+    },
+    "publish_history": {
+      "title": "公開履歴"
+    },
+    "deployment_history": {
+      "title": "デプロイ履歴",
+      "no_deployments": "このプロジェクトのデプロイ履歴はありません。",
+      "world": "ワールド",
+      "land": "LAND",
+      "current": "現在"
+    },
+    "app_settings": {
+      "title": "設定",
+      "tabs": {
+        "general": {
+          "label": "一般"
+        },
+        "scenes": {
+          "label": "シーン"
+        },
+        "editor": {
+          "label": "エディター"
+        },
+        "ai": {
+          "label": "AI"
+        },
+        "experimental": {
+          "label": "試験運用"
+        },
+        "about": {
+          "label": "情報"
+        }
+      },
+      "about": {
+        "title": "Decentraland Creator Hub",
+        "view_changelog": "変更履歴を見る"
+      },
+      "fields": {
+        "language": {
+          "label": "言語"
+        },
+        "scenes_folder": {
+          "label": "シーンフォルダ",
+          "change_button": "フォルダを変更",
+          "reset_button": "リセット",
+          "errors": {
+            "invalid_path": "フォルダが存在しないか、ファイルを保存できません。別のフォルダを選択してください。"
+          }
+        },
+        "scene_editor_dependencies": {
+          "label": "シーンの依存関係",
+          "options": {
+            "auto_update": "すべてのシーンを自動更新",
+            "notify": "新しいバージョンを通知",
+            "do_nothing": "何もしない"
+          }
+        },
+        "code_editor": {
+          "label": "使用するコードエディター",
+          "choose_device": "デバイスから選択…",
+          "placeholder": "既定のエディターを追加または選択",
+          "list": "追加済みのコードエディター",
+          "remove": "{name}を削除",
+          "errors": {
+            "load": "コードエディターを読み込めませんでした",
+            "set": "既定のエディターを設定できませんでした",
+            "invalid_app_extension": "選択したアプリは無効です。有効な.appバンドルを選択してください",
+            "invalid_app_bundle": "アプリバンドルの構造が無効です",
+            "invalid_exe_file": "選択したアプリは無効です。有効な.exeファイルを選択してください",
+            "invalid_executable": "選択したアプリは無効です。実行できるファイルを選択してください",
+            "unknown": "既定のエディターを設定できませんでした"
+          }
+        },
+        "app_warnings": {
+          "label": "アプリの警告",
+          "show_warnings": "カスタムコードを含むシーンをプレビューまたは公開するたびに、警告メッセージを表示する"
+        },
+        "renderer": {
+          "label": "シーンのレンダラー",
+          "toggle": "Bevyレンダラーを使う",
+          "help": "BevyはDecentraland Explorerが使っているレンダラーで、エディターにはプレイヤーが見るとおりにシーンが表示されます。オフにすると、代わりにBabylonレンダラーを使います。変更すると、開いているシーンは再読み込みされます。"
+        },
+        "experimental": {
+          "label": "試験運用機能"
+        },
+        "dcl_one_env": {
+          "toggle": "dcl.devを使う",
+          "help": "Creator Hubを本番環境ではなくdcl.devに接続します。サインイン、NAME、LANDやワールドへの公開、ジャンプインのすべてでdcl.devを使います。再起動後に有効になります。起動オプション--envが指定されている場合は、そちらが優先されます。",
+          "restart_pending": "この変更を適用するには、Creator Hubを再起動してください。",
+          "restart": "今すぐ再起動",
+          "argument_in_use": "このセッションの環境は起動オプション--envで設定されています。このスイッチは、Creator Hubをそのオプションなしで起動すると適用されます。"
+        },
+        "dev_asset_catalog": {
+          "toggle": "開発用アセットCDNを使う",
+          "help": "スマートアイテムを本番環境ではなく開発用CDNから読み込み、プルリクエストからアップロードされたアセットをリリース前にテストできるようにします。変更後は、エディターを再起動してアイテムを追加し直してください。開発ビルド専用です。"
+        },
+        "experimental_terrain": {
+          "toggle": "地形ツール",
+          "help": "シーンエディターのツールバーに、シーンの地面を造形する「地形」ボタンを追加します。地形は通常のモデルとして保存されるため、すべてのDecentralandクライアントで表示されます。変更すると、開いているシーンは再読み込みされます。"
+        },
+        "experimental_levels": {
+          "toggle": "レベル",
+          "help": "シーンエディターにレベルを追加します。部屋、敵、ドアなどを一度グループ化すれば、何度でも配置できます。レベルを変更すると、すべてのコピーに反映されます。コピーは通常のエンティティとして保存されるため、すべてのDecentralandクライアントで表示されます。カスタムアイテムは、すべてのシーンでマイレベルにレベルとして表示されます。変更すると、開いているシーンは再読み込みされます。"
+        },
+        "experimental_blocks": {
+          "toggle": "ブロックツール",
+          "help": "シーンエディターのツールバーに「ブロック」ボタンを追加します。箱、スロープ、階段を描き、面を引っ張って形を変えられます。ブロックは通常のモデルとして保存されるため、すべてのDecentralandクライアントで表示されます。変更すると、開いているシーンは再読み込みされます。"
+        },
+        "dcl_dev_play": {
+          "toggle": "Webプレビューにdcl.dev/playを使う",
+          "help": "Web（Bevy）プレビューを、decentraland.orgの古いバージョンではなくdcl.dev/playで開きます。次に「プレイ」を押したときから適用されます。デバイス上のアプリへのアクセスをブラウザーから求められたら、シーンを読み込めるように許可してください。開発ビルド専用です。"
+        },
+        "ai_assistant": {
+          "label": "AIアシスタントを有効にする",
+          "help": "インストール済みのClaude、Codex、Cursor、Gemini CLIのいずれかを、コンピューターへのフルアクセス（ターミナルで実行するときと同じ権限）で実行します。依頼する内容を信頼できる場合にのみ有効にしてください。"
+        },
+        "mcp_server": {
+          "label": "他のAIアプリによるシーンの編集を許可",
+          "help": "Claude CodeやCodexなど、このコンピューターで使っているAIアプリが、開いているシーンを閲覧・変更できるようにします。シーンのフォルダで起動したClaude Codeは自動的に接続します。オフにすると、すぐに切断されます。上のAIアシスタントには、この設定は必要ありません。",
+          "copy": "設定をコピー",
+          "copied": "コピーしました！",
+          "note": "接続できるのはこのコンピューター上のアプリだけです。これらの情報は、Creator Hubを再起動するか、この設定をオフにするたびに変わります。"
+        },
+        "ai_api_key": {
+          "label": "代わりにAPIキーに請求する",
+          "help": "環境変数に設定されたプロバイダーのAPIキー（ANTHROPIC_API_KEY、OPENAI_API_KEY、CURSOR_API_KEY、GEMINI_API_KEYのいずれか）を使います。既定ではオフです。"
+        },
+        "ai_connect": {
+          "title": "接続",
+          "connected": "接続済み",
+          "sign_in": "サインイン",
+          "sign_out": "サインアウト",
+          "sign_out_shared": "このコンピューター上の他のすべての場所（デスクトップアプリ、エディターの拡張機能、ターミナル）でも、{agent}からサインアウトします。",
+          "cancel": "キャンセル",
+          "via_terminal": "ターミナルを使用",
+          "install": "インストール",
+          "sign_in_label": "サインイン",
+          "copy": "コピー"
+        },
+        "ai_sharing": {
+          "label": "Creator Hubの改善のために会話を共有する",
+          "description": "アシスタントへの依頼と返信を、キーや一般的な個人情報をお使いのコンピューター上で削除したうえで、Decentralandに送信します。AIモデルが内容を要約し、アシスタントの改善方法を見つけます。最長180日間保持されます。",
+          "signin": "会話を共有するにはサインインしてください。",
+          "queued_title": "アップロード待ち（{count}）",
+          "queued_empty": "アップロード待ちのものはありません。",
+          "delete": "共有したものをすべて削除",
+          "deleting": "削除中…",
+          "deleted": "{count, plural, other {共有したやり取り#件を削除しました。}}",
+          "delete_failed": "共有した会話を削除できませんでした。接続を確認して、もう一度お試しください。",
+          "viewer_show": "共有した内容を表示",
+          "viewer_hide": "共有した内容を非表示",
+          "viewer_empty": "まだ何も共有していません。",
+          "viewer_failed": "共有した内容を読み込めませんでした。接続を確認して、もう一度お試しください。",
+          "viewer_delete": "このやり取りを削除",
+          "viewer_more": "さらに表示",
+          "delete_confirm": "共有したものをすべて削除してもよろしいですか？この操作は元に戻せません。",
+          "delete_confirm_yes": "すべて削除",
+          "delete_cancel": "キャンセル",
+          "digests_show": "会話から作成された要約を表示",
+          "digests_hide": "要約を非表示",
+          "digests_empty": "要約はまだありません。会話は終了の数時間後に要約されます。",
+          "digests_failed": "要約を読み込めませんでした。接続を確認して、もう一度お試しください。",
+          "digests_more": "さらに表示",
+          "digests_problems": "問題：{kinds}",
+          "digest_outcome": {
+            "achieved": "達成",
+            "partial": "一部達成",
+            "not_achieved": "未達成",
+            "abandoned": "中断",
+            "unclear": "不明"
+          },
+          "digest_friction": {
+            "misunderstood_request": "依頼の誤解",
+            "wrong_sdk_knowledge": "SDKの知識の誤り",
+            "tool_failed": "ツールの失敗",
+            "tool_missing": "ツールの不足",
+            "skill_missing": "スキルの不足",
+            "skill_ignored": "スキルの未使用",
+            "asset_not_found": "アセットが見つからない",
+            "scene_broke": "シーンの破損",
+            "slow_or_stuck": "遅い、または停止",
+            "creator_corrected_agent": "あなたがアシスタントを訂正",
+            "creator_stopped_reply": "あなたが返信を停止",
+            "setup_or_sign_in": "設定またはサインイン",
+            "other": "その他"
+          },
+          "signin_link": "サインイン"
+        }
+      },
+      "actions": {
+        "apply_button": "適用"
+      },
+      "version": {
+        "current": "現在のバージョン：{version}",
+        "new": "新しいバージョン：{version}",
+        "up_to_date": "Creator Hubは最新です。",
+        "label": "バージョン：{version}"
+      },
+      "update": {
+        "applying": "アップデートを適用しています。",
+        "dont_close": "アプリを閉じないでください。",
+        "auto_restart": "アップデート後、Creator Hubは自動的に再起動します。",
+        "downloading_title": "アップデートをダウンロード中",
+        "install": "今すぐインストール",
+        "installing": "インストール中…",
+        "update": "今すぐ更新",
+        "check": "アップデートを確認",
+        "checking": "アップデートを確認中…",
+        "error": "アップデートを確認できませんでした。\n後でもう一度お試しください。",
+        "update_available": "アップデートがあります",
+        "whats_new": "新機能",
+        "bug_fixes": "バグ修正",
+        "timeout": "アップデートの確認がタイムアウトしました。\n接続を確認して、もう一度お試しください。"
+      }
+    },
+    "worlds_storage": {
+      "your_storage": "ストレージ",
+      "total_available_storage": "利用可能なストレージの合計",
+      "mana": "MANA",
+      "mana_earn_storage": "2,000トークン（PolygonまたはEthereum）ごとに100 MBのストレージを獲得できます。",
+      "mana_holdings": "MANAトークンを{owned}保有しているため、{mbs} MBを利用できます。",
+      "mana_buy": "MANAを購入",
+      "lands": "LAND",
+      "lands_earn_storage": "LAND 1つごとに100 MBのストレージを獲得できます。",
+      "lands_holdings": "LANDを{owned}個保有しているため、{mbs} MBを利用できます。",
+      "lands_buy": "LANDを購入",
+      "names": "NAME",
+      "names_earn_storage": "NAME 1つごとに100 MBのストレージを獲得できます。",
+      "names_holdings": "Decentraland NAMEを{owned}個保有しているため、{mbs} MBを利用できます。",
+      "names_buy": "NAMEを購入",
+      "proposal": "これらのストレージ規則は、DAOのガバナンス提案で投票により可決されました。",
+      "learn_more": "詳しく見る"
+    },
+    "create_project": {
+      "title": "プロジェクトを作成",
+      "fields": {
+        "name": "プロジェクト名",
+        "path": "プロジェクトのパス"
+      },
+      "actions": {
+        "create": "作成"
+      },
+      "errors": {
+        "invalid_directory": "そのフォルダのパスは存在しません。フォルダボタンを使って、シーンを保存する既存の場所を選択してください。",
+        "path_exists_or_not_writable": "パスがすでに存在するか、ファイルを保存できません。別のフォルダを選択してください。"
+      }
+    },
+    "install_client": {
+      "title": "ジャンプインするには、まずDecentralandをインストールする必要があります",
+      "download_macos": "macOS版をダウンロード",
+      "download_win": "Windows版をダウンロード",
+      "cancel": "後で"
+    },
+    "warning": {
+      "title": "警告",
+      "message": "このシーンには、実行するまで表示されない可能性のあるコード要素が含まれています",
+      "dont_show_again": "この警告を今後表示しない",
+      "continue": "続行",
+      "cancel": "キャンセル"
+    },
+    "mobile_qr": {
+      "title": "モバイルデバッグセッションに接続",
+      "description": "モバイルデバイスでこのQRコードをスキャンして、シーンをプレビューしてください",
+      "disclaimer": "コンピューターとモバイルデバイスが同じネットワークに接続されている必要があります"
+    },
+    "about": {
+      "title": "情報",
+      "app_name": "Decentraland Creator Hub",
+      "action": "OK"
+    },
+    "close": "閉じる",
+    "report_issue": {
+      "title": "問題を報告",
+      "description": {
+        "label": "どのような問題が発生しましたか？",
+        "placeholder": "何をしていたときに、どのような問題が起きたかを説明してください。",
+        "counter": "{count}/{max}"
+      },
+      "contact": {
+        "label": "ご連絡先（任意）",
+        "hint": "こちらからの連絡をご希望の場合は、Discordのユーザー名またはメールアドレスをご記入ください。",
+        "placeholder": "Discordのユーザー名またはメールアドレス",
+        "discord_invalid": "有効なDiscordのユーザー名を入力してください。",
+        "email_invalid": "有効なメールアドレスを入力してください。"
+      },
+      "logs": {
+        "label": "アプリのログを含める",
+        "hint": "ログにはウォレットアドレスとシーン名が含まれます。"
+      },
+      "help_center": "ヘルプセンターを見る",
+      "send": "送信",
+      "retry": "再試行",
+      "sent_title": "問題の報告を受け付けました",
+      "sent": "Creator Hubの改善にご協力いただきありがとうございます！報告を受け取りました。チームが問題を調査し、修正に取り組みます。",
+      "queued_title": "問題の報告を保存しました",
+      "queued": "報告を保存しました。オンラインに戻りしだい送信します。",
+      "unknown_title": "問題の報告を送信しました",
+      "unknown": "報告を送信しましたが、届いたことをまだ確認できていません。もう一度送信する必要はありません。",
+      "failed_title": "問題が発生しました",
+      "failed": "報告を送信できませんでした。接続を確認して、もう一度お試しください。"
+    }
+  },
+  "popup": {
+    "copied_to_clipboard": "コピーしました！"
+  },
+  "snackbar": {
+    "generic": {
+      "import_scene": "シーンをインポート中…",
+      "import_scene_failed": "シーンをインポートできませんでした",
+      "watchlist_not_saved": "ウォッチリストを保存できませんでした。この変更はアプリを閉じると失われます。",
+      "import_scene_already_imported": "このシーンはすでにインポートされています",
+      "duplicate_scene": "シーンを複製中…",
+      "duplicate_scene_failed": "シーンを複製できませんでした",
+      "delete_scene": "シーンを削除中…",
+      "delete_scene_failed": "シーンを削除できませんでした",
+      "dependencies_updated": "シーンの依存関係を更新しました",
+      "updating_sdk_skills": "最新のAIスキルをインストール中…",
+      "sdk_skills_updated": "AIスキルは最新です",
+      "sdk_skills_update_failed": "AIスキルをインストールできませんでした",
+      "updating_smart_items": "スマートアイテムを更新中…",
+      "smart_items_updated": "{count, plural, other {スマートアイテム#個}}を更新しました",
+      "smart_items_partly_updated": "{count, plural, other {スマートアイテム#個}}を更新しました。{failed, plural, other {#個はダウンロードできず、古いバージョンのままです}}。",
+      "smart_items_up_to_date": "このシーンのスマートアイテムはすでに最新です。",
+      "smart_items_update_failed": "スマートアイテムを更新できませんでした。シーンは何も変更されていません。",
+      "smart_items_half_updated": "スマートアイテムの更新が途中で失敗し、一部のファイルが変更された可能性があります。「元に戻す」を使うか、該当のアイテムを削除して追加し直してください。",
+      "installing_dependencies": "依存関係をインストール中…",
+      "installing_dependencies_failed": "依存関係をインストールできませんでした",
+      "invalid_scenes_folder": "シーンフォルダが無効です。シーンを作成する前に、設定で有効なシーンフォルダを指定してください。",
+      "create_scene_failed": "シーンの作成中にエラーが発生しました。もう一度お試しください。",
+      "run_scene_failed": "プロジェクトを読み込めませんでした。もう一度お試しください。",
+      "preview_scene_failed": "プレビューを開始できませんでした。シーンのコードにエラーがないか確認してください。",
+      "url_copied": "URLをクリップボードにコピーしました",
+      "fetch_managed_projects_failed": "管理しているプロジェクトを取得できませんでした",
+      "fetch_world_settings_failed": "ワールド設定を取得できませんでした。もう一度お試しください。",
+      "update_world_settings_failed": "ワールド設定を更新できませんでした。もう一度お試しください。",
+      "fetch_ens_list_failed": "NAMEの一覧を取得できませんでした",
+      "fetch_land_list_failed": "LANDの一覧を取得できませんでした",
+      "fetch_world_permissions_failed": "ワールドの権限を取得できませんでした。もう一度お試しください。",
+      "fetch_world_scenes_failed": "ワールドのシーンを取得できませんでした。もう一度お試しください。",
+      "unpublish_world_scene_failed": "ワールドでのシーンの公開を停止できませんでした。もう一度お試しください。",
+      "unpublish_world_failed": "ワールドの公開を停止できませんでした。もう一度お試しください。",
+      "update_permissions_failed": "ワールドの権限を更新できませんでした。もう一度お試しください。",
+      "update_invites_failed": "招待の変更の一部を保存できませんでした。保存済みの変更もある可能性があります。もう一度お試しください。",
+      "invites_refused": "ワールドが{count, plural, other {#件の招待}}を受け付けませんでした：{invites}{reason}",
+      "add_permission_failed": "アドレスの権限を追加できませんでした。もう一度お試しください。",
+      "remove_permission_failed": "アドレスの権限を削除できませんでした。もう一度お試しください。",
+      "fetch_parcels_permission_failed": "区画の権限を取得できませんでした。もう一度お試しください。",
+      "add_parcels_permission_failed": "区画の権限を更新できませんでした。もう一度お試しください。",
+      "remove_parcels_permission_failed": "区画の権限を更新できませんでした。もう一度お試しください。",
+      "mobile_qr_failed": "モバイルプレビュー用のQRコードを取得できませんでした"
+    },
+    "missing_projects": {
+      "title": "ファイルが見つからないため、{scenes}件のシーンを読み込めませんでした",
+      "actions": {
+        "view": "表示",
+        "discard_all": "すべて破棄"
+      }
+    },
+    "realm_server_stopped": {
+      "title": "マルチプレイヤーサーバーが停止を繰り返すため、シーンはサーバーなしで実行されています。「再試行」を押すとサーバーが再起動し、エディターが再読み込みされます。",
+      "actions": {
+        "dismiss": "閉じる",
+        "retry": "再試行"
+      }
+    },
+    "external_agent_access": {
+      "title": "このコンピューター上のAIアプリが、開いているシーンの閲覧と変更を求めています。",
+      "actions": {
+        "allow": "許可",
+        "deny": "許可しない"
+      }
+    },
+    "new_dependency_version": {
+      "title": "依存関係の新しいバージョンが見つかりました",
+      "actions": {
+        "update": "更新"
+      }
+    },
+    "outdated_smart_items": {
+      "title": "{count, plural, other {このシーンのスマートアイテム#個が古くなっています。}}",
+      "actions": {
+        "update": "更新"
+      }
+    },
+    "sdk_skills": {
+      "outdated": {
+        "title": "このシーンで使えるAIスキルのアップデートがあります",
+        "action": "更新"
+      },
+      "missing": {
+        "title": "このシーンにはDecentralandのAIスキルがありません",
+        "action": "インストール"
+      }
+    },
+    "deploy": {
+      "pending": {
+        "title": "{title}を公開しています…",
+        "actions": {
+          "view": "表示"
+        }
+      },
+      "success": {
+        "title": "{title}を公開しました",
+        "actions": {
+          "view": "表示"
+        }
+      },
+      "error": {
+        "title": "{title}を公開できませんでした",
+        "actions": {
+          "retry": "再試行"
+        }
+      }
+    }
+  },
+  "option_box": {
+    "learn_more": "詳しく見る"
+  },
+  "tutorials": {
+    "title": "チュートリアル"
+  },
+  "sign_in": {
+    "back": "戻る",
+    "content": {
+      "title": "ブラウザーで続行してください",
+      "body": "サインインを完了するためにブラウザーを開きました。<br></br>完了すると、自動的にここに戻ります。",
+      "reopen": "ブラウザーが開きませんか？<a>もう一度開く</a>か、<b>リンクをコピー</b>してください"
+    },
+    "errors": {
+      "max_attempts": "サインインの試行回数が上限に達しました。後でもう一度お試しください。",
+      "failed": "サインインに失敗しました。もう一度お試しください。",
+      "init_failed": "サインインを開始できませんでした。接続を確認してください。",
+      "identity_not_found": "サインインを完了できませんでした。もう一度サインインしてください。",
+      "identity_expired": "サインインのリクエストの有効期限が切れました。もう一度サインインしてください。",
+      "network_mismatch": "サインインを完了できませんでした。VPNやブラウザーのプライベートリレーを無効にして、もう一度お試しください。",
+      "verifier_mismatch": "別のセッションから開始されたため、サインインを完了できませんでした。もう一度サインインしてください。"
+    }
+  },
+  "more": {
+    "header": {
+      "title": "その他"
+    },
+    "cards": {
+      "create": {
+        "title": "作成",
+        "submit_event": {
+          "title": "イベントを申請",
+          "description": "Decentralandで自分のイベントを開催しましょう。"
+        },
+        "collections": {
+          "title": "コレクション",
+          "description": "ウェアラブルとエモートのコレクションを作成、確認、公開できます。"
+        }
+      },
+      "manage": {
+        "title": "管理",
+        "names": {
+          "title": "NAME",
+          "description": "自分だけの名前を取得して、アバターや区画に割り当てましょう。"
+        },
+        "land": {
+          "title": "LAND",
+          "description": "シーンの公開、Estateの作成、LANDの権限の管理ができます。"
+        }
+      },
+      "open_in_browser": "ブラウザーで開く"
+    }
+  },
+  "templates": {
+    "title": "テンプレートを選択",
+    "results": "{count}件のテンプレート",
+    "actions": {
+      "code": "コードを見る"
+    },
+    "new_scene": {
+      "title": "空のシーン",
+      "description": "ゼロから自分のシーンを作り始めましょう"
+    },
+    "filters": {
+      "title": "絞り込み",
+      "difficulty": {
+        "easy": "初級",
+        "medium": "中級",
+        "hard": "上級"
+      }
+    },
+    "sort": {
+      "title": "並べ替え：",
+      "default": "既定",
+      "newest": "新しい順"
+    }
+  },
+  "learn": {
+    "header": {
+      "title": "学ぶ",
+      "videos": "動画",
+      "docs": "クリエイタードキュメント",
+      "more": "その他"
+    },
+    "see_all": "すべて見る",
+    "videos": {
+      "title": "動画"
+    },
+    "docs": {
+      "title": "クリエイタードキュメント"
+    }
+  },
+  "manage": {
+    "header": {
+      "title": "管理"
+    },
+    "load_more": "さらに読み込む",
+    "search": "検索",
+    "sort_by": "並べ替え",
+    "sort": {
+      "latest": "最終更新",
+      "name": "名前"
+    },
+    "filters": {
+      "all": "すべて",
+      "published": "公開済み",
+      "unpublished": "未公開"
+    },
+    "sign_in": {
+      "title": "こんにちは！",
+      "description": "サインインして、ワールドとLANDの管理を始めましょう。",
+      "action": "サインイン"
+    },
+    "empty_list": {
+      "search": {
+        "title": "結果が見つかりません",
+        "description": "別のキーワードをお試しください。"
+      },
+      "published": {
+        "title": "公開済みのプレイスはありません",
+        "description": "シーンを公開するか、コラボレーターになると、ここに表示されます。"
+      },
+      "unpublished": {
+        "title": "表示できるプレイスはありません",
+        "description": "NAMEをミントするか、コラボレーターになると、ここに表示されます。"
+      },
+      "worlds": {
+        "title": "管理できるワールドはまだありません",
+        "description": "新しいDecentraland <name>NAME</name>をミントするか、<ens>ENSドメイン</ens>を取得すると、ワールドを作ってシーンを公開できます。",
+        "info": "Decentralandのワールドは、交流やイベントの開催、制作を楽しめる、あなただけの3D空間です。必要なのはDecentraland NAMEだけです。",
+        "info_label": "ワールドとは？"
+      },
+      "lands": {
+        "title": "管理できるLANDはまだありません",
+        "description": "シーンを公開するには、LANDをレンタルまたは購入してください。",
+        "info": "LANDは非代替性トークンです。その座標と所有者の記録、そして所有者がLANDで提供したいコンテンツを記述・エンコードするコンテンツ記述ファイルまたは区画マニフェストへの参照を含みます。",
+        "info_label": "LANDとは？"
+      }
+    },
+    "actions": {
+      "view_scenes": "シーンを見る",
+      "mint_name": "新しいNAMEをミント",
+      "rent_or_buy_land": "LANDをレンタル・購入"
+    },
+    "worlds_storage": {
+      "used": "使用容量",
+      "description": "ストレージの合計は、MANA、LAND、NAMEの保有量に基づいて計算されます。",
+      "link": "詳細を見る →",
+      "usage": "<b>{used}</b> / {max} MB",
+      "info_label": "使用容量について"
+    },
+    "cards": {
+      "roles": {
+        "collaborator": "コラボレーター",
+        "tenant": "借主"
+      },
+      "menu": {
+        "jump_in": "ジャンプイン",
+        "copy_url": "URLをコピー",
+        "view_storage": "ストレージを見る",
+        "unpublish": "公開停止",
+        "create_event": "イベントを作成",
+        "transfer": "譲渡"
+      },
+      "no_scene": {
+        "title": "公開中のシーンなし",
+        "view_scenes": "シーンを見る"
+      },
+      "land": {
+        "lands_count": "{count, plural, other {LAND #件}}",
+        "parcel_name": "区画 {coords}",
+        "estate_name": "Estate {id}"
+      },
+      "scenes_count": "{count, plural, other {#件のシーン}}"
+    },
+    "unpublish_world_confirmation": {
+      "title": "<b>{worldName}</b>の公開を停止しますか？"
+    },
+    "view": "表示",
+    "tabs": {
+      "worlds": "ワールド",
+      "lands": "LAND"
+    },
+    "read_more": "続きを読む →",
+    "errors": {
+      "fetch": {
+        "title": "問題が発生しました。",
+        "description": "もう一度お試しください。",
+        "retry": "再試行"
+      }
+    }
+  },
+  "menu": {
+    "options_for": "{name}のオプション"
+  },
+  "recipient": {
+    "label": "ウォレットアドレスまたはNAME",
+    "placeholder": "0x… または name.dcl.eth",
+    "errors": {
+      "invalid": "ウォレットアドレスまたはNAMEを入力してください。",
+      "not_found": "このNAMEは存在しません。",
+      "self_transfer": "自分自身には譲渡できません。",
+      "self_add": "自分自身は追加できません。"
+    }
+  },
+  "tx": {
+    "waiting_signature": "ブラウザーでこのトランザクションを承認してください。",
+    "pending": "トランザクションを送信しました。承認を待っています…",
+    "view_explorer": "Etherscanで見る",
+    "not_confirmed": "まだ承認されていません。数分かかることがあります。後でもう一度確認してください。",
+    "rejected": "ブラウザーでリクエストを拒否しました。",
+    "expired": "署名される前にリクエストの有効期限が切れました。",
+    "failed": "トランザクションに失敗しました。",
+    "try_again": "再試行",
+    "continue": "続行",
+    "step": "ステップ{n} / {total}",
+    "done": {
+      "transfer": "LANDを譲渡しました。",
+      "details": "詳細を保存しました。",
+      "domain_set": "ドメイン名を設定しました。",
+      "domain_removed": "ドメイン名を削除しました。",
+      "collaborator_added": "コラボレーターを追加しました。",
+      "collaborator_replaced": "コラボレーターを置き換えました。",
+      "collaborator_removed": "コラボレーターを削除しました。",
+      "collaborators_removed": "コラボレーターを削除しました。",
+      "parcels_updated": "区画を更新しました。",
+      "manager_added": "マネージャーを追加しました。",
+      "manager_removed": "マネージャーを削除しました。"
+    }
+  },
+  "land_transfer": {
+    "title": "LANDを譲渡",
+    "body": "<b>{name}</b>を譲渡しようとしています。この操作は取り消せないため、アドレスをよく確認してください。",
+    "confirm": "LANDを譲渡"
+  },
+  "unpublish_scene": {
+    "title": "シーンの公開を停止",
+    "title_many": "シーンの公開を停止",
+    "body": "{land}での<b>{scene}</b>の公開を停止してもよろしいですか？",
+    "body_many": "{land}での{count}件のシーンの公開を停止してもよろしいですか？",
+    "confirm": "公開停止",
+    "confirm_many": "{count}件のシーンを公開停止",
+    "progress": "公開を停止中… {done} / {count}",
+    "error": "{scene}の公開を停止できませんでした。もう一度お試しください。",
+    "done": "シーンの公開を停止しました。",
+    "done_many": "{count}件のシーンの公開を停止しました。"
+  },
+  "title": {
+    "back": "戻る"
+  },
+  "land_detail": {
+    "title": "管理 - {name}",
+    "role": "役割",
+    "owner": "所有者",
+    "tabs": {
+      "details": "詳細",
+      "scenes": "シーン",
+      "collaborators": "コラボレーター",
+      "managers": "マネージャー"
+    },
+    "not_found": "このLANDは一覧にもうありません。",
+    "back_to_manage": "管理に戻る",
+    "save": "保存",
+    "details": {
+      "name": "LAND名",
+      "name_placeholder": "ここに入力",
+      "description": "説明",
+      "description_placeholder": "LANDの説明をここに入力",
+      "name_required": "名前を入力してください。",
+      "counter": "{count}/{max}",
+      "too_long": "{max}文字以内で入力してください。",
+      "save_title": "詳細を保存",
+      "save_body": "新しい名前と説明をブロックチェーンに保存しますか？",
+      "domain": "ドメイン名",
+      "domain_help": "Decentraland NAMEを使って、LANDのカスタムリンクを作成できます。",
+      "domain_placeholder": "NAMEを選択",
+      "claim_name": "NAMEを取得",
+      "domain_used": "{target}で使用中",
+      "domain_change": "ドメイン名を変更",
+      "domain_remove": "リンクを解除",
+      "domain_set_title": "ドメイン名を設定",
+      "domain_set_body": "<b>{name}</b>を{land}にリンクしますか？",
+      "domain_remove_title": "ドメイン名を削除",
+      "domain_remove_body": "<b>{name}</b>と{land}のリンクを解除しますか？",
+      "domain_step_resolver": "NAMEを設定",
+      "domain_step_link": "LANDにリンク"
+    },
+    "scenes": {
+      "columns": {
+        "name": "名前",
+        "parcels": "区画",
+        "location": "場所",
+        "last_updated": "最終更新",
+        "published_by": "公開者"
+      },
+      "select_all": "すべてのシーンを選択",
+      "select": "{scene}を選択",
+      "selected": "{count}件選択中",
+      "unpublish_selected": "選択したシーンを公開停止",
+      "download": "{scene}をダウンロード",
+      "unpublish": "{scene}の公開を停止",
+      "empty": "このLANDで公開中のシーンはありません。"
+    },
+    "download": {
+      "title": "{scene}をダウンロードしますか？",
+      "body": "Creator Hubで開けるプロジェクトをダウンロードします。公開済みのシーンからカスタムコードを復元できるとは限りません。フォルダ内のRECOVERY.mdを確認してください。",
+      "confirm": "ダウンロード",
+      "progress": "ダウンロード中… {done}/{total}",
+      "done_self_contained": "シーンをダウンロードしました。",
+      "done_partial": "シーンをダウンロードしました。一部のコードは復元できませんでした。RECOVERY.mdをご覧ください。",
+      "done_none": "シーンをソースコードなしでダウンロードしました。RECOVERY.mdをご覧ください。",
+      "error": "{scene}をダウンロードできませんでした。もう一度お試しください。",
+      "cancel": "{scene}のダウンロードをキャンセル"
+    },
+    "collaborators": {
+      "description": "コラボレーターは、このLANDにシーンを公開できます。",
+      "count": "コラボレーター：{count}",
+      "add": "追加",
+      "all_parcels": "すべての区画",
+      "permissions_column": "デプロイ権限の範囲",
+      "n_parcels": "{count, plural, other {#区画}}",
+      "custom_parcels": "区画を指定…",
+      "select_all": "すべてのコラボレーターを選択",
+      "select": "{name}を選択",
+      "remove_label": "{name}を削除",
+      "parcels_label": "{name}の区画",
+      "selected": "{count}件選択中",
+      "remove_selected": "選択したものを削除",
+      "add_title": "コラボレーターを追加",
+      "add_body": "<b>{name}</b>は{land}にシーンを公開できるようになります。",
+      "replace_title": "コラボレーターを置き換え",
+      "replace_body": "このLANDのコラボレーターが<b>{current}</b>から<b>{new}</b>に置き換わります。",
+      "replace_confirm": "置き換え",
+      "remove_title": "{name}を削除しますか？",
+      "remove_body": "削除すると、このLANDに公開できなくなります。",
+      "remove_confirm": "削除",
+      "remove_many_title": "{count}人のコラボレーターを削除しますか？",
+      "parcels_body": "<b>{name}</b>は{count, plural, other {#区画}}に公開します。",
+      "empty": "コラボレーターはまだいません"
+    },
+    "managers": {
+      "description": "マネージャーは、このLANDだけでなく、あなたのすべてのLANDで、シーンの公開やコラボレーターの追加・削除ができます。",
+      "count": "マネージャー：{count}",
+      "empty": "マネージャーはまだいません",
+      "add_title": "マネージャーを追加",
+      "add_body": "<b>{name}</b>は、あなたのすべてのLANDでシーンの公開とコラボレーターの管理ができるようになります。",
+      "remove_title": "{name}を削除しますか？",
+      "remove_body": "削除すると、あなたのLANDを管理できなくなります。",
+      "step_land": "LAND",
+      "step_estates": "Estate",
+      "land_only": "管理できるのはLANDのみです。Estateも含めるには、もう一度追加してください。",
+      "estate_only": "管理できるのはEstateのみです。LANDも含めるには、もう一度追加してください。"
+    }
+  },
+  "world_detail": {
+    "tabs": {
+      "details": "詳細",
+      "scenes": "シーン",
+      "settings": "設定",
+      "collaborators": "コラボレーター"
+    },
+    "owner_you": "{name}（あなた）",
+    "not_found": "このワールドは一覧にもうありません。",
+    "details": {
+      "name": "ワールド名",
+      "description_placeholder": "ワールドの説明をここに入力",
+      "length": "{min}～{max}文字で入力してください。",
+      "thumbnail_hint": "PNGまたはJPG | 1920x1080（16:9） | 最大1 MB",
+      "thumbnail_too_large": "この画像は1 MBを超えています。より小さい画像を選択してください。",
+      "change_thumbnail": "サムネイルを変更",
+      "saved": "変更を保存しました",
+      "categories": "カテゴリー",
+      "description": "説明",
+      "no_image": "画像が未設定です",
+      "thumbnail": "サムネイル",
+      "categories_options": {
+        "art": "🎨 アート",
+        "game": "🕹️ ゲーム",
+        "casino": "🃏 カジノ",
+        "social": "👥 ソーシャル",
+        "music": "🎶 音楽",
+        "fashion": "👠 ファッション",
+        "crypto": "🪙 暗号資産",
+        "education": "📚 教育",
+        "shop": "🛍️ ショップ",
+        "business": "🏢 ビジネス",
+        "sports": "🏅 スポーツ"
+      }
+    },
+    "scenes": {
+      "parcels_shape": "{w}×{h}区画",
+      "used": "{size}使用中",
+      "manage_storage": "ストレージを管理",
+      "last_scene": "これは{world}の最後のシーンです。公開を停止すると、ワールドはオフラインになり、スポーン座標が消去されます。タイトル、説明、サムネイル、その他の設定は残ります。",
+      "empty": "このワールドで公開中のシーンはありません。",
+      "empty_filtered": "あなたの区画にはまだシーンがありません。",
+      "multi_scene_info": "マルチシーンワールドについて",
+      "multi_scene_description": "ワールドに複数のシーンを配置できるようにします。\nワールド全体のサイズは、公開したワールドのレイアウトによって決まります。",
+      "multi_scene_title": "マルチシーンワールド",
+      "world_map": "ワールドマップ"
+    },
+    "settings": {
+      "spawn": "スポーン座標",
+      "skybox": "昼夜の時刻（スカイボックス）",
+      "skybox_auto": "自動（Decentraland時間）",
+      "skybox_slider": "昼夜の時刻",
+      "discoverable": "Placesに表示する",
+      "access": {
+        "invitation_only": "招待制",
+        "password_protected": "パスワード保護",
+        "invitation_only_description": "許可リストに登録されたユーザーとコミュニティが参加できます",
+        "password_protected_description": "パスワードを知っている人なら誰でも参加できます",
+        "tab_user": "ウォレットを追加",
+        "tab_community": "コミュニティを追加",
+        "search": "検索",
+        "csv_browse": "デバイスのファイルを参照してください。",
+        "invited": "招待済み",
+        "invited_empty": "まだ誰も招待していません。",
+        "select_all": "招待済みをすべて選択",
+        "select": "{name}を選択",
+        "remove": "{name}を削除",
+        "remove_body": "削除すると、このワールドに参加できなくなります。",
+        "remove_many_title": "{count}件の招待を削除しますか？",
+        "label": "アクセス",
+        "public": "全体公開",
+        "public_description": "誰でもこのワールドにアクセスできます",
+        "change_type_title": "アクセスの種類を変更しますか？",
+        "change_type_warning": "ワールドのアクセスの種類を切り替えると、承認済みアドレスのリストは消去されます。",
+        "continue": "続行",
+        "tab_csv": "CSVをインポート",
+        "csv_drop_text": "CSVファイルをここにドロップするか、",
+        "csv_invalid_count": "無効なアドレス{count}件",
+        "csv_replace": "置き換え"
+      },
+      "password": {
+        "requirements": "パスワードの条件",
+        "min_length": "8文字以上",
+        "min_numbers": "数字を2つ以上含む",
+        "mismatch": "パスワードが一致しません",
+        "show": "パスワードを表示",
+        "hide": "パスワードを非表示",
+        "change_password": "パスワードを変更",
+        "create_title": "新しいパスワードを作成",
+        "change_title": "パスワードを変更",
+        "type_password": "パスワードを入力",
+        "repeat_password": "パスワードを再入力",
+        "info": "パスワードを忘れないように、必ず書き留めておいてください！"
+      },
+      "general": "一般",
+      "single_player": "シングルプレイヤー",
+      "single_player_streaming_note": "シングルプレイヤーモードでは、ライブ配信はできません。"
+    },
+    "collaborators": {
+      "description": "コラボレーターを100人まで追加し、ワールドへのデプロイや配信の権限を管理できます。",
+      "already_added": "このウォレットはすでにコラボレーターです。",
+      "count": "コラボレーター：{count}/100",
+      "stream": "配信",
+      "stream_label": "{name}の配信権限",
+      "remove_one_title": "「{name}」をコラボレーターから削除してもよろしいですか？",
+      "remove_several_title": "選択したコラボレーターをすべて削除してもよろしいですか？",
+      "remove_all_title": "すべてのコラボレーターを削除してもよろしいですか？",
+      "full": "コラボレーターが100人に達しました。",
+      "none": "なし",
+      "stream_open": "このワールドでは誰でも配信できます。",
+      "remove_body": "削除すると、このワールドでのデプロイと配信ができなくなります。"
+    }
+  },
+  "detail_shell": {
+    "unsaved": "保存されていない変更があります。移動する前に保存しますか？",
+    "discard": "破棄"
+  },
+  "parcel_picker": {
+    "title": "区画を更新",
+    "description": "タイルをクリックすると、レイアウトに含めるかどうかを切り替えられます。",
+    "count": "{count}区画を選択中",
+    "map_label": "{name}の区画",
+    "map_instructions": "矢印キーで区画を移動し、SpaceまたはEnterで選択または選択解除します。",
+    "map_role": "区画マップ",
+    "cursor_selected": "区画{x},{y}、選択済み",
+    "cursor_not_selected": "区画{x},{y}、未選択"
+  },
+  "analytics": {
+    "header": {
+      "title": "分析"
+    },
+    "sign_in": {
+      "title": "サインインしてプレイスの分析を見る"
+    },
+    "empty_list": {
+      "title": "分析できるプレイスはまだありません",
+      "description": "シーンを公開して、パフォーマンスの記録を始めましょう。公開されると、プレイスに関する重要なインサイトと指標がここに表示されます。",
+      "search": {
+        "title": "プレイスが見つかりません",
+        "description": "検索に一致するプレイスはありません。別の名前をお試しください。"
+      }
+    },
+    "error": {
+      "title": "プレイスを読み込めませんでした"
+    },
+    "actions": {
+      "export": "分析をエクスポート",
+      "export_unavailable": "分析データの提供が始まると、エクスポートできるようになります"
+    },
+    "detail": {
+      "title": "分析 - {name}",
+      "tabs": {
+        "overview": "概要",
+        "retention": "リテンション",
+        "visits": "訪問",
+        "engagement": "エンゲージメント"
+      },
+      "place": {
+        "access": "アクセス",
+        "private": "非公開",
+        "public": "全体公開",
+        "published_in": "公開先",
+        "last_published_by": "最終公開者",
+        "last_update": "最終更新",
+        "genesis_city": "Genesis City"
+      },
+      "actions": {
+        "create_event": "イベントを作成",
+        "edit_scene": "シーンを編集",
+        "edit_scene_unavailable": "ここからシーンを開く機能は、まだ利用できません",
+        "copy_url": "URLをコピー",
+        "jump_in": "ジャンプイン"
+      },
+      "overview": {
+        "title": "概要",
+        "description": "プレイスの成長、エンゲージメント、ユーザーリテンションの概況です。"
+      },
+      "retention": {
+        "title": "リテンション",
+        "description": "最初のセッションの後に戻ってきたユーザーの割合を把握できます。",
+        "platforms": {
+          "title": "プラットフォーム",
+          "description": "{days}日間の移動平均を、モバイルとデスクトップで比較します。",
+          "tooltips": {
+            "all": "使用したクライアントを問わない、すべての新規ユーザーの7日目リテンション。",
+            "desktop": "デスクトップクライアントから初めて訪問した新規ユーザーの7日目リテンション。",
+            "mobile": "モバイルクライアントから初めて訪問した新規ユーザーの7日目リテンション。"
+          }
+        },
+        "day_3": {
+          "title": "3日目リテンション",
+          "description": "初回訪問から3日以内に戻ってきた新規ユーザーの割合を、モバイルとデスクトップで比較します。",
+          "tooltips": {
+            "all": "使用したクライアントを問わない、すべての新規ユーザーの3日目リテンション。",
+            "desktop": "デスクトップクライアントから初めて訪問した新規ユーザーの3日目リテンション。",
+            "mobile": "モバイルクライアントから初めて訪問した新規ユーザーの3日目リテンション。"
+          }
+        },
+        "day_3_cohort": {
+          "title": "コホート週別の3日目リテンション",
+          "description": "初回訪問後の3日間に1回以上戻ってきた新規ユーザーの割合を、プレイスに初めてジャンプインした週ごとにまとめています。",
+          "benchmark": "3日目の目標 {value}%"
+        },
+        "day_7_cohort": {
+          "title": "コホート週別の7日目リテンション",
+          "description": "初回訪問後の7日間に1回以上戻ってきた新規ユーザーの割合を、プレイスに初めてジャンプインした週ごとにまとめています。",
+          "benchmark": "7日目の目標 {value}%",
+          "settling": {
+            "tooltip": "集計中：このコホートは開始から14日経っていないため、再訪をまだ集計しています。",
+            "caption": "点線：過去14日間のコホート。再訪をまだ集計しています。"
+          }
+        },
+        "churn": {
+          "title": "週間離脱率",
+          "description": "前の週のアクティブユーザーのうち、今週戻ってこなかったユーザーの割合。"
+        }
+      },
+      "visits": {
+        "title": "訪問",
+        "description": "プレイスを訪れたユーザーの数と、そのうちの新規ユーザーとリピーターの数を把握できます。",
+        "unique": {
+          "title": "過去60日間のユニーク訪問数",
+          "footnote": "プラットフォーム間の重複を除いたユニークユーザー数です。デスクトップとモバイルの両方を使う人は、「すべてのプラットフォーム」で1回、各プラットフォームの合計でそれぞれ1回数えられます。"
+        },
+        "weekly_active": {
+          "title": "週間アクティブユーザー",
+          "description": "各週のユニークアクティブユーザー数。"
+        },
+        "flow": {
+          "title": "週間ユーザーフロー",
+          "description": "週間ユーザーの新規、再訪、復帰の移り変わりを追跡します。",
+          "returned": {
+            "label": "再訪ユーザー",
+            "tooltip": "先週訪問し、今週も戻ってきたユーザー。"
+          },
+          "reactivated": {
+            "label": "復帰ユーザー",
+            "tooltip": "訪問しなくなっていたが、今週戻ってきたユーザー。"
+          }
+        }
+      },
+      "engagement": {
+        "title": "エンゲージメント",
+        "description": "ユーザーがプレイスでどのように活動しているかを把握できます。",
+        "minutes": "分",
+        "vs_last_week": "先週比 {value}",
+        "daily": {
+          "title": "1日の平均プレイ時間",
+          "description": "各ユーザーが1日にプレイスに滞在する平均時間。",
+          "chart_title": "週ごとの1日の平均プレイ時間"
+        },
+        "weekly": {
+          "title": "1週間の平均プレイ時間",
+          "description": "各ユーザーが1週間にプレイスに滞在する平均時間。",
+          "chart_title": "ユーザーあたりの1週間の平均プレイ時間"
+        },
+        "social": {
+          "title": "ソーシャル交流",
+          "description": "各週の訪問者のうち、チャットまたはエモートを1回以上使った人の割合。",
+          "totals_title": "ソーシャル交流の週間合計",
+          "rate_title": "訪問者のソーシャル交流率",
+          "messages": {
+            "label": "送信メッセージ",
+            "tooltip": "プレイスで訪問者が送信したチャットメッセージ。"
+          },
+          "emotes": {
+            "label": "エモートの使用",
+            "tooltip": "プレイスで訪問者が使ったエモート。"
+          },
+          "friendships": {
+            "label": "新しいフレンド",
+            "tooltip": "プレイスの訪問者同士で承認されたフレンドリクエスト。"
+          },
+          "engaged": {
+            "label": "交流した訪問者",
+            "tooltip": "各週の訪問者のうち、チャットまたはエモートを1回以上使った人の割合。"
+          }
+        },
+        "playtime": {
+          "title": "プレイ時間の中央値",
+          "description": "各ユーザーが1日にプレイスに滞在する時間の中央値。1日の訪問の半分はこれより長く、半分は短くなります。"
+        },
+        "afk": {
+          "title": "平均AFK時間",
+          "description": "各ユーザーがプレイスで何も操作せずに過ごす平均時間。"
+        }
+      },
+      "platforms": {
+        "all": "すべてのプラットフォーム",
+        "desktop": "デスクトップ",
+        "mobile": "モバイル"
+      },
+      "charts": {
+        "no_data": "この期間のデータはまだありません"
+      },
+      "error": {
+        "title": "このプレイスの分析を読み込めませんでした"
+      },
+      "window": {
+        "title": "期間",
+        "last_30_days": "過去30日間",
+        "last_60_days": "過去60日間"
+      },
+      "not_found": {
+        "title": "シーンが見つかりません",
+        "description": "このシーンは、あなたのアカウントで公開したシーンに含まれていません。"
+      }
+    },
+    "metrics": {
+      "total_visits": {
+        "label": "総訪問数",
+        "tooltip": "プレイスへのすべての訪問。同じユーザーによる再訪も含みます。"
+      },
+      "unique_visits": {
+        "label": "ユニーク訪問数",
+        "tooltip": "プレイスを訪れたユーザーの数。同じユーザーは1回だけ数えます。"
+      },
+      "new_players": {
+        "label": "Decentralandの新規プレイヤー",
+        "tooltip": "Decentralandを初めて利用し、初日の大半をあなたのプレイスで過ごしたウォレット。"
+      },
+      "new_users": {
+        "label": "新規ユーザー",
+        "tooltip": "プレイスを初めて訪れたユーザー。"
+      },
+      "concurrent_users": {
+        "label": "同時接続ユーザー",
+        "tooltip": "プレイスに同時にいるユーザーの平均数。"
+      },
+      "revenue": {
+        "label": "収益",
+        "tooltip": "プレイスで得たMANA。"
+      },
+      "day_3_retention": {
+        "label": "3日目リテンション",
+        "tooltip": "初回訪問から3日以内にプレイスに戻ってきた新規ユーザーの割合。"
+      },
+      "day_7_retention": {
+        "label": "7日目リテンション",
+        "tooltip": "初回訪問から7日以内にプレイスに戻ってきた新規ユーザーの割合。"
+      },
+      "total_playtime": {
+        "label": "総プレイ時間",
+        "tooltip": "ユーザーがプレイスで過ごした時間を、すべての訪問で合計したもの。"
+      },
+      "median_playtime": {
+        "label": "プレイ時間の中央値",
+        "tooltip": "各ユーザーが1日にプレイスに滞在する時間の中央値。1日の訪問の半分はこれより長く、半分は短くなります。"
+      },
+      "afk_time": {
+        "label": "AFK時間",
+        "tooltip": "ユーザーがプレイスで何も操作せずに過ごす平均時間。"
+      },
+      "desktop": {
+        "label": "デスクトップ",
+        "tooltip": "デスクトップクライアントからプレイスを訪れたユーザー。"
+      },
+      "mobile": {
+        "label": "モバイル",
+        "tooltip": "モバイルクライアントからプレイスを訪れたユーザー。"
+      },
+      "peak_concurrent_users": {
+        "label": "最大同時接続ユーザー",
+        "tooltip": "プレイスに同時にいたユーザーの最大数。"
+      }
+    },
+    "list": {
+      "places": "{count}件のプレイス",
+      "search": "検索",
+      "minutes": "{value}分",
+      "pinned": "ウォッチリストに固定済み",
+      "sort": {
+        "title": "並べ替え",
+        "name_asc": "名前（A-Z）",
+        "name_desc": "名前（Z-A）",
+        "most_visits": "訪問数の多い順"
+      },
+      "columns": {
+        "place": "プレイス",
+        "total_visits": "総訪問数",
+        "new_users": "新規ユーザー",
+        "day_7_retention": "D7リテンション",
+        "revenue": "収益",
+        "median_playtime": "プレイ時間の中央値",
+        "concurrent_users": "同時接続ユーザー"
+      },
+      "actions": {
+        "pin_to_watchlist": "ウォッチリストに固定",
+        "unpin_from_watchlist": "ウォッチリストから外す"
+      },
+      "genesis_city": "Genesis City（{coords}）"
+    },
+    "no_data_yet": "データはまだありません",
+    "no_data_yet_description": "最新のエクスポートに、このシーンの数値はありません。最近公開した場合は、次のエクスポートの後にもう一度確認してください。",
+    "exported_at": "{date}時点のデータ"
+  },
+  "connection": {
+    "offline": {
+      "tooltip": "インターネットに接続されていません",
+      "title": "接続なし",
+      "message": "現在オフラインです。インターネットに再接続するまで、一部の機能を利用できない場合があります。",
+      "retry": "接続を再試行",
+      "checking": "確認中…"
+    },
+    "errors": {
+      "NO_INTERNET_CONNECTION": "インターネット接続がありません",
+      "REQUEST_TIMEOUT": "リクエストがタイムアウトしました。接続を確認して、もう一度お試しください。"
+    }
+  },
+  "earn": {
+    "close": "閉じる",
+    "loading": "読み込み中",
+    "landing": {
+      "title_prefix": "収益",
+      "title": "Decentraland Creator Fund",
+      "tagline_signed_in": "体験を作り、プレイヤーを集めて、USDCを獲得しましょう。",
+      "tagline_signed_out": "体験を作り、プレイヤーを集めて、お金を稼ぎましょう。",
+      "description": "<hl>30,000 USDC</hl>を<hl>3サイクル</hl>に分けて配分。サイクル1は<hl>11月15日</hl>開始。",
+      "know_more": "詳しく見る",
+      "features": {
+        "enrolment": {
+          "title": "自動登録",
+          "body": "参加すると、所有する対象シーンが自動的に参加します。"
+        },
+        "cycles": {
+          "title": "15日ごとに報酬",
+          "body": "毎月2回の報酬サイクルがあります。"
+        },
+        "activity": {
+          "title": "アクティビティに応じた報酬",
+          "body": "呼び込んだ新規プレイヤー、プレイ時間、3日目リテンションによって報酬が決まります。"
+        },
+        "payout": {
+          "title": "USDCでの支払い",
+          "body": "各サイクルの終了後14日以内に、選択したウォレットに支払われます。"
+        }
+      },
+      "join": "Creator Fundに参加",
+      "sign_in_to_join": "サインインしてCreator Fundに参加",
+      "read_terms": "規約を読む",
+      "status": {
+        "suspended": "Creator Fundへの参加は停止されています。"
+      }
+    },
+    "terms": {
+      "title": "Creator Fund規約",
+      "updated_line": "最終更新日：{date}",
+      "region": "プログラム規約",
+      "hint": "一番下までスクロールして、規約の全文を確認してください。",
+      "accept_checkbox": "Creator Fundプログラム規約を読み、同意します",
+      "gate_open": "規約に同意できるようになりました",
+      "not_now": "後で",
+      "accept_and_join": "同意して参加",
+      "close": "閉じる",
+      "load_error": "規約を読み込めませんでした。"
+    },
+    "reaccept": {
+      "title": "プログラム規約が更新されました",
+      "subtitle": "引き続き収益を得るには、更新された規約を確認してください。",
+      "accept": "同意"
+    },
+    "checking": {
+      "title": "Decentraland Creator Fund",
+      "body_1": "Creator Fundでのアカウントの状況を確認しています。",
+      "body_2": "数秒かかることがあります。",
+      "progress_label": "参加資格を確認中"
+    },
+    "check_failed": {
+      "title": "アカウントの確認中に問題が発生しました",
+      "body": "問題が解決しない場合は、サポートチーム（{email}）にお問い合わせください"
+    },
+    "not_eligible": {
+      "title": "まだ参加できません",
+      "got_it": "了解",
+      "reasons": {
+        "internal": "FoundationおよびRegenesis Labsのアカウントは、Creator Fundに参加できません。",
+        "suspended": "あなたのアカウントは、Creator Fundへの参加を停止されています。",
+        "excluded": "あなたのアカウントは、Creator Fundの対象外です。",
+        "unknown": "あなたのアカウントは、現在Creator Fundに参加できません。"
+      }
+    },
+    "contact": {
+      "title": "連絡先情報",
+      "body": "この情報は、プログラムの受取人として本人を特定し、Creator Fundへの参加と支払いについて連絡するために必要です。後から変更することはできませんのでご注意ください。",
+      "first_name": "名",
+      "last_name": "姓",
+      "email": "メールアドレス",
+      "first_name_placeholder": "名",
+      "last_name_placeholder": "姓",
+      "email_placeholder": "name@email.com",
+      "invalid_email": "無効なメールアドレスです",
+      "cancel": "キャンセル",
+      "submit": "送信"
+    },
+    "welcome": {
+      "title": "Creator Fundへようこそ",
+      "body": "シーンを準備し、プレイヤーを呼び込んで、USDCの報酬を獲得しましょう。",
+      "lets_go": "始めましょう"
+    },
+    "joined": {
+      "sections": "Creator Fundのセクション",
+      "tabs": {
+        "my_places": "マイプレイス",
+        "leaderboard": "ランキング",
+        "payouts": "支払い",
+        "home": "ホーム",
+        "payouts_pending": "支払い、設定が未完了"
+      },
+      "title_prefix": "収益",
+      "title": "Creator Fund",
+      "beta": "ベータ",
+      "joined_on": "{date}に参加",
+      "more_options": "その他のオプション",
+      "program": "プログラム",
+      "program_rules": "プログラムのルール",
+      "read_terms": "規約を読む",
+      "contact_support": "サポートに問い合わせ",
+      "banner": {
+        "region": "お知らせ"
+      },
+      "setup_banner": {
+        "wallet": {
+          "title": "受取用ウォレットを設定しましょう",
+          "description": "Creator Fundの支払いをUSDCで受け取るウォレットを追加してください。"
+        }
+      },
+      "filter": {
+        "cycle": "サイクル",
+        "current_cycle": "現在のサイクル"
+      },
+      "leaderboard": {
+        "sentence": "このサイクルで支払い額が最も多い上位20件のプレイス",
+        "rank": "順位",
+        "place": "プレイス",
+        "earned": "獲得額",
+        "amount": "{amount} USDC",
+        "rank_label": "{rank}位",
+        "jump_in": "ジャンプイン",
+        "jump_in_label": "{place}にジャンプイン",
+        "empty": "このサイクルの支払いはまだありません。",
+        "error": "ランキングの読み込み中に問題が発生しました。"
+      },
+      "get_ready": {
+        "title": "準備しましょう！",
+        "body": "最初の報酬サイクルは11月15日に始まります。",
+        "body_started": "最初の報酬サイクルは11月15日に始まりました。",
+        "build": {
+          "title": "シーンを作る",
+          "body": "プレイヤーをDecentralandに呼び込む魅力的な体験を作りましょう。<docs>クリエイタードキュメント</docs>と<refs>参考例</refs>でアイデアを探してみてください。"
+        },
+        "name": {
+          "title": "NAMEを取得してシーンを公開する",
+          "body": "ワールドにアクセスできるようにして、プレイヤーを迎える準備を整えましょう。",
+          "link": "NAMEを取得"
+        },
+        "cycle": {
+          "title": "最初のサイクルに備える",
+          "body": "サイクル1は11月15日に始まります。",
+          "body_started": "サイクル1は11月15日に始まりました。"
+        },
+        "community": {
+          "title": "コミュニティに参加する",
+          "body": "他のクリエイターとつながり、作品を共有して、フィードバックをもらいましょう。",
+          "link": "Discordに参加"
+        }
+      },
+      "news": {
+        "title": "ニュース"
+      },
+      "my_places": {
+        "sentence": "プログラムでのあなたのプレイスのパフォーマンス",
+        "last_update": "最終更新：{time}",
+        "status": {
+          "in_program": "参加中",
+          "not_eligible": "対象外",
+          "replaced": "置き換え済み"
+        },
+        "reasons": {
+          "content_policy": "このシーンはコンテンツポリシーを満たしていません。",
+          "excluded": "このシーンはCreator Fundから除外されています。",
+          "not_owner": "このプレイスで収益を得られるのは所有者だけです。あなたはコラボレーターです。",
+          "creator_not_eligible": "あなたのアカウントが対象外のため、このプレイスは参加できません。",
+          "terms_outdated": "参加するには、更新されたプログラム規約に同意してください。",
+          "unknown": "このシーンは現在参加できません。"
+        },
+        "metrics": {
+          "new_players": "獲得した新規プレイヤー",
+          "new_players_info": "Decentralandを初めて利用し、初日の大半をあなたのプレイスで過ごしたウォレット（このサイクルの現時点まで）。",
+          "new_players_info_closed": "このサイクル中にDecentralandを初めて利用し、初日の大半をあなたのプレイスで過ごしたウォレット。",
+          "new_players_info_label": "獲得した新規プレイヤーについて",
+          "d3_retention": "D3リテンション",
+          "d3_retention_info_label": "D3リテンションについて",
+          "playtime": "アクティブプレイ時間",
+          "playtime_info": "このサイクルでこれまでにプレイヤーがあなたのプレイスで過ごした時間（AFKを除く）。",
+          "playtime_info_closed": "このサイクル中にプレイヤーがあなたのプレイスで過ごした時間（AFKを除く）。",
+          "playtime_info_label": "アクティブプレイ時間について",
+          "minutes": "{value}{minutes, plural, other {分}}",
+          "no_data": "データなし"
+        },
+        "empty_body": "シーンを公開すると、現在のサイクルでのパフォーマンスとともにここに表示されます。",
+        "empty_closed_cycle": "このサイクルのプレイスはありません。",
+        "no_scenes": {
+          "title": "最初のシーンを作成して、収益を得ましょう"
+        },
+        "unpublished": {
+          "title": "シーンを公開して、収益を得ましょう",
+          "heading": "未公開のシーン",
+          "parcels": "{parcels, plural, other {#区画}}"
+        },
+        "start_from_template": "テンプレートから始める",
+        "create_scene": "シーンを作成",
+        "error": "プレイスの読み込み中に問題が発生しました。",
+        "replaced_tooltip": "このプレイスは新しいプレイスとして再公開されました。以前の数値は保持されています。"
+      },
+      "payouts": {
+        "wallet": {
+          "title": "受取用ウォレット",
+          "info_label": "受取用ウォレットについて",
+          "info": "デジタルウォレットは、デジタル資産を保管・管理する場所です。Creator FundのUSDC報酬を含む資金を安全に送受信し、記録を確認できます。",
+          "payout_info": "受取用ウォレットは、Creator Fundが報酬を送る先です。報酬は、各サイクルの終了後14日以内に、Ethereum上のUSDC（ERC-20）で送られます。ご自身が管理するウォレットまたは取引所アカウントであれば、どれでも使えます。",
+          "learn_more": "詳しく見る",
+          "copy": "ウォレットアドレスをコピー",
+          "edit": "編集",
+          "add": "ウォレットを追加",
+          "unavailable": "ウォレットを設定するには、メールアドレスを認証してください。",
+          "no_active_place": "ウォレットを設定するには、公開済みのシーンが必要です。",
+          "notify_failed": "この変更をお知らせするメールを送信できなかったため、ウォレットは保存されませんでした。もう一度お試しください。"
+        },
+        "contact": {
+          "title": "連絡先情報",
+          "full_name": "氏名",
+          "email": "メールアドレス",
+          "unverified": "未認証",
+          "verify": "メールアドレスを認証",
+          "unavailable": "メールアドレスを認証するには、公開済みのシーンが必要です"
+        },
+        "table": {
+          "label": "支払い",
+          "cycle": "サイクル",
+          "status": "ステータス",
+          "places": "プレイス",
+          "amount": "金額",
+          "transaction": "トランザクション",
+          "paid": "支払い済み",
+          "processing": "処理中",
+          "not_eligible": "対象外",
+          "not_eligible_tooltip": "このサイクルのアクティビティが、報酬の対象となる水準に達していません。",
+          "included": "ワールドの報酬に含まれます",
+          "included_tooltip": "1つのワールドが得る報酬は1つです。このシーンのアクティビティはその報酬に算入されました。",
+          "usdc": "{amount} USDC",
+          "view_transaction": "トランザクションを見る",
+          "cycle_error": "このサイクルを読み込めませんでした。"
+        },
+        "locked": "受取用ウォレットの設定は11月25日に利用可能になります",
+        "empty": {
+          "title": "報酬への道はここから始まります！",
+          "first_payout": "最初の支払いは、対象となる最初のサイクルが終了した後に行われます。",
+          "processing": "支払いは処理中で、{date}までに支払われます。"
+        },
+        "add": {
+          "title": "受取用ウォレットを追加",
+          "body": "Creator Fundの支払いを、USDCでこのウォレットに送ります。",
+          "submit": "ウォレットを追加"
+        },
+        "change": {
+          "title": "受取用ウォレットを変更",
+          "body": "保存するとすぐに、今後の支払いはこのウォレットに送られます。",
+          "submit": "保存"
+        },
+        "wallet_field": {
+          "label": "ウォレットアドレス",
+          "placeholder": "0x…",
+          "invalid": "無効なウォレットアドレスです。0xで始まる42文字である必要があります。"
+        },
+        "erc20": "このウォレットがEthereum上のUSDC（ERC-20）を受け取れることを確認してください。対応していないウォレットに送られた資金は取り戻せません。",
+        "verify": {
+          "confirm_title": "1. メールアドレスを確認",
+          "confirm_body": "メールアドレスが正しいことを確認してください。このアドレスに認証コードを送信します。",
+          "edit_email": "メールアドレスを編集",
+          "daily_limit": "本日のコードのリクエスト回数が多すぎます。明日もう一度お試しください。",
+          "send_soon": "まもなくこのアドレスにコードを送信できるようになります。",
+          "continue": "続行",
+          "title": "2. 認証コードを入力",
+          "body_sent": "6桁のコードを<b>{email}</b>に送信しました。",
+          "body_instruction": "認証を完了するには、下にコードを入力してください。",
+          "digit": "6桁中{n}桁目",
+          "resend": "コードを再送信",
+          "incorrect": "コードが正しくありません。メールを確認して、もう一度お試しください。",
+          "expired": "このコードは有効期限が切れています。新しいコードを再送信してください。",
+          "back": "戻る",
+          "submit": "認証"
+        },
+        "snackbar": {
+          "wallet_added": "受取用ウォレットを追加しました",
+          "wallet_updated": "受取用ウォレットを更新しました",
+          "email_verified": "メールアドレスを認証しました"
+        },
+        "cancel": "キャンセル",
+        "error": "支払いの読み込み中に問題が発生しました。"
+      }
+    },
+    "errors": {
+      "generic": "問題が発生しました。もう一度お試しください。",
+      "load_status": "Creator Fundの読み込み中に問題が発生しました。",
+      "retry": "再試行"
+    }
+  },
+  "world_atlas": {
+    "world_size": "ワールドのサイズ：{size}"
+  },
+  "error_boundary": {
+    "title": "問題が発生しました",
+    "description": "この画面で予期しないエラーが発生しました。シーンとファイルは無事です。もう一度試すか、ホームに戻ってください。",
+    "modal_description": "このウィンドウで予期しないエラーが発生しました。シーンとファイルは無事です。もう一度試すか、閉じて最初からやり直してください。",
+    "app_description": "Creator Hubで予期しないエラーが発生しました。シーンとファイルは無事です。もう一度試すか、ウィンドウを再読み込みしてください。",
+    "try_again": "再試行",
+    "go_home": "ホームに移動",
+    "close": "閉じる",
+    "reload": "再読み込み"
+  }
+}

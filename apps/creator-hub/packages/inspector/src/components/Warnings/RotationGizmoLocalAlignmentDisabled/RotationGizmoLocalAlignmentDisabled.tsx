@@ -1,4 +1,5 @@
 import React from 'react';
+import { tRich } from '../../../lib/i18n';
 import { Warning } from '../Warning';
 import { useGizmoAlignment } from '../../../hooks/editor/useGizmoAlignment';
 import { useSelectedEntity } from '../../../hooks/sdk/useSelectedEntity';
@@ -16,8 +17,10 @@ const RotationGizmoLocalAlignmentDisabled: React.FC = withSdk(({ sdk }) => {
       <Warning
         title={
           <span>
-            The <b>rotation gizmo</b> can't be aligned to the entity when it's not scaled
-            proportionally
+            {tRich(
+              "The <b>rotation gizmo</b> can't be aligned to the entity when it's not scaled proportionally",
+              { b: text => <b>{text}</b> },
+            )}
           </span>
         }
       />

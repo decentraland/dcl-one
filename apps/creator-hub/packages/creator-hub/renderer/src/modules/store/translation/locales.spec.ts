@@ -1,84 +1,60 @@
-import { TYPE, parse } from '@formatjs/icu-messageformat-parser';
 import { describe, expect, it } from 'vitest';
 
-import en from './locales/en.json';
-import es from './locales/es.json';
-import zh from './locales/zh.json';
+import {
+  TRADITIONAL_CHINESE,
+  changedKeys,
+  toTexts,
+  translationProblem,
+} from '/shared/translation-catalog';
+import { LOCALES } from '/shared/types/translation';
 
-/**
- * `TranslationPath` is derived from `en.json` alone and `TranslationKeys` is a bare
- * `Record<string, string>`, so nothing type-checks the other locales against English.
- * With no `onError` on the `IntlProvider` either, a key missing here does not fall back
- * to English — react-intl renders the id, and the user reads
- * "analytics.detail.window.title" as UI text. This is the only thing that catches it.
+import * as languages from './locales';
+import translatedEnglish from './locales/translated-english.json';
+
+/*
+ * `TranslationPath` comes from `en.json` alone, so nothing type-checks the other languages against
+ * it. react-intl does not fall back to English either: for a missing key it renders the id, and the
+ * user reads "analytics.detail.window.title" as UI text. These tests are the only thing that
+ * catches it.
  */
-const flatten = (
-  value: unknown,
-  prefix = '',
-  out: Record<string, string> = {},
-): Record<string, string> => {
-  if (value && typeof value === 'object') {
-    for (const [key, child] of Object.entries(value)) {
-      flatten(child, prefix ? `${prefix}.${key}` : key, out);
-    }
-  } else {
-    out[prefix] = String(value);
-  }
-  return out;
-};
+const FIX = 'Run `pnpm run translate` in packages/creator-hub (see docs/translations.md)';
 
-/**
- * The argument names a message reads, via react-intl's own parser rather than a brace
- * regex: in `{count, plural, one {scene} other {scenes}}` the only argument is `count`,
- * and the sub-messages are literals a translator is supposed to translate.
- */
-const argumentNames = (message: string): string[] => {
-  const names = new Set<string>();
-
-  const walk = (elements: any[]) => {
-    for (const element of elements) {
-      if (element.type === TYPE.literal || element.type === TYPE.pound) continue;
-      if (element.value) names.add(element.value);
-      if (element.children) walk(element.children);
-      for (const option of Object.values<any>(element.options ?? {})) walk(option.value);
-    }
-  };
-
-  walk(parse(message));
-  return [...names].sort();
-};
-
-const EN = flatten(en);
-const EN_KEYS = Object.keys(EN).sort();
+const EN = toTexts(languages.en);
 
 describe('translation locales', () => {
-  describe.each([
-    ['es', es],
-    ['zh', zh],
-  ])('%s', (_locale, translation) => {
-    const messages = flatten(translation);
-    const keys = Object.keys(messages).sort();
+  describe.each(LOCALES.filter(locale => locale !== 'en'))('%s', locale => {
+    const texts = toTexts(languages[locale]);
 
-    it('should translate every key English defines', () => {
-      expect(EN_KEYS.filter(key => !keys.includes(key))).toEqual([]);
-    });
-
-    it('should not carry keys English no longer defines', () => {
-      expect(keys.filter(key => !EN_KEYS.includes(key))).toEqual([]);
+    it('should have translations of the current English texts', () => {
+      expect(changedKeys(EN, translatedEnglish, locale), FIX).toEqual([]);
     });
 
     /*
-     * A renamed placeholder is silently dropped at format time — the value never
-     * reaches the string. Machine translation renames them readily: "Data as of
-     * {date}" comes back from DeepL as "Datos a fecha de {fecha}".
+     * A renamed placeholder is silently dropped at format time, so its value never reaches the
+     * user. Machine translation renames them readily: "Data as of {date}" can come back as
+     * "Datos a fecha de {fecha}".
      */
-    it('should keep the placeholder names English uses', () => {
-      const renamed = EN_KEYS.filter(
-        key =>
-          key in messages && argumentNames(EN[key]).join() !== argumentNames(messages[key]).join(),
-      );
+    it('should translate every English text and keep its placeholders', () => {
+      const problems = Object.entries(EN)
+        .map(([key, english]) => [key, translationProblem(english, texts[key])])
+        .filter(([, problem]) => problem);
 
-      expect(renamed).toEqual([]);
+      expect(problems, FIX).toEqual([]);
     });
+
+    it('should not carry keys English no longer defines', () => {
+      expect(
+        Object.keys(texts).filter(key => !(key in EN)),
+        FIX,
+      ).toEqual([]);
+    });
+  });
+
+  it('should write Chinese in Simplified characters', () => {
+    const traditional = Object.entries(toTexts(languages.zh)).filter(([, text]) =>
+      TRADITIONAL_CHINESE.test(text),
+    );
+
+    expect(traditional).toEqual([]);
   });
 });

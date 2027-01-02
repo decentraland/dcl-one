@@ -23,6 +23,7 @@ function Grid({
   const gridStyles = {
     width: `${tileSize}%`,
     aspectRatio: '1/1',
+    // untranslated: a style
     border: `${disableEnhancements ? 1 : 2}px solid var(--base-10)`,
     margin: `${disableEnhancements ? 1 : 2}px`,
   };

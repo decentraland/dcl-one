@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo } from 'react';
 import { FiAlertTriangle as WarningIcon } from 'react-icons/fi';
 import { IoGridOutline as SquaresGridIcon } from 'react-icons/io5';
+import { locale, t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 
 import { CrdtMessageType } from '@dcl/ecs';
@@ -28,6 +29,13 @@ import { getSceneLimits } from './utils';
 import './Metrics.css';
 
 const ICON_SIZE = 18;
+const METRIC_NAMES: Record<keyof SceneMetrics, string> = {
+  triangles: t('triangles'),
+  entities: t('entities'),
+  bodies: t('bodies'),
+  materials: t('materials'),
+  textures: t('textures'),
+};
 
 const Metrics = withSdk<WithSdkProps>(({ sdk }) => {
   const ROOT = sdk.engine.RootEntity;
@@ -141,23 +149,27 @@ const Metrics = withSdk<WithSdkProps>(({ sdk }) => {
     const exceeded = Object.keys(limitsExceeded);
     if (exceeded.length > 0) {
       warnings.push(
-        `Your scene has more ${exceeded.join(', ')} than suggested for its size. ` +
-          'These numbers are performance guidelines, not hard limits: the scene still publishes ' +
-          'and nothing is removed from it, but it may run slower for visitors.',
+        t(
+          'Your scene has more {metrics} than suggested for its size. These numbers are performance guidelines, not hard limits: the scene still publishes and nothing is removed from it, but it may run slower for visitors.',
+          { metrics: exceeded.map(key => METRIC_NAMES[key as keyof SceneMetrics]).join(', ') },
+        ),
       );
     }
 
     if (entitiesOutOfBoundaries.length > 0) {
       warnings.push(
-        `${entitiesOutOfBoundaries.length} entit${
-          entitiesOutOfBoundaries.length === 1 ? 'y is' : 'ies are'
-        } out of bounds and may not display correctly in-world.`,
+        t(
+          '{count, plural, one {# entity is} other {# entities are}} out of bounds and may not display correctly in-world.',
+          { count: entitiesOutOfBoundaries.length },
+        ),
       );
     }
 
     if (hasCustomCode) {
       warnings.push(
-        'This scene includes code elements that may only become visible once the scene is running.',
+        t(
+          'This scene includes code elements that may only become visible once the scene is running.',
+        ),
       );
     }
 
@@ -179,7 +191,7 @@ const Metrics = withSdk<WithSdkProps>(({ sdk }) => {
           })}
           title={
             metricsUnavailable
-              ? 'Scene metrics are only available with the Babylon renderer'
+              ? t('Scene metrics are only available with the Babylon renderer')
               : undefined
           }
           onClick={handleToggleMetricsOverlay}
@@ -195,10 +207,13 @@ const Metrics = withSdk<WithSdkProps>(({ sdk }) => {
           ref={overlayRef}
           className="Overlay"
         >
-          <h2 className="Header">Scene Optimization</h2>
-          <div className="Description">Suggested Specs per Parcel</div>
+          <h2 className="Header">{t('Scene Optimization')}</h2>
+          <div className="Description">{t('Suggested Specs per Parcel')}</div>
           <div className="Description">
-            {sceneLayout.parcels.length} Parcels = {sceneLayout.parcels.length * PARCEL_SIZE}
+            {t('{count, plural, one {# Parcel} other {# Parcels}} = {area}', {
+              count: sceneLayout.parcels.length,
+              area: sceneLayout.parcels.length * PARCEL_SIZE,
+            })}
             <div>
               m<sup>2</sup>
             </div>
@@ -209,7 +224,9 @@ const Metrics = withSdk<WithSdkProps>(({ sdk }) => {
                 className="Item"
                 key={key}
               >
-                <div className="Title">{key.toUpperCase()}</div>
+                <div className="Title">
+                  {METRIC_NAMES[key as keyof SceneMetrics].toLocaleUpperCase(locale)}
+                </div>
                 <div className={cx('Description', { LimitExceeded: limitsExceeded[key] })}>
                   <span className="primary">{value}</span>
                   {'/'}
@@ -220,7 +237,7 @@ const Metrics = withSdk<WithSdkProps>(({ sdk }) => {
           </div>
           {warningMessages.length > 0 && (
             <div className="WarningsContainer">
-              <div className="Description">WARNINGS</div>
+              <div className="Description">{t('WARNINGS')}</div>
               {warningMessages.map((message, index) => (
                 <div
                   className="WarningItem"

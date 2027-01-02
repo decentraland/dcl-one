@@ -1,4 +1,5 @@
 import React, { useCallback, useState, useEffect } from 'react';
+import { t } from '../../lib/i18n';
 import { Container } from '../Container';
 import { TextField } from '../ui/TextField';
 import { Button } from '../Button';
@@ -146,7 +147,7 @@ const CreateCustomAsset: React.FC = () => {
           <div className="column">
             <TextField
               size="large"
-              label="Item name"
+              label={t('Item name')}
               autoSelect
               autoFocus
               value={name}
@@ -159,14 +160,14 @@ const CreateCustomAsset: React.FC = () => {
                 size="lg"
                 onClick={handleCreate}
               >
-                Create
+                {t('Create')}
               </Button>
               <Button
                 variant="secondary"
                 size="lg"
                 onClick={handleCancel}
               >
-                Cancel
+                {t('Cancel')}
               </Button>
             </div>
           </div>

@@ -1,12 +1,13 @@
 import React from 'react';
 import { EditorNodeTypePrefab } from '@dcl/one-ui';
 
+import { t } from '../../lib/i18n';
 import type { Level } from '../../lib/sdk/levels';
 import { countCopies, getPartNames } from '../../lib/sdk/levels';
 import { cx } from '../../lib/utils/cx';
 import { LevelPicture } from './LevelPicture';
 import { getMyCard, getShared, useLevels, useMyLevels } from './context';
-import { countOf } from './labels';
+import { countParts } from './labels';
 import { SmallButton } from './SmallButton';
 import { usePlacing } from './usePlacing';
 import { useSceneOverview } from './useOverview';
@@ -19,7 +20,7 @@ function Pane({ name, facts, picture, children }: React.PropsWithChildren<PanePr
   return (
     <aside
       className={cx('PreviewPane', styles.preview)}
-      aria-label={`Preview of ${name}`}
+      aria-label={t('Preview of {name}', { name })}
     >
       {picture}
       <h3
@@ -48,7 +49,7 @@ export function LevelPreview() {
     return (
       <Pane
         name={name}
-        facts="My levels · in all your scenes"
+        facts={t('My levels · in all your scenes')}
         picture={
           <LevelPicture
             src={mine.pictures.get(id)}
@@ -62,7 +63,7 @@ export function LevelPreview() {
             tinted
             onClick={() => void mine.place(id)}
           >
-            Place in scene
+            {t('Place in scene')}
           </SmallButton>
         </div>
       </Pane>
@@ -76,7 +77,7 @@ export function LevelPreview() {
     return (
       <Pane
         name={name}
-        facts={failed ? 'Custom item' : 'My levels'}
+        facts={failed ? t('Custom item') : t('My levels')}
         picture={
           <LevelPicture
             src={mine.pictures.get(id)}
@@ -86,11 +87,11 @@ export function LevelPreview() {
       >
         <p className={styles.previewWarning}>{reason}</p>
         <div className={styles.previewActions}>
-          <SmallButton onClick={() => void mine.retry(id)}>Try again</SmallButton>
+          <SmallButton onClick={() => void mine.retry(id)}>{t('Try again')}</SmallButton>
           {failed ? (
-            <SmallButton onClick={() => void mine.hide(id)}>Hide</SmallButton>
+            <SmallButton onClick={() => void mine.hide(id)}>{t('Hide')}</SmallButton>
           ) : (
-            <SmallButton onClick={() => mine.remove(id)}>Delete</SmallButton>
+            <SmallButton onClick={() => mine.remove(id)}>{t('Delete')}</SmallButton>
           )}
         </div>
       </Pane>
@@ -99,7 +100,7 @@ export function LevelPreview() {
   return (
     <aside className="PreviewPane PreviewPane-empty">
       <EditorNodeTypePrefab aria-hidden />
-      <p>Select a level to see it here.</p>
+      <p>{t('Select a level to see it here.')}</p>
     </aside>
   );
 }
@@ -114,10 +115,10 @@ function ScenePane({ level }: { level: Level }) {
   const shared = myLevels ? getShared(myLevels, id) : null;
   const count = countCopies(overview, id);
   const facts = [
-    countOf(getPartNames(level).length, 'part'),
-    count ? `${count} in scene` : 'Not placed yet',
-    shared === 'same' && 'also in My levels',
-    shared === 'other' && 'different in My levels',
+    countParts(getPartNames(level).length),
+    count ? t('{count} in scene', { count }) : t('Not placed yet'),
+    shared === 'same' && t('also in My levels'),
+    shared === 'other' && t('different in My levels'),
   ];
   return (
     <Pane
@@ -136,7 +137,7 @@ function ScenePane({ level }: { level: Level }) {
             tinted
             onClick={() => levels.tabs?.open(id)}
           >
-            Open
+            {t('Open')}
           </SmallButton>
         )}
         <SmallButton
@@ -153,7 +154,7 @@ function ScenePane({ level }: { level: Level }) {
             disabled={shared === 'unknown'}
             onClick={() => void myLevels.save(id)}
           >
-            {shared === 'other' ? 'Update in My levels' : 'Save to My levels'}
+            {shared === 'other' ? t('Update in My levels') : t('Save to My levels')}
           </SmallButton>
         </div>
       )}

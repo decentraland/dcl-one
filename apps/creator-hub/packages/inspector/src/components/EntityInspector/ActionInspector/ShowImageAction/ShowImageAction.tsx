@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { type ActionPayload, type ActionType } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import { addBasePath } from '../../../../lib/logic/add-base-path';
 import { useAppSelector } from '../../../../redux/hooks';
@@ -115,7 +116,7 @@ const ShowImageAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
   const renderPathInfo = useMemo(
     () => (
       <InfoTooltip
-        text="The image set in Path will be displayed in the UI."
+        text={t('The image set in Path will be displayed in the UI.')}
         position="right center"
       />
     ),
@@ -125,7 +126,7 @@ const ShowImageAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
   const renderTextInfo = useMemo(
     () => (
       <InfoTooltip
-        text="The image can be accompanied by some text."
+        text={t('The image can be accompanied by some text.')}
         position="top center"
       />
     ),
@@ -136,7 +137,11 @@ const ShowImageAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
     <div className="ShowImageActionContainer">
       <Block>
         <FileUploadField
-          label={<>Path {renderPathInfo}</>}
+          label={
+            <>
+              {t('Path')} {renderPathInfo}
+            </>
+          }
           value={payload.src}
           accept={ACCEPTED_FILE_TYPES['image']}
           options={imageOptions}
@@ -146,25 +151,25 @@ const ShowImageAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
           isValidFile={isModel}
         />
       </Block>
-      <Block label="Size">
+      <Block label={t('Size')}>
         <TextField
           autoSelect
-          leftLabel="Height"
+          leftLabel={t('Height')}
           type="number"
           value={payload.height}
           onChange={handleChangeHeight}
         />
         <TextField
           autoSelect
-          leftLabel="Width"
+          leftLabel={t('Width')}
           type="number"
           value={payload.width}
           onChange={handleChangeWidth}
         />
       </Block>
-      <Block label="Align Image">
+      <Block label={t('Align Image')}>
         <Dropdown
-          placeholder="Select an Align Mode"
+          placeholder={t('Select an Align Mode')}
           options={ALIGN_MODES}
           value={payload.align}
           onChange={handleChangeAlign}
@@ -174,9 +179,11 @@ const ShowImageAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
         <RangeField
           label={
             <>
-              Hide After Seconds{' '}
+              {t('Hide After Seconds')}{' '}
               <InfoTooltip
-                text="The image will automatically disappear after the specified number of seconds. Enter 0 to keep the image visible indefinitely."
+                text={t(
+                  'The image will automatically disappear after the specified number of seconds. Enter 0 to keep the image visible indefinitely.',
+                )}
                 type="info"
                 position="top center"
               />
@@ -189,12 +196,16 @@ const ShowImageAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
       </Block>
       <Block>
         <TextArea
-          label={<>Text {renderTextInfo}</>}
+          label={
+            <>
+              {t('Text')} {renderTextInfo}
+            </>
+          }
           value={payload.text}
           onChange={handleChangeText}
         />
       </Block>
-      <Block label="Font Size">
+      <Block label={t('Font Size')}>
         <TextField
           autoSelect
           type="number"

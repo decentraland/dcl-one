@@ -1,6 +1,7 @@
 import type { Entity } from '@dcl/ecs';
 import type { EcsEdit } from '../../types';
 import type { Coords } from '../field';
+import { t } from '../../../i18n';
 import { TerrainField, parcelKey } from '../field';
 import {
   TERRAIN_DIR,
@@ -232,7 +233,7 @@ export function installLoad(shared: Shared): void {
 
   const countUseSoon = () =>
     void countUse().catch(e =>
-      shared.setState({ error: e instanceof Error ? e.message : String(e) }),
+      shared.setState({ error: e instanceof Error ? t(e.message) : String(e) }),
     );
 
   /** Count the triangles of chunks not counted yet, in the engine, then show them. */
@@ -259,7 +260,7 @@ export function installLoad(shared: Shared): void {
     if (shared.field) {
       // Counted in the engine, so opening shows the panel before every chunk is counted.
       void countTriangles().catch(e =>
-        shared.setState({ error: e instanceof Error ? e.message : String(e) }),
+        shared.setState({ error: e instanceof Error ? t(e.message) : String(e) }),
       );
       countUseSoon();
     }
@@ -295,7 +296,7 @@ export function installLoad(shared: Shared): void {
     const bytes = await ctx.files.read(path);
     const { knownFiles } = shared;
     if (!bytes && (knownFiles.has(path) || (expected && knownFiles.size === 0))) {
-      throw new Error(`The terrain file ${path} could not be read. Try again.`);
+      throw new Error(t('The terrain file {path} could not be read. Try again.', { path }));
     }
     return bytes;
   };
@@ -310,7 +311,7 @@ export function installLoad(shared: Shared): void {
         try {
           decodeParcelInto(next, parcel, bytes);
         } catch (e) {
-          problems.push(`${parcelKey(parcel)}: ${e instanceof Error ? e.message : String(e)}`);
+          problems.push(`${parcelKey(parcel)}: ${e instanceof Error ? t(e.message) : String(e)}`);
         }
       }),
     );
@@ -325,7 +326,7 @@ export function installLoad(shared: Shared): void {
     } catch (e) {
       shared.loadFailed = true;
       shared.field = null;
-      shared.setState({ status: 'error', error: e instanceof Error ? e.message : String(e) });
+      shared.setState({ status: 'error', error: e instanceof Error ? t(e.message) : String(e) });
     }
   };
 
@@ -342,7 +343,7 @@ export function installLoad(shared: Shared): void {
   const layerImage = async (layerId: string, image: LayerImage) => {
     const name = 'path' in image ? image.path.split('/').pop()! : image.name;
     const read = 'path' in image ? await ctx.files.read(image.path) : image.bytes;
-    if (!read) throw new Error(`${name} could not be read.`);
+    if (!read) throw new Error(t('{name} could not be read.', { name }));
     // A texture already in the layer folder is used as it is; any other image is copied in,
     // redrawn first when its size or encoding is one a viewer may not show.
     if ('path' in image && isLayerTexturePath(image.path) && !textureProblem(name, read))
@@ -475,7 +476,7 @@ export function installLoad(shared: Shared): void {
           );
         } catch (e) {
           loaded.problems.push(
-            `${parcelKey(parcel)}: ${e instanceof Error ? e.message : String(e)}`,
+            `${parcelKey(parcel)}: ${e instanceof Error ? t(e.message) : String(e)}`,
           );
         }
       }),
@@ -487,7 +488,7 @@ export function installLoad(shared: Shared): void {
       status: 'ready',
       ...common,
       error: loaded.problems.length
-        ? `Some parcels could not be read: ${loaded.problems.join('; ')}`
+        ? t('Some parcels could not be read: {problems}', { problems: loaded.problems.join('; ') })
         : null,
     });
     showLists();

@@ -10,6 +10,7 @@ import {
   GeneralReset,
 } from '@dcl/one-ui';
 
+import { t } from '../../lib/i18n';
 import { ContextMenu } from '../ContexMenu/ContextMenu';
 import type { Shared } from './context';
 import { getShared, useLevels, useMyLevels } from './context';
@@ -50,7 +51,7 @@ export function LevelMenu() {
             className={styles.menuMark}
             aria-hidden
           />
-          Open
+          {t('Open')}
           <kbd className={styles.menuKey}>↵</kbd>
         </Item>
       )}
@@ -73,7 +74,7 @@ export function LevelMenu() {
           size={16}
           aria-hidden
         />
-        Select all copies
+        {t('Select all copies')}
       </Item>
       <Separator />
       <Item
@@ -84,7 +85,7 @@ export function LevelMenu() {
           size={16}
           aria-hidden
         />
-        Rename
+        {t('Rename')}
       </Item>
       <Item
         itemID="duplicate"
@@ -94,7 +95,7 @@ export function LevelMenu() {
           size={16}
           aria-hidden
         />
-        Duplicate
+        {t('Duplicate')}
       </Item>
       {myLevels && (
         <Item
@@ -108,7 +109,7 @@ export function LevelMenu() {
             className={styles.menuMark}
             aria-hidden
           />
-          Save to My levels
+          {t('Save to My levels')}
         </Item>
       )}
       {myLevels && (
@@ -122,7 +123,7 @@ export function LevelMenu() {
             className={styles.menuMark}
             aria-hidden
           />
-          Update in My levels
+          {t('Update in My levels')}
         </Item>
       )}
       {myLevels && (
@@ -135,7 +136,7 @@ export function LevelMenu() {
             size={16}
             aria-hidden
           />
-          Get the version from My levels
+          {t('Get the version from My levels')}
         </Item>
       )}
       <Item
@@ -146,7 +147,7 @@ export function LevelMenu() {
           size={16}
           aria-hidden
         />
-        Delete
+        {t('Delete')}
       </Item>
     </ContextMenu>
   );

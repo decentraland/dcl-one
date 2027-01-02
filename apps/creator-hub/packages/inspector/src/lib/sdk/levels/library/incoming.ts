@@ -1,3 +1,4 @@
+import { t } from '../../../i18n';
 import type { FileSystemInterface } from '../../../data-layer/types';
 import { hashBytes } from '../../../utils/hash';
 import { isOutside } from '../../../utils/path-utils';
@@ -61,7 +62,7 @@ export const createSceneReader =
       return await fs.readFile(path);
     } catch (cause) {
       if (await isFolder(fs, path)) return null;
-      throw new LevelFilesError(`${path} can’t be read. Try again`, { cause });
+      throw new LevelFilesError(t('{path} can’t be read. Try again', { path }), { cause });
     }
   };
 
@@ -80,7 +81,9 @@ async function checkPackages(packages: ReadonlySet<string>, read: ReadFile) {
   for (const name of packages) {
     if (name === SDK_PACKAGE || (await read(`node_modules/${name}/package.json`))) continue;
     if (!Object.hasOwn(await getListed(), name)) {
-      throw new LevelFilesError(`Its code needs the package "${name}", which this scene lacks`);
+      throw new LevelFilesError(
+        t('Its code needs the package "{name}", which this scene lacks', { name }),
+      );
     }
   }
 }

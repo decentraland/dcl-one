@@ -4,6 +4,7 @@ import { useDrop } from 'react-dnd';
 import { NativeTypes } from 'react-dnd-html5-backend';
 import { HiOutlineUpload } from 'react-icons/hi';
 import { GeneralLink, GeneralLocalAssets } from '@dcl/one-ui';
+import { t } from '../../lib/i18n';
 import { cx } from '../../lib/utils/cx';
 
 import { getNode, DropTypesEnum, type LocalAssetDrop } from '../../lib/sdk/drag-drop';
@@ -42,7 +43,9 @@ import './ImportAsset.css';
 /** The heading of the error view: how many of the selected files cannot be imported. */
 function failedToImportMessage(assets: { error?: unknown }[]): string {
   const failed = assets.filter($ => $.error).length;
-  return failed > 1 ? `${failed} assets failed to import` : 'Asset failed to import';
+  return failed > 1
+    ? t('{count} assets failed to import', { count: failed })
+    : t('Asset failed to import');
 }
 
 type NativeFileDrop = { files: File[] };
@@ -142,7 +145,7 @@ const FieldMode: React.FC<
           notifyChange(element.asset.src);
           setInvalidDrop(null);
         } else {
-          setInvalidDrop("This asset can't be used in this field.");
+          setInvalidDrop(t("This asset can't be used in this field."));
         }
       },
       canDrop: (item: LocalAssetDrop | NativeFileDrop, monitor) => {
@@ -294,7 +297,7 @@ const FieldMode: React.FC<
         )}
         {!errorText && unpublished && (
           <Message
-            text="Left out of the published scene: players won't see this file."
+            text={t("Left out of the published scene: players won't see this file.")}
             type={MessageType.WARNING}
           />
         )}
@@ -347,7 +350,11 @@ const WrapperMode = React.forwardRef<InputRef, WrapperModeInternalProps>(
                 <div className="upload-icon">
                   <HiOutlineUpload />
                 </div>
-                <span className="text">Drop {ACCEPTED_FILE_TYPES_STR} files to import them</span>
+                <span className="text">
+                  {t('Drop {ACCEPTED_FILE_TYPES_STR} files to import them', {
+                    ACCEPTED_FILE_TYPES_STR,
+                  })}
+                </span>
               </div>
             </div>,
             document.body,

@@ -2,7 +2,7 @@
   "install": {
     "message": "Instalando Decentraland Creator Hub v{version}",
     "errors": {
-      "moveAppFailed": "Por favor, mueva la aplicación de Creator Hub a la carpeta de aplicaciones y abra la aplicación de Creator Hub desde ella",
+      "moveAppFailed": "Por favor, mueve la aplicación de Creator Hub a la carpeta de aplicaciones y abre la aplicación de Creator Hub desde ella",
       "checkUpdatesFailed": "No se pudieron verificar las actualizaciones",
       "downloadFailed": "No se pudo descargar la actualización",
       "installFailed": "No se pudo instalar la actualización",
@@ -11,19 +11,13 @@
   },
   "home": {
     "header": {
-      "title": "Bienvenido a Decentraland Creator Hub"
+      "title": "Bienvenido a Creator Hub"
     },
     "creator_fund_banner": {
       "title": "Creator Fund: Gana en Decentraland",
       "description": "Atrae jugadores, haz que sigan jugando y cobra en USDC.",
       "cta": "Más información",
       "close": "Cerrar"
-    },
-    "cards": {
-      "sign_in": {
-        "title": "Inicia sesión para publicar tus escenas",
-        "action": "Iniciar sesión"
-      }
     },
     "rows": {
       "my_scenes": {
@@ -39,11 +33,17 @@
         "videos": "Videos",
         "documentation": "Documentación"
       }
+    },
+    "cards": {
+      "sign_in": {
+        "title": "Inicia sesión para publicar tus escenas",
+        "action": "Iniciar sesión"
+      }
     }
   },
   "editor": {
     "loading": {
-      "title": "Preparando tu escena...",
+      "title": "Cargando...",
       "installing": "Instalando dependencias... Puede tardar un momento la primera vez.",
       "failed": {
         "title": "Error al cargar",
@@ -77,9 +77,9 @@
             "desktop": "Cliente de Escritorio",
             "bevy_web": "Web (Bevy)"
           },
-          "debugger": "Abrir la ventana de la Consola durante la previsualización",
+          "debugger": "Abrir consola de depuración",
           "skip_auth_screen": "Omitir la pantalla de autenticación",
-          "open_new_instance": "Abrir multiples clientes",
+          "open_new_instance": "Abrir múltiples instancias",
           "landscape_terrain_enabled": "Habilitar terrenos de vista panorámica",
           "load_raw_gltfs": "Cargar GLTFs sin procesar",
           "landscape_terrain_disabled_by_scene": "El terreno panorámico está oculto por la configuración de esta escena",
@@ -174,7 +174,7 @@
       },
       "setup": {
         "title": "Configura un asistente IA",
-        "description": "El asistente ejecuta una CLI de programación que instalas e inicias sesión. Usa tu propia suscripción, sin clave de API.",
+        "description": "El asistente ejecuta una CLI de programación que tú instalas y en la que inicias sesión. Usa tu propia suscripción, sin clave de API.",
         "install": "Instálalo:",
         "signin": "Inicia sesión:",
         "signin_button": "Iniciar sesión con {provider}",
@@ -192,7 +192,7 @@
         "alt_copy": "Copiar configuración",
         "alt_copied": "Copiado",
         "alt_note": "Solo localhost. La URL y el token cambian cada vez que Creator Hub se reinicia.",
-        "alt_access_off": "Para conectar una, activa “Permitir que otras apps de IA editen tus escenas” en Ajustes → IA.",
+        "alt_access_off": "Para conectar una, activa “Permitir que otras apps de IA editen tus escenas” en Configuración → IA.",
         "install_guide": "Si no funciona, sigue la guía de instalación de {provider}",
         "desktop_detected": "Claude Desktop está instalado, pero el asistente necesita Claude Code, la herramienta de terminal de Anthropic. El inicio de sesión de Desktop no se comparte con ella, así que inicia sesión en Claude Code una vez.",
         "gemini_plan_note": "Gemini CLI ahora solo funciona con una clave de API de Gemini de pago o una licencia de Gemini Code Assist Standard/Enterprise.",
@@ -295,7 +295,7 @@
     },
     "no_scenes": {
       "title": "Crea tu primera escena",
-      "description": "Desata tu creatividad. Comienza a construir escenas para tus tierras y mundos y comparta con la comunidad.<a> Aprenda más sobre cómo crear escenas. </a>"
+      "description": "Desata tu creatividad. Comienza a construir escenas para tus LANDs y Mundos y compártelas con la comunidad. <a>Aprende más sobre cómo crear escenas.</a>"
     },
     "sort": {
       "name": "Nombre",
@@ -359,14 +359,14 @@
         "dedup": "Eliminar texturas duplicadas",
         "dedup_tip": "Encuentra texturas con píxeles idénticos (SHA-256) y hace que todos los modelos apunten a una única copia compartida. El mayor ahorro cuando la misma textura se reutiliza en muchos modelos.",
         "externalize": "Extraer texturas incrustadas a archivos",
-        "externalize_tip": "Saca las texturas del GLB a archivos compartidos en assets/optimized-textures/, para que una textura compartida se descargue una sola vez. Necesario para la deduplicación entre modelos; estos archivos se despliegan con tu escena.",
+        "externalize_tip": "Saca las texturas del GLB a archivos compartidos en assets/optimized-textures/, para que una textura compartida se descargue una sola vez en lugar de una vez por modelo. Necesario para la deduplicación entre modelos; estos archivos se despliegan con tu escena.",
         "format": "Formato",
         "format_tip": "Formato de imagen de salida. PNG es sin pérdida (recomendado). JPEG y WebP son más pequeños pero con pérdida y usan el control de Calidad.",
         "quality": "Calidad",
         "quality_tip": "Calidad de codificación para JPEG/WebP (1–100). Más alto conserva más detalle con mayor tamaño. Se ignora para PNG.",
         "denoise": "Reducción de ruido",
         "sizes": "Tamaños máximos de textura (px)",
-        "sizes_tip": "Altura máxima en píxeles por tipo de textura; lo más grande se reduce proporcionalmente. El color base y los normal maps suelen necesitar más resolución que ORM o emisivo.",
+        "sizes_tip": "Altura máxima en píxeles por tipo de textura; las más altas se reducen proporcionalmente. El color base y los mapas de normales suelen necesitar más resolución que ORM o emisivo.",
         "baseColor": "Color base",
         "normal": "Normal",
         "orm": "ORM",
@@ -417,11 +417,11 @@
       "learn": "Aprender",
       "more": "Más"
     },
-    "earn_not_joined": "EARN, aún no te uniste",
-    "earn_payout_pending": "EARN, configuración de pagos sin terminar",
+    "earn_not_joined": "GANAR, aún no te uniste",
+    "earn_payout_pending": "GANAR, configuración de pagos sin terminar",
     "feedback": "Darnos feedback",
     "user_menu": {
-      "sign_in": "Iniciar Sesión",
+      "sign_in": "Acceder",
       "sign_out": "Cerrar Sesión",
       "account_tooltip": "Cuenta"
     },
@@ -449,13 +449,13 @@
     "cancel": "Cancelar",
     "confirm": "Confirmar",
     "missing_projects": {
-      "title": "Escenas perdidas",
+      "title": "Escenas sin archivos de referencia",
       "find": "Buscar",
-      "discard": "Descartar",
-      "discard_all": "Descartar todas"
+      "discard": "Eliminar",
+      "discard_all": "Eliminar todas"
     },
     "delete_project": {
-      "title": "Estas seguro que quieres eliminar {title} de 'Mis Escenas'?",
+      "title": "¿Estás seguro de que quieres eliminar {title} de 'Mis Escenas'?",
       "files_checkbox": "También eliminar los archivos de la escena de mi computadora",
       "files_warning": "Los archivos de la escena se eliminarán permanentemente de tu computadora, no podrás acceder a esta escena nuevamente."
     },
@@ -469,25 +469,25 @@
       }
     },
     "publish_project": {
-      "title": "Publicar escena \"{title}\"",
+      "title": "Publicar \"{title}\"",
       "select": "Selecciona dónde quieres publicar tu escena",
       "roles": {
         "owner": "Propietario",
         "collaborator": "Colaborador"
       },
       "worlds": {
-        "title": "Worlds",
-        "description": "No se puede encontrar en el mapa de Genesis City. \nHasta 100 usuarios pueden unirse simultáneamente.",
-        "action": "Publicar Mundo",
+        "title": "Mundos",
+        "description": "Tu propio espacio virtual, separado de Genesis City. Consigue el tuyo al obtener un NAME.",
+        "action": "Publicar en un Mundo",
         "select_world": {
           "title": "Publicar en tu Mundo",
           "description": "Elige el dominio donde se publicará tu mundo.",
           "domain_type_label": "Tipo de dominio",
           "world_name_label": "Nombre del mundo",
-          "world_name": "MUNDO (NOMBRE)",
-          "placeholder": "Seleccione un Nombre",
-          "claim_new_name": "Solicitar un nuevo Nombre",
-          "claim_new_ens_domain": "Solicitar un nuevo dominio ENS",
+          "world_name": "MUNDO (NAME)",
+          "placeholder": "Selecciona un NAME",
+          "claim_new_name": "Solicitar un nuevo NAME",
+          "claim_new_ens_domain": "Solicitar un dominio ENS",
           "actions": {
             "select_location": "Seleccionar Ubicación",
             "review": "Revisar",
@@ -498,7 +498,7 @@
             "retry": "Reintentar"
           },
           "ens_providers": {
-            "dcl": "NOMBRE",
+            "dcl": "NAME",
             "ens": "DOMINIO ENS"
           },
           "multi_scene": {
@@ -523,8 +523,8 @@
         },
         "empty_names": {
           "title": "No tienes ningún mundo disponible",
-          "description": "<b>Obtén un mundo gratis cuando tengas un NOMBRE</b>.<br></br>Cada NOMBRE te dará acceso a un mundo. Puedes tener tantos como quieras.",
-          "action": "Solicitar un nuevo Nombre"
+          "description": "<b>Obtén un mundo gratis cuando tengas un NAME</b>.<br></br>Cada NAME te dará acceso a un mundo. Puedes tener tantos como quieras.",
+          "action": "Solicitar un nuevo NAME"
         },
         "loading_names": {
           "title": "Buscando tus mundos..."
@@ -536,11 +536,11 @@
         }
       },
       "land": {
-        "title": "Mi Tierra",
-        "description": "Ubicable en el mapa de Genesis City. \nUsuarios ilimitados pueden unirse simultáneamente.",
-        "action": "Publicar una Tierra",
+        "title": "Mi LAND",
+        "description": "Las parcelas que forman el mapa de Genesis City de Decentraland. Compra o alquila las tuyas en el Marketplace.",
+        "action": "Publicar en LAND",
         "select_parcel": {
-          "select_parcel": "Selecciona la Tierra que hospedara tu Escena",
+          "select_parcel": "Selecciona las LANDs que alojarán tu Escena",
           "place_scene": "Colocando Escena en {coords}",
           "actions": {
             "publish": "Publicar",
@@ -564,13 +564,13 @@
       },
       "deploy": {
         "world": "Publicar en tu Mundo",
-        "land": "Publicar en tu Tierra",
+        "land": "Publicar en tu LAND",
         "server": "Publicar en Servidor",
         "scene_size": "Tamaño de escena: {size}",
         "loading": "Cargando...",
         "error": "Error",
         "warning": {
-          "message_replacing_world_content": "POR FAVOR LEA CUIDADOSAMENTE:<ul><li>El contenido existente en tu Mundo será total o parcialmente reemplazado con el nuevo contenido que estás a punto de publicar.</li></ul>",
+          "message_replacing_world_content": "POR FAVOR LEE CON ATENCIÓN:<ul><li>El contenido existente en tu Mundo será total o parcialmente reemplazado con el nuevo contenido que estás a punto de publicar.</li></ul>",
           "checkbox": "No mostrar de nuevo",
           "continue": "Continuar",
           "back": "Regresar"
@@ -617,9 +617,9 @@
             "not_found": "Algo salió mal.\nPor favor, inténtalo de nuevo.",
             "failed": "Algo salió mal.\nPor favor, inténtalo de nuevo.",
             "invalid_url": "Algo salió mal.\nPor favor, inténtalo de nuevo.",
-            "invalid_identity": "No se pudo validar su identidad.",
+            "invalid_identity": "No se pudo validar tu identidad.",
             "max_file_size_exceeded": "Uno o más activos exceden el límite permitido ({maxFileSizeInMb}MB).\nOptimiza o elimina archivos grandes y vuelve a intentarlo.",
-            "max_scene_size_exceeded": "Tu escena excede el tamaño máximo permitido.\nReducí la cantidad o el tamaño de los assets e intentá de nuevo.",
+            "max_scene_size_exceeded": "Tu escena excede el tamaño máximo permitido.\nReduce la cantidad o el tamaño de los assets e inténtalo de nuevo.",
             "deploy_state_lost": "Se perdió el seguimiento de la publicación, que aún podría completarse.\nRevisa la escena en la sección Gestionar antes de volver a publicar.",
             "deploy_request_timeout": "La publicación no terminó en 60 minutos y aún podría estar en curso.\nRevisa la escena en la sección Gestionar antes de volver a publicar.",
             "registry_unreachable": "Tu escena se subió, pero el servicio de asset bundles no responde, así que no se puede confirmar su procesamiento.\nRevisa tu conexión a internet y luego revisa la escena en la sección Gestionar.",
@@ -640,7 +640,7 @@
           "message": "Tu escena se ha publicado con éxito",
           "url": "La URL para acceder a tu {target} es:",
           "world": "Mundo",
-          "land": "Tierra",
+          "land": "LAND",
           "jump_in": "Entrar",
           "world_settings": "Configuración del Mundo",
           "indexing_note": "La escena ya está publicada. Su tarjeta en el explorador (título, descripción y miniatura) se indexa por separado y puede tardar unos minutos en actualizarse."
@@ -649,8 +649,8 @@
       "place_continuity": {
         "title": "Tu escena perderá su ficha en Places",
         "land_description": "Una escena ya publicada en estas parcelas tiene una ficha en el directorio Places. Esta publicación no conserva ni su parcela base ni su conjunto de parcelas, por lo que Decentraland registrará el resultado como un lugar nuevo en vez de actualizar esa ficha.",
-        "world_merge_description": "Esta ubicación se superpone con {overlap} escenas existentes de este World, por lo que Decentraland la registrará como un lugar nuevo y sus fichas se desactivarán. La ficha solo se conserva cuando la publicación reemplaza exactamente una escena existente.",
-        "world_replace_description": "Publicar como escena única primero elimina todas las escenas de este World, por lo que Decentraland registrará el resultado como un lugar nuevo y las fichas actuales se desactivarán.",
+        "world_merge_description": "Esta ubicación se superpone con {overlap} escenas existentes de este Mundo, por lo que Decentraland la registrará como un lugar nuevo y sus fichas se desactivarán. La ficha solo se conserva cuando la publicación reemplaza exactamente una escena existente.",
+        "world_replace_description": "Publicar como escena única primero elimina todas las escenas de este Mundo, por lo que Decentraland registrará el resultado como un lugar nuevo y las fichas actuales se desactivarán.",
         "consequences_title": "Lo que se queda en la ficha anterior",
         "consequences": {
           "engagement": "Sus me gusta, favoritos y posición en los rankings de Places.",
@@ -658,8 +658,8 @@
           "storage": "Los datos de su almacenamiento del servidor multijugador, que podrían borrarse."
         },
         "tip": "Para conservar la ficha actual, publica en la misma parcela base o en el mismo conjunto de parcelas que antes.",
-        "world_tip": "Para conservar la ficha actual, ubica la escena de modo que reemplace exactamente una escena existente de este World.",
-        "world_replace_tip": "Para conservar la ficha actual, vuelve atrás, activa varias escenas para este World y ubica la escena sobre la que reemplaza.",
+        "world_tip": "Para conservar la ficha actual, ubica la escena de modo que reemplace exactamente una escena existente de este Mundo.",
+        "world_replace_tip": "Para conservar la ficha actual, vuelve atrás, activa varias escenas para este Mundo y ubica la escena sobre la que reemplaza.",
         "cancel": "Volver",
         "confirm": "Publicar de todos modos",
         "checking": "Comprobando…"
@@ -672,12 +672,15 @@
       "title": "Historial de Despliegues",
       "no_deployments": "No hay historial de despliegues disponible para este proyecto.",
       "world": "Mundo",
-      "land": "Tierra",
+      "land": "LAND",
       "current": "Actual"
     },
     "app_settings": {
       "title": "Configuración",
       "tabs": {
+        "general": {
+          "label": "GENERAL"
+        },
         "scenes": {
           "label": "ESCENAS"
         },
@@ -699,6 +702,9 @@
         "view_changelog": "Ver historial de cambios"
       },
       "fields": {
+        "language": {
+          "label": "Idioma"
+        },
         "scenes_folder": {
           "label": "Carpeta de escenas",
           "change_button": "Cambiar carpeta",
@@ -710,8 +716,8 @@
         "scene_editor_dependencies": {
           "label": "Dependencias de las escenas",
           "options": {
-            "auto_update": "Actualizar automáticamente las dependencias",
-            "notify": "Notificarme cuando exista una nueva version",
+            "auto_update": "Actualizar automáticamente todas mis escenas",
+            "notify": "Notificarme cuando haya nuevas versiones",
             "do_nothing": "No hacer nada"
           }
         },
@@ -745,7 +751,7 @@
         },
         "dcl_one_env": {
           "toggle": "Usar dcl.dev",
-          "help": "Ejecuta Creator Hub contra dcl.dev en lugar de producción: el inicio de sesión, tus NAMEs, la publicación en LAND y Worlds, y Jump in usan dcl.dev. Se aplica al reiniciar. Una opción --env al iniciar tiene prioridad.",
+          "help": "Ejecuta Creator Hub contra dcl.dev en lugar de producción: el inicio de sesión, tus NAMEs, la publicación en LAND y Mundos, y Entrar usan dcl.dev. Se aplica al reiniciar. Una opción --env al iniciar tiene prioridad.",
           "restart_pending": "Reinicia Creator Hub para aplicar este cambio.",
           "restart": "Reiniciar ahora",
           "argument_in_use": "Una opción --env al iniciar fija el entorno de esta sesión, así que este interruptor se aplica cuando Creator Hub se inicie sin ella."
@@ -760,7 +766,7 @@
         },
         "experimental_levels": {
           "toggle": "Niveles",
-          "help": "Agrega niveles al editor de escenas: agrupa una sala, un enemigo o una puerta una vez y colócalo muchas veces. Cuando cambias el nivel, todas las copias lo siguen. Las copias se guardan como entidades comunes, así que se ven en todos los clientes de Decentraland. Tus elementos personalizados aparecen ahí como niveles, en «My levels», en todas tus escenas. Las escenas abiertas se recargan al cambiar esto."
+          "help": "Agrega niveles al editor de escenas: agrupa una sala, un enemigo o una puerta una vez y colócalo muchas veces. Cuando cambias el nivel, todas las copias lo siguen. Las copias se guardan como entidades comunes, así que se ven en todos los clientes de Decentraland. Tus elementos personalizados aparecen ahí como niveles, en Mis niveles, en todas tus escenas. Las escenas abiertas se recargan al cambiar esto."
         },
         "experimental_blocks": {
           "toggle": "Herramienta de bloques",
@@ -848,7 +854,7 @@
         }
       },
       "actions": {
-        "apply_button": "Guardar"
+        "apply_button": "Aplicar"
       },
       "version": {
         "current": "Versión actual: {version}",
@@ -874,21 +880,21 @@
       }
     },
     "worlds_storage": {
-      "your_storage": "Su Almacenamiento",
+      "your_storage": "Tu Almacenamiento",
       "total_available_storage": "ALMACENAMIENTO TOTAL DISPONIBLE",
       "mana": "MANA",
-      "mana_earn_storage": "Gana 100 Mb de almacenamiento por cada 2,000 tokens (Polygon o Ethereum).",
-      "mana_holdings": "Tienes {mbs} Mb gracias a tener {owned} MANA.",
+      "mana_earn_storage": "Gana 100 MB de almacenamiento por cada 2,000 tokens (Polygon o Ethereum).",
+      "mana_holdings": "Tienes {mbs} MB gracias a tener {owned} MANA.",
       "mana_buy": "COMPRAR MANA",
       "lands": "LANDs",
-      "lands_earn_storage": "Gana 100 Mb de almacenamiento por cada LAND.",
-      "lands_holdings": "Tienes {mbs} Mb gracias a tener {owned} LANDs.",
+      "lands_earn_storage": "Gana 100 MB de almacenamiento por cada LAND.",
+      "lands_holdings": "Tienes {mbs} MB gracias a tener {owned} LANDs.",
       "lands_buy": "COMPRAR LAND",
       "names": "NAMEs",
-      "names_earn_storage": "Gana 100 Mb de almacenamiento por cada NAME.",
-      "names_holdings": "Tienes {mbs} Mb gracias a tener {owned} NAMEs de Decentraland.",
+      "names_earn_storage": "Gana 100 MB de almacenamiento por cada NAME.",
+      "names_holdings": "Tienes {mbs} MB gracias a tener {owned} NAMEs de Decentraland.",
       "names_buy": "COMPRAR NAME",
-      "proposal": "Estas reglas de almacenamiento fueron votadas y aprobadas en una propuesta de la DAO.",
+      "proposal": "Estas reglas de almacenamiento fueron votadas y aprobadas en una propuesta de gobernanza de la DAO.",
       "learn_more": "APRENDER MÁS"
     },
     "create_project": {
@@ -919,7 +925,7 @@
       "cancel": "Cancelar"
     },
     "mobile_qr": {
-      "title": "Conectar Mobile Debug Session",
+      "title": "Conectar sesión de depuración móvil",
       "description": "Escanea este código QR con tu dispositivo móvil para previsualizar la escena",
       "disclaimer": "Tu computadora y dispositivo móvil deben estar en la misma red"
     },
@@ -988,13 +994,13 @@
       "invalid_scenes_folder": "Carpeta de escenas inválida. Por favor, ingresa una carpeta de escenas válida en la configuración de la aplicación antes de crear una escena.",
       "create_scene_failed": "Ocurrió un error al crear la escena. Por favor, inténtalo nuevamente.",
       "run_scene_failed": "Error al cargar el proyecto. Por favor, inténtalo de nuevo.",
-      "preview_scene_failed": "Error al iniciar la vista previa. Revisá el código de la escena en busca de errores.",
+      "preview_scene_failed": "Error al iniciar la vista previa. Revisa el código de la escena en busca de errores.",
       "url_copied": "URL copiada al portapapeles",
       "fetch_managed_projects_failed": "Error al cargar los proyectos gestionados",
       "fetch_world_settings_failed": "Error al cargar la configuración del mundo. Por favor, inténtalo de nuevo.",
       "update_world_settings_failed": "Error al actualizar la configuración del mundo. Por favor, inténtalo de nuevo.",
-      "fetch_ens_list_failed": "Error al cargar tu lista de Nombres",
-      "fetch_land_list_failed": "Error al cargar tu lista de Tierras",
+      "fetch_ens_list_failed": "Error al cargar tu lista de NAMEs",
+      "fetch_land_list_failed": "Error al cargar tu lista de LANDs",
       "fetch_world_permissions_failed": "Error al cargar los permisos del mundo. Por favor, inténtalo de nuevo.",
       "fetch_world_scenes_failed": "Error al cargar las escenas del mundo. Por favor, inténtalo de nuevo.",
       "unpublish_world_scene_failed": "Error al despublicar la escena del mundo. Por favor, inténtalo de nuevo.",
@@ -1010,7 +1016,7 @@
       "mobile_qr_failed": "Error al obtener el código QR de vista previa móvil"
     },
     "missing_projects": {
-      "title": "{scenes} {scenes, plural, one {escena} other {escenas}} {scenes, plural, one {faltante} other {faltantes}}",
+      "title": "{scenes} {scenes, plural, one {escena no se pudo cargar} other {escenas no se pudieron cargar}} porque faltan archivos",
       "actions": {
         "view": "Ver",
         "discard_all": "Descartar todas"
@@ -1066,7 +1072,7 @@
         }
       },
       "error": {
-        "title": "{title} proceso de publicación falló",
+        "title": "Falló el proceso de publicación de {title}",
         "actions": {
           "retry": "Reintentar"
         }
@@ -1074,7 +1080,7 @@
     }
   },
   "option_box": {
-    "learn_more": "Learn more"
+    "learn_more": "Más información"
   },
   "tutorials": {
     "title": "Tutoriales"
@@ -1109,25 +1115,25 @@
         },
         "collections": {
           "title": "Colecciones",
-          "description": "Crea, revisa y publica tus colecciones de Vestimentas y Animaciones."
+          "description": "Crea, revisa y publica tus colecciones de wearables y emotes."
         }
       },
       "manage": {
         "title": "Gestionar",
         "names": {
-          "title": "Nombres",
+          "title": "NAMEs",
           "description": "Reclama tu nombre único y asígnalo a tu avatar o a tus parcelas."
         },
         "land": {
-          "title": "Tierras",
-          "description": "Publica Escenas, crea Estates y gestiona los permisos de tu TIERRA."
+          "title": "LAND",
+          "description": "Publica Escenas, crea Estates y gestiona los permisos de tu LAND."
         }
       },
       "open_in_browser": "Abrir en el Navegador"
     }
   },
   "templates": {
-    "title": "Elija una plantilla",
+    "title": "Elige una plantilla",
     "results": "{count} {count, plural, one {plantilla} other {plantillas}}",
     "actions": {
       "code": "Ver Código"
@@ -1146,7 +1152,7 @@
     },
     "sort": {
       "title": "Ordenar por:",
-      "default": "Default",
+      "default": "Predeterminado",
       "newest": "Más Nuevas"
     }
   },
@@ -1157,7 +1163,7 @@
       "docs": "Documentación",
       "more": "Más"
     },
-    "see_all": "Ver Más",
+    "see_all": "Ver todo",
     "videos": {
       "title": "Videos"
     },
@@ -1527,7 +1533,7 @@
     },
     "collaborators": {
       "description": "Agrega hasta 100 colaboradores y gestiona sus permisos para publicar o transmitir en tu mundo.",
-      "already_added": "Esta wallet ya es colaboradora.",
+      "already_added": "Esta billetera ya es colaboradora.",
       "count": "Colaboradores: {count}/100",
       "stream": "Transmitir",
       "stream_label": "Permiso de transmisión para {name}",
@@ -1558,12 +1564,15 @@
     "header": {
       "title": "Analíticas"
     },
+    "sign_in": {
+      "title": "Inicia sesión para ver las analíticas de tus Places"
+    },
     "empty_list": {
       "title": "Aún no hay Places para analizar",
-      "description": "Publica una escena para empezar a medir su rendimiento. Cuando esté en vivo, vas a encontrar acá las métricas y datos clave de tu Place.",
+      "description": "Publica una escena para empezar a medir su rendimiento. Cuando esté en vivo, encontrarás aquí las métricas y datos clave de tu Place.",
       "search": {
         "title": "No se encontraron Places",
-        "description": "Ningún Place coincide con tu búsqueda. Probá con otro nombre."
+        "description": "Ningún Place coincide con tu búsqueda. Prueba con otro nombre."
       }
     },
     "error": {
@@ -1603,7 +1612,7 @@
       },
       "retention": {
         "title": "Retención",
-        "description": "Entendé qué porcentaje de usuarios vuelve después de su primera sesión.",
+        "description": "Entiende qué porcentaje de usuarios vuelve después de su primera sesión.",
         "platforms": {
           "title": "Plataformas",
           "description": "Tu promedio móvil de {days} días, comparado entre móvil y escritorio.",
@@ -1625,12 +1634,12 @@
         "day_3_cohort": {
           "title": "Retención Día 3 por Semana de Cohorte",
           "description": "Porcentaje de usuarios nuevos que volvieron al menos una vez durante los 3 días posteriores a su primera visita, agrupados por la semana en que entraron por primera vez a tu place.",
-          "benchmark": "{value}% Día 3 KR"
+          "benchmark": "Objetivo del día 3: {value}%"
         },
         "day_7_cohort": {
           "title": "Retención Día 7 por Semana de Cohorte",
           "description": "Porcentaje de usuarios nuevos que volvieron al menos una vez durante los 7 días posteriores a su primera visita, agrupados por la semana en que entraron por primera vez a tu place.",
-          "benchmark": "{value}% Día 7 KR",
+          "benchmark": "Objetivo del día 7: {value}%",
           "settling": {
             "tooltip": "Todavía en curso: esta cohorte empezó hace menos de 14 días, así que sus regresos se siguen contando.",
             "caption": "Línea punteada: cohortes de los últimos 14 días, cuyos regresos se siguen contando."
@@ -1643,7 +1652,7 @@
       },
       "visits": {
         "title": "Visitas",
-        "description": "Entendé cuántos usuarios visitaron tu place y cuántos eran nuevos o recurrentes.",
+        "description": "Entiende cuántos usuarios visitaron tu place y cuántos eran nuevos o recurrentes.",
         "unique": {
           "title": "Visitas Únicas en los Últimos 60 Días",
           "footnote": "Usuarios únicos, sin duplicados entre plataformas. Quienes usan escritorio y móvil se cuentan una vez en Todas las Plataformas y una vez en el total de cada plataforma."
@@ -1654,7 +1663,7 @@
         },
         "flow": {
           "title": "Flujo Semanal de Usuarios",
-          "description": "Seguí cómo tus usuarios semanales se mueven entre nuevos, recurrentes y reactivados.",
+          "description": "Sigue cómo tus usuarios semanales se mueven entre nuevos, recurrentes y reactivados.",
           "returned": {
             "label": "Usuarios Recurrentes",
             "tooltip": "Usuarios que visitaron la semana pasada y volvieron esta semana."
@@ -1667,12 +1676,12 @@
       },
       "engagement": {
         "title": "Interacción",
-        "description": "Entendé cómo interactúan los usuarios con tu place.",
+        "description": "Entiende cómo interactúan los usuarios con tu place.",
         "minutes": "min",
         "vs_last_week": "{value} vs. la semana pasada",
         "daily": {
           "title": "Tiempo de Juego Diario Promedio",
-          "description": "Tiempo promedio que cada usuario pasa en tu place en una sola visita.",
+          "description": "Tiempo promedio que cada usuario pasa en tu place por día.",
           "chart_title": "Tiempo de Juego Diario Promedio por semana"
         },
         "weekly": {
@@ -1703,8 +1712,8 @@
           }
         },
         "playtime": {
-          "title": "Tiempo de Juego Promedio",
-          "description": "Tiempo promedio que cada usuario pasa en tu place en una sola visita."
+          "title": "Mediana de Tiempo de Juego",
+          "description": "Mediana del tiempo que cada usuario pasa en tu place por día: la mitad de las visitas diarias duran más y la otra mitad menos."
         },
         "afk": {
           "title": "Tiempo AFK Promedio",
@@ -1743,7 +1752,7 @@
       },
       "new_players": {
         "label": "Nuevos Jugadores de Decentraland",
-        "tooltip": "Wallets nuevas en Decentraland cuyo primer día transcurrió mayormente en tu place."
+        "tooltip": "Billeteras nuevas en Decentraland cuyo primer día transcurrió mayormente en tu place."
       },
       "new_users": {
         "label": "Usuarios Nuevos",
@@ -1794,7 +1803,7 @@
       "places": "{count} {count, plural, one {Place} other {Places}}",
       "search": "Buscar",
       "minutes": "{value} min",
-      "pinned": "Fijado a la Watchlist",
+      "pinned": "Fijado a la lista de seguimiento",
       "sort": {
         "title": "Ordenar por",
         "name_asc": "Nombre A-Z",
@@ -1811,13 +1820,10 @@
         "concurrent_users": "Usuarios Simultáneos"
       },
       "actions": {
-        "pin_to_watchlist": "Fijar a la Watchlist",
-        "unpin_from_watchlist": "Quitar de la Watchlist"
+        "pin_to_watchlist": "Fijar a la lista de seguimiento",
+        "unpin_from_watchlist": "Quitar de la lista de seguimiento"
       },
       "genesis_city": "Genesis City ({coords})"
-    },
-    "sign_in": {
-      "title": "Inicia sesión para ver las analíticas de tus Places"
     },
     "no_data_yet": "Aún no hay datos",
     "no_data_yet_description": "Esta escena no tiene datos en la última exportación. Si se publicó hace poco, vuelve a revisar después de la próxima.",
@@ -1864,8 +1870,8 @@
           "body": "Los pagos se envían a la billetera que elijas dentro de los 14 días posteriores al cierre de cada ciclo."
         }
       },
-      "join": "Unirse al Creators Fund",
-      "sign_in_to_join": "Inicia sesión para unirte al Creators Fund",
+      "join": "Unirse al Creator Fund",
+      "sign_in_to_join": "Inicia sesión para unirte al Creator Fund",
       "read_terms": "Leer términos",
       "status": {
         "suspended": "Tu participación en el Creator Fund está suspendida."
@@ -1916,7 +1922,7 @@
       "email": "Correo electrónico",
       "first_name_placeholder": "Nombre",
       "last_name_placeholder": "Apellido",
-      "email_placeholder": "name@email.com",
+      "email_placeholder": "nombre@email.com",
       "invalid_email": "Correo electrónico no válido",
       "cancel": "Cancelar",
       "submit": "Enviar"
@@ -1979,7 +1985,7 @@
         },
         "name": {
           "title": "Consigue un NAME y publica tus escenas",
-          "body": "Haz tus Worlds accesibles y prepara tus experiencias para los jugadores.",
+          "body": "Haz tus Mundos accesibles y prepara tus experiencias para los jugadores.",
           "link": "Consigue un NAME"
         },
         "cycle": {
@@ -2014,8 +2020,8 @@
         },
         "metrics": {
           "new_players": "Nuevos jugadores atribuibles",
-          "new_players_info": "Wallets nuevas en Decentraland cuyo primer día transcurrió mayormente en tu lugar, en lo que va del ciclo.",
-          "new_players_info_closed": "Wallets nuevas en Decentraland cuyo primer día transcurrió mayormente en tu lugar durante este ciclo.",
+          "new_players_info": "Billeteras nuevas en Decentraland cuyo primer día transcurrió mayormente en tu lugar, en lo que va del ciclo.",
+          "new_players_info_closed": "Billeteras nuevas en Decentraland cuyo primer día transcurrió mayormente en tu lugar durante este ciclo.",
           "new_players_info_label": "Acerca de los nuevos jugadores atribuibles",
           "d3_retention": "Retención D3",
           "d3_retention_info_label": "Acerca de la retención D3",
@@ -2074,8 +2080,8 @@
           "processing": "Procesando",
           "not_eligible": "No elegible",
           "not_eligible_tooltip": "No hubo suficiente actividad en el ciclo para ser elegible para recompensas.",
-          "included": "Incluida en la recompensa",
-          "included_tooltip": "Un World recibe una sola recompensa. La actividad de esta escena se sumó a ella.",
+          "included": "Incluida en la recompensa del Mundo",
+          "included_tooltip": "Un Mundo recibe una sola recompensa. La actividad de esta escena se sumó a ella.",
           "usdc": "{amount} USDC",
           "view_transaction": "Ver la transacción",
           "cycle_error": "No se pudo cargar este ciclo."
@@ -2084,7 +2090,7 @@
         "empty": {
           "title": "¡Tu camino de recompensas empieza aquí!",
           "first_payout": "Tu primer pago se hará cuando termine tu primer ciclo elegible.",
-          "processing": "Los pagos se están procesando y se pagarán antes del {date}."
+          "processing": "Los pagos se están procesando y se pagarán a más tardar el {date}."
         },
         "add": {
           "title": "Agregar billetera de pagos",

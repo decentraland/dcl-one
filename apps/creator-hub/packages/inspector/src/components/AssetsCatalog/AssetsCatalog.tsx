@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 
+import { t, tRich } from '../../lib/i18n';
 import { getAssetsByCategory, getCategory, type AssetPack } from '../../lib/logic/catalog';
 import { analytics, Event } from '../../lib/logic/analytics';
 import { scrollOnWheel } from '../../lib/utils/wheel';
@@ -116,29 +117,28 @@ const AssetsCatalog: React.FC<Props> = ({ catalog, onAddToFilesystem }) => {
   }, [search, filteredCatalog]);
 
   const renderEmptySearch = () => {
-    const cta = activeCategory
-      ? { text: 'search every category', onClick: () => setCategory(undefined) }
+    const action = (onClick: () => void) => (text: React.ReactNode) => (
+      <button
+        type="button"
+        className="empty-search-cta"
+        onClick={onClick}
+      >
+        {text}
+      </button>
+    );
+    const message = activeCategory
+      ? tRich('Try other words or <action>search every category</action>.', {
+          action: action(() => setCategory(undefined)),
+        })
       : selectedTheme
-        ? { text: 'search all asset packs', onClick: () => handleThemeChange() }
-        : { text: 'upload your own asset by drag & drop' };
+        ? tRich('Try other words or <action>search all asset packs</action>.', {
+            action: action(() => handleThemeChange()),
+          })
+        : t('Try other words or upload your own asset by drag & drop.');
     return (
       <div className="empty-search">
-        <span>No results for '{search}'.</span>
-        <span>
-          Try other words or{' '}
-          {cta.onClick ? (
-            <button
-              type="button"
-              className="empty-search-cta"
-              onClick={cta.onClick}
-            >
-              {cta.text}
-            </button>
-          ) : (
-            cta.text
-          )}
-          .
-        </span>
+        <span>{t("No results for ''{search}''.", { search })}</span>
+        <span>{message}</span>
       </div>
     );
   };

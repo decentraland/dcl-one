@@ -1,3 +1,5 @@
+import { t } from '../i18n';
+
 /**
  * External store for entries received from a Mobile Debug Session.
  * Follows the same pattern as debug-log-store.ts — useSyncExternalStore compatible.
@@ -186,7 +188,7 @@ export function pushEntries(raw: unknown[]) {
       if (crdt.sid != null && !knownScenes.has(crdt.sid)) {
         knownScenes.set(crdt.sid, {
           sceneId: crdt.sid,
-          title: `Scene ${crdt.sid}`,
+          title: t('Scene {sid}', { sid: crdt.sid }),
           baseParcel: '',
         });
       }
@@ -236,7 +238,7 @@ export function pushEntries(raw: unknown[]) {
       const event = typeof e.event === 'string' ? e.event : '';
       const sceneId = typeof e.scene_id === 'number' ? e.scene_id : null;
       if (event === 'scene_init' && sceneId != null) {
-        const title = typeof e.title === 'string' ? e.title : `Scene ${sceneId}`;
+        const title = typeof e.title === 'string' ? e.title : t('Scene {sceneId}', { sceneId });
         const baseParcel = typeof e.base_parcel === 'string' ? e.base_parcel : '';
         knownScenes.set(sceneId, { sceneId, title, baseParcel });
         changed = true;

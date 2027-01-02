@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 import { BiUndo, BiRedo, BiBadgeCheck, BiPlay, BiPause, BiStop } from 'react-icons/bi';
 import { AiOutlineInfoCircle as InfoIcon } from 'react-icons/ai';
 
+import { t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { getSceneClient } from '../../../lib/rpc/scene';
 import { selectSceneInfo } from '../../../redux/data-layer';
@@ -79,13 +80,13 @@ const UIDesignerToolbar = withSdk(({ sdk }) => {
       <ToolbarButton
         className="save ui-designer-icon-btn"
         disabled
-        title="All changes saved"
+        title={t('All changes saved')}
       >
         <BiBadgeCheck />
       </ToolbarButton>
       <ToolbarButton
         className="undo ui-designer-icon-btn"
-        title="Undo"
+        title={t('Undo')}
         disabled={!canUndo}
         onClick={canUndo ? handleUndo : undefined}
       >
@@ -93,7 +94,7 @@ const UIDesignerToolbar = withSdk(({ sdk }) => {
       </ToolbarButton>
       <ToolbarButton
         className="redo ui-designer-icon-btn"
-        title="Redo"
+        title={t('Redo')}
         disabled={!canRedo}
         onClick={canRedo ? handleRedo : undefined}
       >
@@ -105,16 +106,16 @@ const UIDesignerToolbar = withSdk(({ sdk }) => {
           <ToolbarButton
             className="scene-run ui-designer-toggle"
             aria-pressed={sceneRunning}
-            aria-label="Run scene"
+            aria-label={t('Run scene')}
             onClick={sceneRunning ? handlePause : handlePlay}
-            title={sceneRunning ? 'Pause scene' : 'Run scene'}
+            title={sceneRunning ? t('Pause scene') : t('Run scene')}
           >
             {sceneRunning ? <BiPause /> : <BiPlay />}
           </ToolbarButton>
           <ToolbarButton
             className="scene-reset ui-designer-icon-btn"
             onClick={handleStop}
-            title="Stop and reset scene to its initial state"
+            title={t('Stop and reset scene to its initial state')}
           >
             <BiStop />
           </ToolbarButton>
@@ -126,7 +127,7 @@ const UIDesignerToolbar = withSdk(({ sdk }) => {
             className="scene-info ui-designer-toggle"
             aria-pressed={isSceneInfoPanelOpen}
             onClick={handleToggleSceneInfo}
-            title="Scene Info"
+            title={t('Scene Info')}
           >
             <InfoIcon />
           </ToolbarButton>

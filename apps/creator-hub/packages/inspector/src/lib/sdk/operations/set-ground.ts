@@ -33,6 +33,7 @@ export function setGround(engine: IEngine) {
       const { x, y } = parcel;
       const offset = { x: x - base.x, y: y - base.y };
       const position = { x: offset.x * 16 + 8, y: 0, z: offset.y * 16 + 8 };
+      // untranslated: an entity name
       const tile = addChild(ground, `Tile ${++id}`);
       Transform.createOrReplace(tile, { parent: ground, position });
       Lock.create(tile, { value: true });

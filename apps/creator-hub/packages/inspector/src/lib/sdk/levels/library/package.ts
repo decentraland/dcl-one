@@ -1,5 +1,6 @@
 import { ActionType, ComponentName } from '@dcl/asset-packs';
 
+import { t } from '../../../i18n';
 import { getRelativeResourcePath, getResourcesBasePath } from '../../../utils/path-utils';
 import type { CompositeJson } from '../format';
 import { getRevision } from '../format';
@@ -60,7 +61,9 @@ export function gatherLevels(levels: Levels, id: string): Level[] {
   const loop = findLoops(levels);
   for (const next of ids) {
     if (loop.has(next)) {
-      throw new LevelFilesError(`${levels.get(next)!.name} has a copy of itself inside`);
+      throw new LevelFilesError(
+        t('{name} has a copy of itself inside', { name: levels.get(next)!.name }),
+      );
     }
   }
   return sortLevels(levels, ids);

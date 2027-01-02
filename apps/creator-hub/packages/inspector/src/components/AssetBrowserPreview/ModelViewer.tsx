@@ -7,6 +7,7 @@ import type { ArcRotateCamera } from '@babylonjs/core/Cameras/arcRotateCamera';
 import type { Scene } from '@babylonjs/core/scene';
 import '@babylonjs/loaders/glTF';
 
+import { t } from '../../lib/i18n';
 import { isEmoteContainer } from '../AssetPreview/emote';
 import { loadModelContainer } from './gltfResolver';
 import { createPreviewScene, frameCamera, isColliderMesh } from './modelScene';
@@ -226,8 +227,8 @@ export function ModelViewer({ source, onStats, onEmote, onDuration, onFailed }: 
         <button
           className={autoRotate ? 'active' : ''}
           onClick={() => setAutoRotate(value => !value)}
-          title="Auto-rotate"
-          aria-label="Toggle auto-rotate"
+          title={t('Auto-rotate')}
+          aria-label={t('Toggle auto-rotate')}
           aria-pressed={autoRotate}
         >
           <MdAutorenew />
@@ -235,8 +236,8 @@ export function ModelViewer({ source, onStats, onEmote, onDuration, onFailed }: 
         <button
           className={wireframe ? 'active' : ''}
           onClick={() => setWireframe(value => !value)}
-          title="Wireframe"
-          aria-label="Toggle wireframe"
+          title={t('Wireframe')}
+          aria-label={t('Toggle wireframe')}
           aria-pressed={wireframe}
         >
           <MdGridOn />
@@ -245,15 +246,15 @@ export function ModelViewer({ source, onStats, onEmote, onDuration, onFailed }: 
           <>
             <button
               onClick={togglePlay}
-              title={playing ? 'Pause animation' : 'Play animation'}
-              aria-label={playing ? 'Pause animation' : 'Play animation'}
+              title={playing ? t('Pause animation') : t('Play animation')}
+              aria-label={playing ? t('Pause animation') : t('Play animation')}
             >
               {playing ? <MdPause /> : <MdPlayArrow />}
             </button>
             <select
               value={activeClip}
               onChange={event => selectClip(Number(event.target.value))}
-              aria-label="Animation clip"
+              aria-label={t('Animation clip')}
             >
               {clips.map((clip, index) => (
                 <option

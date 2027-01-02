@@ -1,8 +1,9 @@
+import { t } from '../../lib/i18n';
 import { getComponentName } from '../../hooks/sdk/useEntityComponent';
 import type { DocumentEvent, Override } from '../../lib/sdk/levels';
 import type { NotificationType } from '../../hooks/useSnackbar';
 import { CoreComponents } from '../../lib/sdk/components';
-import { NAME } from '../../lib/sdk/levels';
+import { LevelFormatError, NAME } from '../../lib/sdk/levels';
 import { formatLabel } from '../EntityInspector/ScriptInspector/ScriptParamField/labels';
 
 /** Steps that lead to a value but say nothing about it. */
@@ -30,7 +31,7 @@ export function getOverrideLabel({
   component,
   path,
 }: Pick<Override, 'component' | 'path'>): string {
-  if (component === NAME) return 'Name';
+  if (component === NAME) return t('Name');
   const steps = path.filter(step => !SILENT.has(step)).map(getStepLabel);
   if (component === CoreComponents.TRANSFORM && steps.length) return steps.join(' › ');
   // A component whose format changed has a version in its name.
@@ -38,11 +39,15 @@ export function getOverrideLabel({
   return [name, ...steps].join(' › ');
 }
 
-/** "1 copy", "4 copies". */
-export const countOf = (count: number, one: string, many = `${one}s`) =>
-  `${count} ${count === 1 ? one : many}`;
+/** "1 part", "4 parts". */
+export const countParts = (count: number) =>
+  t('{count, plural, one {# part} other {# parts}}', { count });
 
-export const countCopiesLabel = (count: number) => countOf(count, 'copy', 'copies');
+/** Why an edit failed. Only the errors of the file format, which other code uses too, are in English. */
+export function getErrorText(error: unknown): string {
+  if (error instanceof LevelFormatError) return t(error.message);
+  return error instanceof Error ? error.message : t('The level was not changed');
+}
 
 type Notice = { severity: NotificationType; message: string; description?: string };
 
@@ -52,46 +57,48 @@ export function describeEvent(event: DocumentEvent): Notice {
   switch (event.kind) {
     case 'saved': {
       const { updated, kept } = event;
+      const saved =
+        updated && t('{count, plural, one {# copy} other {# copies}} updated', { count: updated });
       const changes =
         kept.length === 0
           ? ''
           : kept.length === 1
-            ? `. ${kept[0]} keeps its own changes`
-            : `. ${kept.length} of them keep their own changes`;
+            ? t('{name} keeps its own changes', { name: kept[0] })
+            : t('{count} of them keep their own changes', { count: kept.length });
       return {
         severity: 'success',
-        message: `${name} saved`,
+        message: t('{name} saved', { name }),
         description:
           updated === null
-            ? 'Its copies stay as they were: they would get too many parts at once'
-            : updated
-              ? `${countCopiesLabel(updated)} updated${changes}`
+            ? t('Its copies stay as they were: they would get too many parts at once')
+            : saved
+              ? [saved, changes].filter(Boolean).join('. ')
               : undefined,
       };
     }
     case 'restored':
       return {
         severity: 'info',
-        message: `${name} has changes from last time that are not saved`,
+        message: t('{name} has changes from last time that are not saved', { name }),
         description: event.isOutdated
-          ? 'Its file changed since. Saving replaces what is in it.'
+          ? t('Its file changed since. Saving replaces what is in it.')
           : undefined,
       };
     case 'unreadable':
       return {
         severity: 'error',
-        message: `The changes to ${name} that were not saved can’t be read`,
-        description: 'It is as it was when it was last saved.',
+        message: t('The changes to {name} that were not saved can’t be read', { name }),
+        description: t('It is as it was when it was last saved.'),
       };
     case 'conflict':
       return {
         severity: 'warning',
         message: event.isGone
-          ? `The file of ${name} was deleted by another program`
-          : `The file of ${name} was changed by another program`,
+          ? t('The file of {name} was deleted by another program', { name })
+          : t('The file of {name} was changed by another program', { name }),
         description: event.isGone
-          ? 'Your open copy of it is still here. Saving writes the file again.'
-          : 'Your changes are still here. Saving replaces what is in the file.',
+          ? t('Your open copy of it is still here. Saving writes the file again.')
+          : t('Your changes are still here. Saving replaces what is in the file.'),
       };
   }
 }

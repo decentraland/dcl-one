@@ -1,6 +1,7 @@
 import React from 'react';
 import type { Entity } from '@dcl/ecs';
 
+import { t } from '../../../../../lib/i18n';
 import {
   type AnchorH,
   type AnchorPin,
@@ -21,18 +22,18 @@ interface AnchorPresetFieldProps {
 }
 
 const H_OPTIONS: { value: AnchorH; label: string }[] = [
-  { value: 'left', label: 'Left' },
-  { value: 'center', label: 'Center' },
-  { value: 'right', label: 'Right' },
+  { value: 'left', label: t('Left') },
+  { value: 'center', label: t('Center') },
+  { value: 'right', label: t('Right') },
 ];
 
 const V_OPTIONS: { value: AnchorV; label: string }[] = [
-  { value: 'top', label: 'Top' },
-  { value: 'middle', label: 'Middle' },
-  { value: 'bottom', label: 'Bottom' },
+  { value: 'top', label: t('Top') },
+  { value: 'middle', label: t('Middle') },
+  { value: 'bottom', label: t('Bottom') },
 ];
 
-const UNPINNED = { value: '', label: 'None' };
+const UNPINNED = { value: '', label: t('None') };
 
 export const AnchorPresetField: React.FC<AnchorPresetFieldProps> = ({
   value,
@@ -66,7 +67,7 @@ export const AnchorPresetField: React.FC<AnchorPresetFieldProps> = ({
               options={h ? H_OPTIONS : [UNPINNED, ...H_OPTIONS]}
               value={h ?? ''}
               disabled={disabled}
-              aria-label="Horizontal anchor"
+              aria-label={t('Horizontal anchor')}
               onChange={e => {
                 const pin = (e.target as HTMLSelectElement).value as AnchorH | '';
                 if (pin) apply(pin);
@@ -78,7 +79,7 @@ export const AnchorPresetField: React.FC<AnchorPresetFieldProps> = ({
               options={v ? V_OPTIONS : [UNPINNED, ...V_OPTIONS]}
               value={v ?? ''}
               disabled={disabled}
-              aria-label="Vertical anchor"
+              aria-label={t('Vertical anchor')}
               onChange={e => {
                 const pin = (e.target as HTMLSelectElement).value as AnchorV | '';
                 if (pin) apply(pin);
@@ -88,7 +89,9 @@ export const AnchorPresetField: React.FC<AnchorPresetFieldProps> = ({
         </div>
       </div>
       {disabled ? (
-        <span className="ui-designer-anchor-hint">Turn on "Ignore Layout Flow" to anchor</span>
+        <span className="ui-designer-anchor-hint">
+          {t('Turn on "Ignore Layout Flow" to anchor')}
+        </span>
       ) : null}
     </div>
   );

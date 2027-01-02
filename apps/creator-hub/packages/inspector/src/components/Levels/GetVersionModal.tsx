@@ -1,9 +1,9 @@
 import React from 'react';
 
+import { t } from '../../lib/i18n';
 import { countCopies } from '../../lib/sdk/levels';
 import { Button } from '../Button';
 import { Modal } from '../Modal';
-import { countCopiesLabel } from './labels';
 import { LevelPicture } from './LevelPicture';
 import { useSceneOverview } from './useOverview';
 
@@ -21,18 +21,19 @@ type Props = {
   onCancel: () => void;
 };
 
-const TITLE = 'Use the version from My levels?';
+const TITLE = t('Use the version from My levels?');
 
 /** Asks before a level of the scene gets the contents of the one in My levels. */
 export function GetVersionModal(props: Props) {
   const { id, name, sceneName, picture, others, onGet, onCancel } = props;
   const count = countCopies(useSceneOverview(), id);
-  const copies =
-    count === 0
-      ? ''
-      : count === 1
-        ? ', and so does its copy'
-        : `, and so do its ${countCopiesLabel(count)}`;
+  const change = t(
+    '{count, plural, =0 {{name} in {scene} changes to this one.} one {{name} in {scene} changes to this one, and so does its copy.} other {{name} in {scene} changes to this one, and so do its # copies.}} What you changed on a single copy stays.',
+    { count, name, scene: sceneName },
+  );
+  const inside = t('It has {names} inside, which gets the version from My levels too.', {
+    names: others.join(', '),
+  });
   return (
     <Modal
       isOpen
@@ -48,10 +49,8 @@ export function GetVersionModal(props: Props) {
             className={styles.picture}
           />
           <p className={styles.text}>
-            {name} in {sceneName} changes to this one{copies}. What you changed on a single copy
-            stays.
-            {others.length > 0 &&
-              ` It has ${others.join(', ')} inside, which gets the version from My levels too.`}
+            {change}
+            {others.length > 0 && ` ${inside}`}
           </p>
         </div>
         <div className="ModalActions">
@@ -60,7 +59,7 @@ export function GetVersionModal(props: Props) {
             size="lg"
             onClick={onCancel}
           >
-            Cancel
+            {t('Cancel')}
           </Button>
           <Button
             variant="primary"
@@ -68,7 +67,7 @@ export function GetVersionModal(props: Props) {
             autoFocus
             onClick={onGet}
           >
-            Use it
+            {t('Use it')}
           </Button>
         </div>
       </div>

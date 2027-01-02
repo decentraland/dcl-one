@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 
 import { TbTrash } from 'react-icons/tb';
 
+import { t } from '../../../lib/i18n';
 import { Button } from '../../Button';
 import { CheckboxField, RangeField, TextField } from '../../ui';
 import { Section } from './Section';
@@ -19,20 +20,25 @@ import { Hint, WithInfo } from '../shared/Hint';
 const HolesBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
   <>
     <p className={styles.hint}>
-      Drag to cut holes through the ground and its collider · Shift fills them. Use holes for cave
-      mouths and tunnels you build with models.
+      {t(
+        'Drag to cut holes through the ground and its collider · Shift fills them. Use holes for cave mouths and tunnels you build with models.',
+      )}
     </p>
-    <WithInfo text="Turn it off to see into a cave you place below the hole. Cutting over a hole again changes its floor.">
+    <WithInfo
+      text={t(
+        'Turn it off to see into a cave you place below the hole. Cutting over a hole again changes its floor.',
+      )}
+    >
       <CheckboxField
-        label="Dark floor under new holes"
+        label={t('Dark floor under new holes')}
         checked={state.brush.holeFloor}
         onChange={e => void perform({ type: 'setBrush', brush: { holeFloor: e.target.checked } })}
       />
     </WithInfo>
-    <Section label="Hole walls">
+    <Section label={t('Hole walls')}>
       <div className={styles.layerEditor}>
         <CommitRange
-          label="Wall depth (m)"
+          label={t('Wall depth (m)')}
           min={0}
           max={MAX_HOLE_WALL}
           step={0.5}
@@ -40,27 +46,34 @@ const HolesBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy 
           disabled={busy}
           onCommit={holeWall => void perform({ type: 'setLook', patch: { holeWall } })}
         />
-        <p className={styles.hint}>Walls hang below a hole's rim, so its edge isn't paper thin.</p>
+        <p className={styles.hint}>
+          {t("Walls hang below a hole's rim, so its edge isn't paper thin.")}
+        </p>
       </div>
     </Section>
   </>
 );
 
 const STAMP_MODES: { value: StampMode; label: string; hint: string }[] = [
-  { value: 'raise', label: 'Raise', hint: 'Adds the shape. Shift lowers.' },
-  { value: 'lower', label: 'Lower', hint: 'Digs the shape. Shift raises.' },
-  { value: 'raise-to', label: 'Raise to', hint: 'Lifts ground up to the shape, never above it' },
+  { value: 'raise', label: t('Raise'), hint: t('Adds the shape. Shift lowers.') },
+  { value: 'lower', label: t('Lower'), hint: t('Digs the shape. Shift raises.') },
+  {
+    value: 'raise-to',
+    label: t('Raise to'),
+    hint: t('Lifts ground up to the shape, never above it'),
+  },
 ];
 
 /** The stamp to press, how, and the creator's own stamps. */
 const StampBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => {
   const b = state.brush;
   const picker = useImagePicker(
-    'Stamp image',
+    t('Stamp image'),
     async file => {
       const bytes = new Uint8Array(await file.arrayBuffer());
       void perform({ type: 'addStamp', name: file.name, bytes });
     },
+    // untranslated: file types
     'image/png,image/jpeg,.png,.jpg,.jpeg',
   );
   const current = state.stamps.find(st => st.id === b.stamp);
@@ -73,7 +86,7 @@ const StampBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy 
           disabled={busy}
           onClick={picker.open}
         >
-          Add stamp image…
+          {t('Add stamp image…')}
         </Button>
         {current?.custom && (
           <Button
@@ -82,19 +95,19 @@ const StampBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy 
             disabled={busy}
             onClick={() => void perform({ type: 'removeStamp', id: current.id })}
           >
-            <TbTrash /> Remove stamp
+            <TbTrash /> {t('Remove stamp')}
           </Button>
         )}
       </div>
       {picker.input}
       <Segmented
-        label="Stamp mode"
+        label={t('Stamp mode')}
         value={b.stampMode}
         options={STAMP_MODES}
         onChange={stampMode => void perform({ type: 'setBrush', brush: { stampMode } })}
       />
       <RangeField
-        label="Height of white (m)"
+        label={t('Height of white (m)')}
         min={0.1}
         max={MAX_STAMP_HEIGHT}
         step={0.1}
@@ -102,17 +115,17 @@ const StampBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy 
         onChange={e => void perform({ type: 'setBrush', brush: { stampHeight: numberOf(e) } })}
       />
       <RangeField
-        label="Rotation (°)"
+        label={t('Rotation (°)')}
         min={0}
         max={360}
         step={5}
         value={b.stampRotation}
         onChange={e => void perform({ type: 'setBrush', brush: { stampRotation: numberOf(e) } })}
       />
-      <Section label="Jitter">
+      <Section label={t('Jitter')}>
         <div className={styles.layerEditor}>
           <RangeField
-            label="Random turn (°)"
+            label={t('Random turn (°)')}
             min={0}
             max={180}
             step={5}
@@ -122,7 +135,7 @@ const StampBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy 
             }
           />
           <RangeField
-            label="Random size"
+            label={t('Random size')}
             min={0}
             max={0.5}
             step={0.05}
@@ -132,8 +145,9 @@ const StampBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy 
         </div>
       </Section>
       <p className={styles.hint}>
-        Click to stamp; drag to press it again every brush width. Your own stamps are greyscale PNG
-        or JPEG, white highest, top edge north, at most 1024 pixels a side.
+        {t(
+          'Click to stamp; drag to press it again every brush width. Your own stamps are greyscale PNG or JPEG, white highest, top edge north, at most 1024 pixels a side.',
+        )}
       </p>
     </>
   );
@@ -152,12 +166,12 @@ export const SculptMore: React.FC<Props & { busy: boolean }> = ({ state, perform
           basics={false}
           strength={kind !== 'ramp' && kind !== 'stamp' && kind !== 'holes'}
           falloff={kind !== 'ramp' && kind !== 'stamp' && kind !== 'holes'}
-          sizeLabel={kind === 'ramp' ? 'Half width (m)' : 'Size (m)'}
+          sizeLabel={kind === 'ramp' ? t('Half width (m)') : t('Size (m)')}
         />
         {kind === 'flatten' && (
           <>
             <CheckboxField
-              label="Take the height from each stroke's start"
+              label={t("Take the height from each stroke's start")}
               checked={state.flattenHeight === null}
               onChange={e =>
                 void perform({
@@ -168,7 +182,7 @@ export const SculptMore: React.FC<Props & { busy: boolean }> = ({ state, perform
             />
             {state.flattenHeight !== null && (
               <TextField
-                label="Height (m)"
+                label={t('Height (m)')}
                 type="number"
                 min={0}
                 max={state.maxHeight}
@@ -185,7 +199,7 @@ export const SculptMore: React.FC<Props & { busy: boolean }> = ({ state, perform
                 }}
               />
             )}
-            <p className={styles.hint}>Alt+click picks the height under the pointer.</p>
+            <p className={styles.hint}>{t('Alt+click picks the height under the pointer.')}</p>
           </>
         )}
         {kind === 'stamp' && (
@@ -209,12 +223,16 @@ export const SculptMore: React.FC<Props & { busy: boolean }> = ({ state, perform
         />
       </section>
       <section className={styles.section}>
-        <Hint label="Sets the ground of the whole scene to one height, wiping out hills and hollows">
-          <span className={styles.label}>Level the whole scene</span>
+        <Hint
+          label={t(
+            'Sets the ground of the whole scene to one height, wiping out hills and hollows',
+          )}
+        >
+          <span className={styles.label}>{t('Level the whole scene')}</span>
         </Hint>
         <div className={styles.row}>
           <RangeField
-            label="Height (m)"
+            label={t('Height (m)')}
             min={0}
             max={Math.max(1, Math.floor(state.maxHeight))}
             step={0.5}
@@ -227,12 +245,13 @@ export const SculptMore: React.FC<Props & { busy: boolean }> = ({ state, perform
             disabled={busy}
             onClick={() => void perform({ type: 'fill', height: fill })}
           >
-            Level all
+            {t('Level all')}
           </Button>
         </div>
         <p className={styles.hint}>
-          Flattens all the ground to this height in one step (one undo). The scene's edges still
-          meet 0 m when the edge lock is on.
+          {t(
+            "Flattens all the ground to this height in one step (one undo). The scene's edges still meet 0 m when the edge lock is on.",
+          )}
         </p>
       </section>
     </>

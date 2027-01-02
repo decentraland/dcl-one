@@ -5,6 +5,7 @@ import { VscTrash as RemoveIcon } from 'react-icons/vsc';
 import { GeneralLocalAssets as FileUploadIcon } from '@dcl/one-ui';
 import { VscCode as CodeIcon } from 'react-icons/vsc';
 
+import { t } from '../../../lib/i18n';
 import { getSceneClient } from '../../../lib/rpc/scene';
 import { withSdk } from '../../../hoc/withSdk';
 import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
@@ -51,34 +52,34 @@ type ScriptModuleMode = 'create' | 'import' | undefined;
 // Reactions button labels and the prompt sentences. Unknown events fall back to a generic
 // phrasing so a new `@event` still works without touching this map.
 const EVENT_LABEL: Record<string, string> = {
-  enter: 'When a player enters…',
-  exit: 'When a player leaves…',
-  click: 'When clicked…',
-  approach: 'When approaching…',
-  open: 'When it opens…',
-  close: 'When it closes…',
-  activate: 'When activated…',
-  deactivate: 'When deactivated…',
-  toggle: 'When toggled…',
-  unlock: 'When unlocked…',
+  enter: t('When a player enters…'),
+  exit: t('When a player leaves…'),
+  click: t('When clicked…'),
+  approach: t('When approaching…'),
+  open: t('When it opens…'),
+  close: t('When it closes…'),
+  activate: t('When activated…'),
+  deactivate: t('When deactivated…'),
+  toggle: t('When toggled…'),
+  unlock: t('When unlocked…'),
 };
 const EVENT_CLAUSE: Record<string, (name: string) => string> = {
-  enter: n => `when a player enters ${n}`,
-  exit: n => `when a player leaves ${n}`,
-  click: n => `when ${n} is clicked`,
-  approach: n => `when a player approaches ${n}`,
-  open: n => `when ${n} opens`,
-  close: n => `when ${n} closes`,
-  activate: n => `when ${n} is activated`,
-  deactivate: n => `when ${n} is deactivated`,
-  toggle: n => `when ${n} is toggled`,
-  unlock: n => `when ${n} is unlocked`,
+  enter: name => t('when a player enters {name}', { name }),
+  exit: name => t('when a player leaves {name}', { name }),
+  click: name => t('when {name} is clicked', { name }),
+  approach: name => t('when a player approaches {name}', { name }),
+  open: name => t('when {name} opens', { name }),
+  close: name => t('when {name} closes', { name }),
+  activate: name => t('when {name} is activated', { name }),
+  deactivate: name => t('when {name} is deactivated', { name }),
+  toggle: name => t('when {name} is toggled', { name }),
+  unlock: name => t('when {name} is unlocked', { name }),
 };
-const ACTION_CHIPS = ['Play a sound', 'Show a message', 'Score points'];
+const ACTION_CHIPS = [t('Play a sound'), t('Show a message'), t('Score points')];
 
-const eventLabel = (event: string): string => EVENT_LABEL[event] ?? `When ${event}…`;
+const eventLabel = (event: string): string => EVENT_LABEL[event] ?? t('When {event}…', { event });
 const eventClause = (event: string, name: string): string =>
-  (EVENT_CLAUSE[event] ?? (n => `when ${n} fires "${event}"`))(name);
+  EVENT_CLAUSE[event]?.(name) ?? t('when {name} fires "{event}"', { name, event });
 const capitalize = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 
 export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) => {
@@ -138,7 +139,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
       (param.format && param.format !== 'wallet'
         ? isMissingSceneFile(param.value, sceneFiles)
         : isMissingScriptFile(scriptPath, param.value, sceneFiles))
-        ? `"${param.value}" is missing`
+        ? t('"{value}" is missing', { value: param.value })
         : undefined,
     [sceneFiles],
   );
@@ -256,7 +257,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
                   layout: JSON.stringify(layout),
                 };
               } catch (error) {
-                const msg = `Failed to reload script '${script.path}'`;
+                const msg = t("Failed to reload script ''{path}''", { path: script.path });
                 console.error(`${msg}:`, error);
                 if (!firstError) firstError = msg;
                 return script; // keep existing if read fails
@@ -285,11 +286,11 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
         : buildScriptPath(scriptNameOrPath);
 
       if (isScriptAlreadyAdded(scripts, scriptPath)) {
-        return 'This script is already added to this entity';
+        return t('This script is already added to this entity');
       }
 
       if (files && !isScriptNameAvailable(files, scriptPath)) {
-        return 'Script name already exists';
+        return t('Script name already exists');
       }
     },
     [files, scripts],
@@ -336,7 +337,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
 
         if (isDuplicate) {
           if (isNewScript) {
-            setError('This script is already added to this entity');
+            setError(t('This script is already added to this entity'));
           }
           return;
         }
@@ -369,7 +370,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
           });
         }
       } catch (err) {
-        const msg = isNewScript ? 'Failed to import script' : 'Failed to update script path';
+        const msg = isNewScript ? t('Failed to import script') : t('Failed to update script path');
         console.error(`${msg}:`, err);
         if (isNewScript) {
           setError(msg);
@@ -429,7 +430,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
 
       return (
         <Container
-          label="Script parameters"
+          label={t('Script parameters')}
           initialOpen
           variant="minimal"
         >
@@ -466,7 +467,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
   const promptReaction = useCallback(
     (build: (label: string) => string) => {
       const name = sdk.components.Name.getOrNull(entityId)?.value?.trim();
-      const label = name ? `"${name}"` : 'this item';
+      const label = name ? `"${name}"` : t('this item');
       void getSceneClient()?.promptAssistant(build(label)).catch(console.error);
     },
     [sdk, entityId],
@@ -476,7 +477,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
 
   return (
     <Container
-      label="Script"
+      label={t('Script')}
       className="ScriptInspector"
       initialOpen={initialOpen}
       component={Script}
@@ -484,7 +485,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
       onRemoveContainer={handleRemove}
       rightContent={
         <InfoTooltip
-          text="Reload scripts"
+          text={t('Reload scripts')}
           disabled={scripts.length === 0}
           trigger={
             <RefreshIcon
@@ -522,7 +523,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
                     onClick={e => handleEditScript(e, index)}
                   >
                     <CodeIcon />
-                    Code
+                    {t('Code')}
                   </Button>
                   <MoreOptionsMenu>
                     <Button
@@ -531,21 +532,21 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
                       onClick={() => handleRemoveScript(index)}
                     >
                       <RemoveIcon />
-                      Delete Script Module
+                      {t('Delete Script Module')}
                     </Button>
                   </MoreOptionsMenu>
                 </>
               }
             >
               <FileUploadField
-                label="Path"
+                label={t('Path')}
                 value={script.path}
                 options={getDropdownOptions(script.path)}
                 onDrop={(path: string) => handleScriptSelection(path, index)}
                 onChange={(e: ChangeEvt) => handleScriptSelection(e.target.value, index)}
                 isValidFile={isScriptNode}
                 accept={ACCEPTED_FILE_TYPES['script']}
-                error={!isValidPath(script.path) ? 'Invalid script path' : undefined}
+                error={!isValidPath(script.path) ? t('Invalid script path') : undefined}
               />
               {/* removed Priority field. Leaving it here just in case we need to restore it... */}
               {/* <TextField
@@ -562,7 +563,9 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
               /> */}
               {parsedLayouts[index]?.error ? (
                 <Message
-                  text={`Error found while parsing script: ${parsedLayouts[index].error!}`}
+                  text={t('Error found while parsing script: {error}', {
+                    error: parsedLayouts[index].error!,
+                  })}
                   type={MessageType.ERROR}
                 />
               ) : (
@@ -574,13 +577,15 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
       )}
       {reactionEvents.length > 0 && (
         <Container
-          label="Reactions"
+          label={t('Reactions')}
           initialOpen
           variant="minimal"
         >
           <div className="ScriptReactions">
             <div className="description">
-              Describe what should happen. The AI assistant writes a script and attaches it here.
+              {t(
+                'Describe what should happen. The AI assistant writes a script and attaches it here.',
+              )}
             </div>
             <div className="asks">
               {reactionEvents.map(event => (
@@ -603,7 +608,12 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
                   key={verb}
                   className="ReactionChip"
                   onClick={() =>
-                    promptReaction(l => `${verb} ${eventClause(reactionEvents[0], l)}`)
+                    promptReaction(l =>
+                      t('{action} {clause}', {
+                        action: verb,
+                        clause: eventClause(reactionEvents[0], l),
+                      }),
+                    )
                   }
                 >
                   {verb}
@@ -615,7 +625,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
       )}
       {emptyScriptModuleMode || scripts.length === 0 ? (
         <Container
-          label="Empty Script Module"
+          label={t('Empty Script Module')}
           initialOpen
           border
           gap
@@ -628,14 +638,14 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
                   onClick={() => handleScriptModuleMode(undefined)}
                 >
                   <RemoveIcon />
-                  Delete Script Module
+                  {t('Delete Script Module')}
                 </Button>
               </MoreOptionsMenu>
             ) : undefined
           }
         >
           <FileUploadField
-            label="Path"
+            label={t('Path')}
             accept={ACCEPTED_FILE_TYPES['script']}
             onDrop={(path: string) => handleScriptSelection(path)}
             onChange={(e: ChangeEvt) => handleScriptSelection(e.target.value)}
@@ -645,13 +655,13 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
             options={getDropdownOptions()}
           />
           <div className="actions">
-            <AddButton onClick={() => setShowCreateModal(true)}>Create New Script</AddButton>
+            <AddButton onClick={() => setShowCreateModal(true)}>{t('Create New Script')}</AddButton>
           </div>
         </Container>
       ) : (
         <div className="actions">
           <AddButton onClick={() => handleScriptModuleMode('create')}>
-            Add New Script Module
+            {t('Add New Script Module')}
           </AddButton>
           <MoreOptionsMenu
             className="ScriptActionsMenu"
@@ -663,7 +673,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
               onClick={() => handleScriptModuleMode('import')}
             >
               <FileUploadIcon />
-              Import Script File
+              {t('Import Script File')}
             </Button>
             <Button
               variant="secondary"
@@ -671,7 +681,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
               onClick={() => setShowCreateModal(true)}
             >
               <EditIcon />
-              Create a new Script File
+              {t('Create a new Script File')}
             </Button>
           </MoreOptionsMenu>
         </div>

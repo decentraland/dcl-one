@@ -21,6 +21,7 @@ function hierarchy(size: number): Hierarchy {
   let found = hierarchies.get(size);
   if (found) return found;
   const tile = size - 1;
+  // untranslated: an error for developers
   if (tile < 1 || (tile & (tile - 1)) !== 0) throw new Error(`Grid size ${size} is not 2ⁿ + 1`);
   const triangles = tile * tile * 2 - 2;
   const coords = new Uint16Array(triangles * 4);

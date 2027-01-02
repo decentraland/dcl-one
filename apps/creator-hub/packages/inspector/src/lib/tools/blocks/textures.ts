@@ -1,4 +1,5 @@
 import type { ToolContext } from '../types';
+import { t } from '../../i18n';
 import { fitTexture, readImageInfo, textureProblem } from '../terrain/image';
 import { starterTextureBytes } from '../terrain/layers';
 import { BLOCKS_DIR, baseName, imageType, textureName } from './block';
@@ -38,12 +39,12 @@ export function createTextures(files: ToolContext['files']) {
       let source: { name: string; bytes: Uint8Array | null };
       if ('builtin' in choice) {
         const builtin = blockTexture(choice.builtin);
-        if (!builtin) throw new Error('That texture is not part of the editor.');
+        if (!builtin) throw new Error(t('That texture is not part of the editor.'));
         source = { name: `${builtin.id}.jpg`, bytes: await starterTextureBytes(builtin) };
       } else if ('path' in choice) {
         source = { name: baseName(choice.path), bytes: await files.read(choice.path) };
       } else source = choice;
-      if (!source.bytes) throw new Error(`${source.name} could not be read.`);
+      if (!source.bytes) throw new Error(t('{name} could not be read.', { name: source.name }));
       const { bytes, note } = await fitTexture(source.name, source.bytes);
       const problem = textureProblem(source.name, bytes);
       if (problem) throw new Error(problem);

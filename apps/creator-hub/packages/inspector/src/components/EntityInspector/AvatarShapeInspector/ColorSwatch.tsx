@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 
+import { t } from '../../../lib/i18n';
 import { ColorPanelPopover } from '../../ui/ColorPanel';
 
 import styles from './AvatarShapeInspector.module.css';
@@ -76,7 +77,7 @@ export function ColorSwatch({
                 close();
               }}
             >
-              Use each visitor's own colour
+              {t("Use each visitor's own colour")}
             </button>
           ) : undefined
         }

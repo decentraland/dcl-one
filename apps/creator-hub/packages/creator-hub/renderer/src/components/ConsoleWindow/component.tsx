@@ -6,10 +6,7 @@ import { Tooltip } from '@dcl/one-ui';
 import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
 
 import { consoleWindow as consolePreload, editor } from '#preload';
-import { useDispatch } from '#store';
-import { actions as translationActions } from '/@/modules/store/translation';
-import { locales, t } from '/@/modules/store/translation/utils';
-import type { Locale } from '/shared/types/translation';
+import { t } from '/@/modules/store/translation/utils';
 
 import styles from './component.module.css';
 
@@ -33,7 +30,6 @@ function dropOldest(all: LogEntry[], source: LogSource): LogEntry[] {
 // main window to relay whether the preview is running (so it re-attaches on the next run) and
 // what a scene played inside the editor logs.
 export function ConsoleWindow() {
-  const dispatch = useDispatch();
   const [entries, setEntries] = useState<LogEntry[]>([]);
   const [previewRunning, setPreviewRunning] = useState(true);
   const pendingRef = useRef<LogEntry[]>([]);
@@ -43,14 +39,6 @@ export function ConsoleWindow() {
   const prevRunningRef = useRef(true);
 
   const path = new URLSearchParams(window.location.search).get('path') ?? undefined;
-
-  // Match the app's locale (passed on the window URL) so the chrome isn't stuck on English.
-  useEffect(() => {
-    const raw = new URLSearchParams(window.location.search).get('locale');
-    if (raw !== null && (locales as string[]).includes(raw)) {
-      dispatch(translationActions.changeLocale(raw as Locale));
-    }
-  }, [dispatch]);
 
   const clearEntries = useCallback(() => {
     pendingRef.current = [];

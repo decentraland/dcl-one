@@ -1,5 +1,6 @@
 import React, { useCallback, useState, useMemo } from 'react';
 import { type ActionPayload, type ActionType, TeleportMode } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import { TextField, Dropdown, InfoTooltip } from '../../../ui';
 import { Block } from '../../../Block';
@@ -37,8 +38,8 @@ const TeleportPlayerAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
 
   const modeOptions = useMemo(
     () => [
-      { label: 'To coordinates', value: TeleportMode.TO_COORDINATES },
-      { label: 'To World', value: TeleportMode.TO_WORLD },
+      { label: t('To coordinates'), value: TeleportMode.TO_COORDINATES },
+      { label: t('To World'), value: TeleportMode.TO_WORLD },
     ],
     [],
   );
@@ -80,7 +81,7 @@ const TeleportPlayerAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
 
   return (
     <div className="TeleportPlayerActionContainer">
-      <Block label="Teleport Mode">
+      <Block label={t('Teleport Mode')}>
         <div
           className="row"
           style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
@@ -93,14 +94,14 @@ const TeleportPlayerAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
             />
           </div>
           <InfoTooltip
-            text="Teleport players to coordinates in Genesis City or to a different World."
+            text={t('Teleport players to coordinates in Genesis City or to a different World.')}
             link="https://docs.decentraland.org/creator/scenes-sdk7/interactivity/external-links#teleports"
             type="info"
           />
         </div>
       </Block>
       {isCoordinatesMode ? (
-        <Block label="Coordinates">
+        <Block label={t('Coordinates')}>
           <TextField
             leftLabel="X"
             type="number"
@@ -120,9 +121,11 @@ const TeleportPlayerAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
         <Block
           label={
             <>
-              World Name{' '}
+              {t('World Name')}{' '}
               <InfoTooltip
-                text="Enter the World name (realm) where players will be teleported. Format: worldname.dcl.eth or worldname.eth"
+                text={t(
+                  'Enter the World name (realm) where players will be teleported. Format: worldname.dcl.eth or worldname.eth',
+                )}
                 position="top center"
               />
             </>
@@ -132,7 +135,7 @@ const TeleportPlayerAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
             type="text"
             value={payload.realm || ''}
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => handleChangeRealm(e)}
-            placeholder="e.g., mannakia.dcl.eth"
+            placeholder={t('e.g., mannakia.dcl.eth')}
             autoSelect
           />
         </Block>

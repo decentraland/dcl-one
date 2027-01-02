@@ -1,5 +1,7 @@
 import type { PBAvatarLocomotionSettings } from '@dcl/ecs';
 
+import { t } from '../../../lib/i18n';
+
 export type LocomotionKey = keyof PBAvatarLocomotionSettings;
 
 type Field = { key: LocomotionKey; label: string; fallback: number };
@@ -12,35 +14,35 @@ type Field = { key: LocomotionKey; label: string; fallback: number };
  */
 export const LOCOMOTION_GROUPS: { label: string; unit: string; fields: Field[] }[] = [
   {
-    label: 'Speed',
+    label: t('Speed'),
     unit: 'm/s',
     fields: [
-      { key: 'walkSpeed', label: 'Walk', fallback: 1.5 },
-      { key: 'jogSpeed', label: 'Jog', fallback: 8 },
-      { key: 'runSpeed', label: 'Run', fallback: 10 },
+      { key: 'walkSpeed', label: t('Walk'), fallback: 1.5 },
+      { key: 'jogSpeed', label: t('Jog'), fallback: 8 },
+      { key: 'runSpeed', label: t('Run'), fallback: 10 },
     ],
   },
   {
-    label: 'Jump height',
+    label: t('Jump height'),
     unit: 'm',
     fields: [
-      { key: 'jumpHeight', label: 'Jump', fallback: 1 },
-      { key: 'runJumpHeight', label: 'Run', fallback: 1.5 },
-      { key: 'doubleJumpHeight', label: 'Double', fallback: 2 },
+      { key: 'jumpHeight', label: t('Jump'), fallback: 1 },
+      { key: 'runJumpHeight', label: t('Run'), fallback: 1.5 },
+      { key: 'doubleJumpHeight', label: t('Double'), fallback: 2 },
     ],
   },
   {
-    label: 'Gliding',
+    label: t('Gliding'),
     unit: 'm/s',
     fields: [
-      { key: 'glidingSpeed', label: 'Speed', fallback: 6 },
-      { key: 'glidingFallingSpeed', label: 'Fall', fallback: 1 },
+      { key: 'glidingSpeed', label: t('Speed'), fallback: 6 },
+      { key: 'glidingFallingSpeed', label: t('Fall'), fallback: 1 },
     ],
   },
   {
-    label: 'Hard landing cooldown',
+    label: t('Hard landing cooldown'),
     unit: 's',
-    fields: [{ key: 'hardLandingCooldown', label: 'Wait', fallback: 0.75 }],
+    fields: [{ key: 'hardLandingCooldown', label: t('Wait'), fallback: 0.75 }],
   },
 ];
 

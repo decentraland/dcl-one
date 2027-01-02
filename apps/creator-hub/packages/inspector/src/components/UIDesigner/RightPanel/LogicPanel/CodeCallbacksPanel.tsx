@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 
+import { t, tRich } from '../../../../lib/i18n';
 import { Container } from '../../../Container';
 import { analytics, Event } from '../../../../lib/logic/analytics';
 import { isValidIdentifier } from '../../../../lib/sdk/operations/validators';
@@ -82,7 +83,7 @@ const CallbackBodyEditor: React.FC<{ name: string; template: string; vars: BindV
         value={local}
         spellCheck={false}
         rows={Math.max(2, local.split('\n').length)}
-        placeholder="e.g. {{ counter }} += 1"
+        placeholder={t('e.g. {{ counter }} += 1')}
         onChange={e => {
           setLocal(e.target.value);
           syncPopup(e.target.value, e.target.selectionStart ?? 0);
@@ -124,13 +125,17 @@ const CallbackBodyEditor: React.FC<{ name: string; template: string; vars: BindV
       ) : null}
       {invalid ? (
         <div className="ui-designer-callback-invalid">
-          Invalid <code>{'{{ … }}'}</code> — each reference needs a single variable name. Not saved
-          until fixed.
+          {tRich(
+            'Invalid <code>{reference}</code> — each reference needs a single variable name. Not saved until fixed.',
+            { reference: '{{ … }}', code: text => <code>{text}</code> },
+          )}
         </div>
       ) : (
         <div className="ui-designer-callback-hint">
-          Use <code>{'{{ variable }}'}</code> to reference a variable. Type <code>{'{{'}</code> for
-          suggestions
+          {tRich(
+            'Use <code>{reference}</code> to reference a variable. Type <code>{open}</code> for suggestions',
+            { reference: '{{ variable }}', open: '{{', code: text => <code>{text}</code> },
+          )}
         </div>
       )}
     </div>
@@ -144,8 +149,8 @@ const CallbackCard: React.FC<{ action: CodeAction; vars: BindVariable[] }> = ({ 
       <button
         type="button"
         className="ui-designer-callback-delete ui-designer-icon-btn ui-designer-compact"
-        title={`Delete ${action.name}`}
-        aria-label={`Delete ${action.name}`}
+        title={t('Delete {name}', { name: action.name })}
+        aria-label={t('Delete {name}', { name: action.name })}
         onClick={() => void removeAction(action.name)}
       >
         <TrashIcon />
@@ -177,12 +182,12 @@ const CodeCallbacksPanelComponent: React.FC = () => {
 
   return (
     <Container
-      label="Events"
+      label={t('Events')}
       initialOpen
     >
       <div className="ui-designer-callbacks">
         {actions.length === 0 ? (
-          <div className="ui-designer-callbacks-empty">No events yet.</div>
+          <div className="ui-designer-callbacks-empty">{t('No events yet.')}</div>
         ) : null}
 
         {actions.map(a => (
@@ -195,9 +200,9 @@ const CodeCallbacksPanelComponent: React.FC = () => {
 
         <div className="ui-designer-callbacks-add">
           <TextField
-            aria-label="New action name"
+            aria-label={t('New action name')}
             value={name}
-            placeholder="Name"
+            placeholder={t('Name')}
             onChange={e => setName(e.target.value)}
             onKeyDown={e => {
               if (e.key === 'Enter') add();
@@ -206,7 +211,7 @@ const CodeCallbacksPanelComponent: React.FC = () => {
           <button
             type="button"
             className="ui-designer-code-add ui-designer-icon-btn"
-            aria-label="Add event"
+            aria-label={t('Add event')}
             disabled={!canAdd}
             onClick={add}
           >

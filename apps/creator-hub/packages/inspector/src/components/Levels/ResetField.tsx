@@ -1,6 +1,7 @@
 import React from 'react';
 
 import type { Changes } from './changes';
+import { t } from '../../lib/i18n';
 import { useLevels } from './context';
 import { getOverrideLabel } from './labels';
 
@@ -14,13 +15,13 @@ export function ResetField({ changes }: { changes: Changes }) {
     <button
       type="button"
       className={styles.reset}
-      aria-label={`Reset ${label}`}
-      title="Changed on this copy only. Go back to the level’s value"
+      aria-label={t('Reset {label}', { label })}
+      title={t('Changed on this copy only. Go back to the level’s value')}
       onClick={() =>
         void levels?.run(async () => levels.session?.reset(changes.top, changes.overrides))
       }
     >
-      Reset
+      {t('Reset')}
     </button>
   );
 }

@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { type ActionPayload, type ActionType } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import { CheckboxField, FileUploadField, InfoTooltip } from '../../../ui';
 import { ACCEPTED_FILE_TYPES } from '../../../ui/FileUploadField/types';
@@ -67,7 +68,9 @@ const PlayCustomEmoteAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
   const renderPathInfo = useMemo(
     () => (
       <InfoTooltip
-        text="Drag and drop a custom emote model file from the Local Assets, or click the foler icon to search for files. The file should be a .glb or .gltf 3D model with animation."
+        text={t(
+          'Drag and drop a custom emote model file from the Local Assets, or click the folder icon to search for files. The file should be a .glb or .gltf 3D model with animation.',
+        )}
         link="https://docs.decentraland.org/creator/scenes-sdk7/interactivity/player-avatar#custom-animations"
         position="right center"
       />
@@ -79,7 +82,11 @@ const PlayCustomEmoteAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
     <div className="PlayCustomEmoteActionContainer">
       <div className="row">
         <FileUploadField
-          label={<>File Path {renderPathInfo}</>}
+          label={
+            <>
+              {t('File Path')} {renderPathInfo}
+            </>
+          }
           value={payload.src}
           accept={ACCEPTED_FILE_TYPES['model']}
           options={modelOptions}
@@ -91,9 +98,11 @@ const PlayCustomEmoteAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
         <CheckboxField
           label={
             <>
-              Loop{' '}
+              {t('Loop')}{' '}
               <InfoTooltip
-                text="When enabled, the emote animation will loop continuously. When disabled, it plays once."
+                text={t(
+                  'When enabled, the emote animation will loop continuously. When disabled, it plays once.',
+                )}
                 position="top center"
               />
             </>

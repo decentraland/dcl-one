@@ -1,4 +1,5 @@
 import React, { useCallback, useState } from 'react';
+import { t } from '../../../lib/i18n';
 import * as mobileDebugStore from '../../../lib/logic/mobile-debug-store';
 import { getSceneClient } from '../../../lib/rpc/scene';
 
@@ -43,7 +44,7 @@ function CommandToolbar({ isPaused, hasSession }: Props) {
         className={`MobileDebugSession-cmd ${isPaused ? 'paused' : ''}`}
         onClick={() => handleCommand(isPaused ? 'resume' : 'pause')}
         disabled={loading !== null}
-        title={isPaused ? 'Resume scene' : 'Pause scene'}
+        title={isPaused ? t('Resume scene') : t('Pause scene')}
       >
         {isPaused ? '\u25B6' : '\u23F8'}
       </button>
@@ -51,11 +52,11 @@ function CommandToolbar({ isPaused, hasSession }: Props) {
         className="MobileDebugSession-cmd"
         onClick={() => handleCommand('reload_scene')}
         disabled={loading !== null}
-        title="Reload scene"
+        title={t('Reload scene')}
       >
         {'\u21BB'}
       </button>
-      {isPaused && <span className="MobileDebugSession-pausedBadge">PAUSED</span>}
+      {isPaused && <span className="MobileDebugSession-pausedBadge">{t('PAUSED')}</span>}
     </div>
   );
 }

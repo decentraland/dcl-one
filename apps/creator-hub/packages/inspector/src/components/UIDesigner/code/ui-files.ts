@@ -7,6 +7,7 @@
  *
  * @module
  */
+import { t } from '../../../lib/i18n';
 import { getCodeParser } from '../../../lib/logic/code-parser';
 import type { Storage } from '../../../lib/logic/storage/types';
 import { codeToUINodes } from './parse-adapter';
@@ -29,9 +30,10 @@ export const MAX_FILES = 300;
 // drops then depends on their sorted paths, not on the order the storage lists them in.
 export const MAX_LISTED = 5000;
 
-export const REASON_SYNTAX = 'This file has a syntax error, so the 2D editor can’t open it.';
-export const REASON_NO_COMPONENT =
-  'The 2D editor can’t open this file: no component in it returns UI elements directly.';
+export const REASON_SYNTAX = t('This file has a syntax error, so the 2D editor can’t open it.');
+export const REASON_NO_COMPONENT = t(
+  'The 2D editor can’t open this file: no component in it returns UI elements directly.',
+);
 
 const REACT_ECS_IMPORT = /\bfrom\s*['"]@dcl\/(?:sdk\/)?react-ecs['"]/;
 

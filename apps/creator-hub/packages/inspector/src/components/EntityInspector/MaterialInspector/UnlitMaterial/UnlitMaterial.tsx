@@ -1,3 +1,4 @@
+import { t } from '../../../../lib/i18n';
 import { selectAssetCatalog } from '../../../../redux/app';
 import { useAppSelector } from '../../../../redux/hooks';
 import { Block } from '../../../Block';
@@ -16,7 +17,7 @@ function UnlitMaterial({
   const files = useAppSelector(selectAssetCatalog);
   return (
     <>
-      <Block label="Diffuse color">
+      <Block label={t('Diffuse color')}>
         <ColorField
           clearable
           {...diffuseColor}
@@ -24,27 +25,27 @@ function UnlitMaterial({
       </Block>
       <Block>
         <CheckboxField
-          label="Cast shadows"
+          label={t('Cast shadows')}
           checked={!!castShadows.value}
           {...castShadows}
         />
       </Block>
       <Block>
         <RangeField
-          label="Alpha test"
+          label={t('Alpha test')}
           max={1}
           step={0.1}
           {...alphaTest}
         />
       </Block>
       <Texture
-        label="Texture"
+        label={t('Texture')}
         texture={TextureType.TT_TEXTURE}
         files={files}
         getInputProps={getTextureProps}
       />
       <Texture
-        label="Alpha texture"
+        label={t('Alpha texture')}
         texture={TextureType.TT_ALPHA_TEXTURE}
         files={files}
         getInputProps={getTextureProps}

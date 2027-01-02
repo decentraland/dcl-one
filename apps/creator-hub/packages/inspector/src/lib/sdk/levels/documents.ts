@@ -2,6 +2,7 @@ import type { Entity, IEngine } from '@dcl/ecs';
 
 import type { LocalDataLayer } from '../../data-layer/host';
 import type { SdkContextValue } from '../context';
+import { t } from '../../i18n';
 import { canStage } from '../stage';
 import { findCopies, findCopy } from './copies';
 import type { Level } from './level';
@@ -142,7 +143,7 @@ export function createDocuments(options: Options) {
 
   const getEntry = (id: string) => {
     const entry = entries.get(id);
-    if (!entry) throw new Error('This level is not open');
+    if (!entry) throw new Error(t('This level is not open'));
     return entry;
   };
   const getSdk = () => (active === null ? scene : getEntry(active).document.sdk);
@@ -242,8 +243,8 @@ export function createDocuments(options: Options) {
   /** `top`: a copy of it in `from`. */
   const openTab = async (id: string, from = getSdk(), top?: Entity) => {
     const level = session.getState().levels.get(id);
-    if (!level) throw new Error('This level is not in the scene');
-    if (!canStage(scene.engine)) throw new Error('The scene is too big to open a level in it');
+    if (!level) throw new Error(t('This level is not in the scene'));
+    if (!canStage(scene.engine)) throw new Error(t('The scene is too big to open a level in it'));
     const draft = await drafts.read(level).catch(error => {
       console.error('Failed to read the edits of a level that were not saved:', error);
       onEvent({ kind: 'unreadable', name: level.name });
@@ -305,7 +306,10 @@ export function createDocuments(options: Options) {
       await write(() => session.save(level));
     } catch (cause) {
       // What went wrong is a system's message, such as of a disk that is full.
-      throw new Error(`${level.name} was not saved. Your changes are still here.`, { cause });
+      throw new Error(
+        t('{name} was not saved. Your changes are still here.', { name: level.name }),
+        { cause },
+      );
     }
     entry.onDisk = session.getState().levels.get(id) ?? null;
     document.setSaved(level);
@@ -455,7 +459,9 @@ export function createDocuments(options: Options) {
     const user = findUser(id);
     const { name } = session.getState().levels.get(id) ?? { name: '' };
     if (user !== null)
-      throw new Error(`${name} is used inside ${user}. Take it out of there first`);
+      throw new Error(
+        t('{name} is used inside {user}. Take it out of there first', { name, user }),
+      );
     // Its copies are there, so that is where undo brings all of it back.
     await activate(null);
     const copies = await session.remove(id);
@@ -468,7 +474,7 @@ export function createDocuments(options: Options) {
   const discard = async (id: string) => {
     const { document } = getEntry(id);
     const level = session.getState().levels.get(id);
-    if (!level) throw new Error('The file of this level is gone. Save it to get it back');
+    if (!level) throw new Error(t('The file of this level is gone. Save it to get it back'));
     await document.discard(level);
     await drafts.remove(id);
     refresh();

@@ -2,6 +2,7 @@ import React, { useCallback, useMemo } from 'react';
 import { BsFillLightningChargeFill as SmartItemIcon } from 'react-icons/bs';
 import { type Entity } from '@dcl/ecs';
 import { type ActionType, getJson, getPayload } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { withSdk } from '../../../../hoc/withSdk';
 import { useComponentInput } from '../../../../hooks/sdk/useComponentInput';
 import { useComponentValue } from '../../../../hooks/sdk/useComponentValue';
@@ -291,7 +292,7 @@ const SmartItemBasicView = withSdk<Props>(({ sdk, entity }) => {
 
   return (
     <Container
-      label={config.label || 'Smart Item'}
+      label={config.label || t('Smart Item')}
       indicator={renderSmartItemIndicator()}
       className="SmartItemBasicViewInspector"
       rightContent={renderHelpTooltip()}
@@ -301,7 +302,7 @@ const SmartItemBasicView = withSdk<Props>(({ sdk, entity }) => {
       )}
       {shouldShowHint && (
         <Message
-          text="This item needs to be triggered by another smart item to work"
+          text={t('This item needs to be triggered by another smart item to work')}
           type={MessageType.WARNING}
         />
       )}

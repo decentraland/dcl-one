@@ -1,4 +1,5 @@
 import React, { useCallback, useMemo } from 'react';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 import type { PBAnimationState, PBAnimator } from '@dcl/ecs';
 
@@ -55,12 +56,14 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
 
   return (
     <Container
-      label="Animator"
+      label={t('Animator')}
       className={cx('Animator')}
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="The weight value of all active animations in an entity should add up to 100 at all times. If it adds up to less than 100, the weighted average will be using the default position of the armature for the remaining part of the calculation"
+          text={t(
+            'The weight value of all active animations in an entity should add up to 100 at all times. If it adds up to less than 100, the weighted average will be using the default position of the armature for the remaining part of the calculation',
+          )}
           link="https://docs.decentraland.org/creator/scenes-sdk7/3d-content-essentials/3d-model-animations"
           type="help"
         />
@@ -71,7 +74,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
     >
       {states.map(($, idx) => (
         <React.Fragment key={idx}>
-          <Block label="Clip">
+          <Block label={t('Clip')}>
             <TextField
               autoSelect
               type="text"
@@ -79,19 +82,19 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
               value={$.clip}
             />
           </Block>
-          <Block label="Playing">
+          <Block label={t('Playing')}>
             <CheckboxField
-              label="Start playing"
+              label={t('Start playing')}
               checked={!!$.playing}
               onChange={e => handleStateChange({ playing: !!e.target.checked }, idx)}
             />
             <CheckboxField
-              label="Loop"
+              label={t('Loop')}
               checked={!!$.loop}
               onChange={e => handleStateChange({ loop: !!e.target.checked }, idx)}
             />
           </Block>
-          <Block label="Weight">
+          <Block label={t('Weight')}>
             <RangeField
               onChange={(e: ChangeEvt) =>
                 handleStateChange({ weight: Number(e.target.value) }, idx)
@@ -103,7 +106,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
               max={1}
             />
           </Block>
-          <Block label="Speed">
+          <Block label={t('Speed')}>
             <RangeField
               max={200}
               onChange={(e: ChangeEvt) =>
@@ -113,7 +116,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
               isValidValue={isValidSpeed}
             />
           </Block>
-          <Block label="Should reset">
+          <Block label={t('Should reset')}>
             <CheckboxField
               checked={!!$.shouldReset}
               onChange={e => handleStateChange({ shouldReset: !!e.target.checked }, idx)}

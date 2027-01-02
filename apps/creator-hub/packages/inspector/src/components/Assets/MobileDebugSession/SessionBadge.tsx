@@ -1,9 +1,11 @@
 import React from 'react';
 import type { MobileDebugSessionSummary } from '../../../lib/logic/mobile-debug-store';
 
+import { t } from '../../../lib/i18n';
+
 function SessionBadge({ sessions }: { sessions: MobileDebugSessionSummary[] }) {
   if (sessions.length === 0) {
-    return <span className="MobileDebugSession-waiting">No session</span>;
+    return <span className="MobileDebugSession-waiting">{t('No session')}</span>;
   }
   return (
     <div className="MobileDebugSession-sessionBadges">
@@ -15,9 +17,9 @@ function SessionBadge({ sessions }: { sessions: MobileDebugSessionSummary[] }) {
             className="MobileDebugSession-sessionChip"
           >
             {s.deviceName ? `${s.deviceName} - ` : ''}
-            Session {shortId}{' '}
+            {t('Session {id}', { id: shortId })}{' '}
             <span className={`MobileDebugSession-badge ${s.status}`}>
-              {s.status === 'active' ? 'Active' : 'Ended'}
+              {s.status === 'active' ? t('Active##a session that is running') : t('Ended')}
             </span>
           </span>
         );

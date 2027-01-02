@@ -1,4 +1,5 @@
 import React, { useCallback, useState } from 'react';
+import { t, tRich } from '../../lib/i18n';
 import { Modal, ModalTitleBar } from '../Modal';
 import { Button } from '../Button';
 import { Alert } from '../ui';
@@ -58,7 +59,7 @@ const IncompatibleAssetModal: React.FC<Props> = ({
       className="Modal--glow"
     >
       <ModalTitleBar
-        title={sdkUpdate === 'updated' ? 'SDK Updated' : 'Dependency Update Required'}
+        title={sdkUpdate === 'updated' ? t('SDK Updated') : t('Dependency Update Required')}
         onClose={onClose}
         closeDisabled={updating}
       />
@@ -66,28 +67,36 @@ const IncompatibleAssetModal: React.FC<Props> = ({
         {sdkUpdate === 'updated' ? (
           <div className="IncompatibleAssetModalBody">
             <p>
-              The scene's SDK is up to date. Add <strong>"{assetName}"</strong> to the scene again.
+              {tRich(
+                'The scene\'s SDK is up to date. Add <strong>"{assetName}"</strong> to the scene again.',
+                { assetName, strong: text => <strong>{text}</strong> },
+              )}
             </p>
           </div>
         ) : (
           <div className="IncompatibleAssetModalBody">
             {needsNewerSdk && (
               <p>
-                <strong>"{assetName}"</strong> needs a newer SDK than this scene has. Update the
-                scene's SDK to use this asset. Updating also brings the scene's other outdated
-                dependencies to their latest versions.
+                {tRich(
+                  '<strong>"{assetName}"</strong> needs a newer SDK than this scene has. Update the scene\'s SDK to use this asset. Updating also brings the scene\'s other outdated dependencies to their latest versions.',
+                  { assetName, strong: text => <strong>{text}</strong> },
+                )}
               </p>
             )}
             {needsDependencyUpdate && (
               <p>
-                <strong>"{assetName}"</strong> requires components that are not compatible with your
-                current SDK version. Update your dependencies to use this asset.
+                {tRich(
+                  '<strong>"{assetName}"</strong> requires components that are not compatible with your current SDK version. Update your dependencies to use this asset.',
+                  { assetName, strong: text => <strong>{text}</strong> },
+                )}
               </p>
             )}
             {needsEditorUpdate && (
               <p>
-                <strong>"{assetName}"</strong> has settings this version of Creator Hub can't edit.
-                Update Creator Hub to use this asset.
+                {tRich(
+                  '<strong>"{assetName}"</strong> has settings this version of Creator Hub can\'t edit. Update Creator Hub to use this asset.',
+                  { assetName, strong: text => <strong>{text}</strong> },
+                )}
               </p>
             )}
             <ul className="IncompatibleComponentList">
@@ -104,8 +113,10 @@ const IncompatibleAssetModal: React.FC<Props> = ({
                 className="IncompatibleAssetModalError"
               >
                 <span>
-                  Couldn't update the SDK automatically. Update <strong>@dcl/sdk</strong> in your
-                  scene and try again.
+                  {tRich(
+                    "Couldn't update the SDK automatically. Update <strong>@dcl/sdk</strong> in your scene and try again.",
+                    { strong: text => <strong>{text}</strong> },
+                  )}
                 </span>
               </Alert>
             )}
@@ -119,7 +130,7 @@ const IncompatibleAssetModal: React.FC<Props> = ({
             onClick={onClose}
             disabled={updating}
           >
-            Close
+            {t('Close')}
           </Button>
           {canUpdateSdk && sdkUpdate !== 'updated' && (
             <Button
@@ -128,7 +139,7 @@ const IncompatibleAssetModal: React.FC<Props> = ({
               onClick={handleUpdateSdk}
               disabled={updating}
             >
-              {updating ? 'Updating…' : 'Update SDK'}
+              {updating ? t('Updating…') : t('Update SDK')}
             </Button>
           )}
         </div>

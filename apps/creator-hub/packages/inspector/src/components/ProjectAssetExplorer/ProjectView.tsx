@@ -12,6 +12,7 @@ import {
   MdUnfoldMore as ExpandAllIcon,
 } from 'react-icons/md';
 import { Item as MenuItem } from 'react-contexify';
+import { t } from '../../lib/i18n';
 import { cx } from '../../lib/utils/cx';
 import { scrollOnWheel } from '../../lib/utils/wheel';
 import type { Entity } from '@dcl/ecs';
@@ -172,7 +173,7 @@ function openProjectFile(path: string) {
 }
 
 function getBreadcrumbs(path: string): { label: string; path: string }[] {
-  const crumbs = [{ label: 'Scene', path: ROOT }];
+  const crumbs = [{ label: t('Scene'), path: ROOT }];
   if (path === ROOT) return crumbs;
   const parts = path.split('/');
   parts.forEach((part, index) =>
@@ -443,7 +444,9 @@ function ProjectView({ nodes, thumbnails }: Props) {
       if (!targets.length) {
         if (candidates.length) {
           operations.notifyError(
-            "The scene data, the files the build reads by name and the built-in animations can't be deleted",
+            t(
+              "The scene data, the files the build reads by name and the built-in animations can't be deleted",
+            ),
           );
         }
         return;
@@ -454,7 +457,7 @@ function ProjectView({ nodes, thumbnails }: Props) {
       try {
         paths = (await Promise.all(targets.map(listFilesOnDisk))).flat();
       } catch (error) {
-        operations.notifyError('Failed to read the files to delete', error);
+        operations.notifyError(t('Failed to read the files to delete'), error);
         return;
       }
       const entities = paths.flatMap(path => getEntitiesWithAsset(path));
@@ -676,11 +679,13 @@ function ProjectView({ nodes, thumbnails }: Props) {
       const folder =
         node.type === 'folder' && dropType === 'inside' ? target : getParentPath(target);
       if (!folder) {
-        operations.notifyError('Drop the items on a folder to move them');
+        operations.notifyError(t('Drop the items on a folder to move them'));
         return;
       }
       if (isReadOnlyPath(folder)) {
-        operations.notifyError(`Nothing can be moved into "${getBaseName(folder)}"`);
+        operations.notifyError(
+          t('Nothing can be moved into "{folder}"', { folder: getBaseName(folder) }),
+        );
         return;
       }
       if (!pendingDrop.current) {
@@ -722,13 +727,13 @@ function ProjectView({ nodes, thumbnails }: Props) {
     if (!copied) return;
     const paths = copied.paths.filter(path => fullTree.has(path));
     if (!paths.length) {
-      operations.notifyError('The copied items no longer exist');
+      operations.notifyError(t('The copied items no longer exist'));
       clipboard.current = null;
       return;
     }
     const target = getPasteTarget();
     if (!target) {
-      operations.notifyError('Select a folder to paste into');
+      operations.notifyError(t('Select a folder to paste into'));
       return;
     }
     if (copied.cut) {
@@ -787,7 +792,7 @@ function ProjectView({ nodes, thumbnails }: Props) {
       const { published, rules } = found;
       return {
         published,
-        label: published ? 'Include when publishing' : 'Leave out when publishing',
+        label: published ? t('Include when publishing') : t('Leave out when publishing'),
         run: async () => {
           try {
             const client = getSceneClient();
@@ -797,7 +802,9 @@ function ProjectView({ nodes, thumbnails }: Props) {
             dispatch(getAssetCatalog());
           } catch (error) {
             operations.notifyError(
-              `Could not ${published ? 'include' : 'leave out'} it: ${(error as Error).message}`,
+              published
+                ? t('Could not include it: {message}', { message: (error as Error).message })
+                : t('Could not leave it out: {message}', { message: (error as Error).message }),
             );
           }
         },
@@ -817,7 +824,7 @@ function ProjectView({ nodes, thumbnails }: Props) {
             onClick={handleAction(() => copyBuiltInEmoteName(emote.name))}
           >
             <CopyNameIcon />
-            Copy name
+            {t('Copy name')}
           </MenuItem>
         );
       }
@@ -839,14 +846,14 @@ function ProjectView({ nodes, thumbnails }: Props) {
             onClick={handleAction(() => copyRelativePaths(val))}
           >
             <CopyPathIcon />
-            {isMultiple ? 'Copy Paths' : 'Copy Path'}
+            {isMultiple ? t('Copy Paths') : t('Copy Path')}
           </MenuItem>
           <MenuItem
             id="copy-file-name"
             onClick={handleAction(() => copyFileNames(val))}
           >
             <CopyNameIcon />
-            {isMultiple ? 'Copy file names' : 'Copy file name'}
+            {isMultiple ? t('Copy file names') : t('Copy file name')}
           </MenuItem>
         </>
       );
@@ -994,11 +1001,11 @@ function ProjectView({ nodes, thumbnails }: Props) {
   const hasDesignDocument = realTree.has(DESIGN_DOCUMENT);
   const hasPromotionPage = realTree.has(PROMOTION_PAGE);
   const designDocumentLabel = hasDesignDocument
-    ? `Open the game design document (${DESIGN_DOCUMENT})`
-    : 'Plan your game with the AI assistant';
+    ? t('Open the game design document ({DESIGN_DOCUMENT})', { DESIGN_DOCUMENT })
+    : t('Plan your game with the AI assistant');
   const promotionPageLabel = hasPromotionPage
-    ? `Open the social media posts (${PROMOTION_PAGE})`
-    : 'Write social media posts with the AI assistant';
+    ? t('Open the social media posts ({PROMOTION_PAGE})', { PROMOTION_PAGE })
+    : t('Write social media posts with the AI assistant');
 
   const modelSources = useMemo(
     () =>
@@ -1114,14 +1121,18 @@ function ProjectView({ nodes, thumbnails }: Props) {
     <>
       <ConfirmModal
         isOpen={!!modal?.isOpen}
-        title={`Delete ${modal && modal.values.length > 1 ? 'these assets' : 'this asset'}?`}
-        confirmLabel="Delete anyway"
+        title={t('Delete {count, plural, one {this asset} other {these assets}}?', {
+          count: modal?.values.length ?? 1,
+        })}
+        confirmLabel={t('Delete anyway')}
         destructive
         onConfirm={handleConfirm}
         onCancel={handleModalClose}
       >
-        Removing {modal && modal.values.length > 1 ? 'these assets' : 'this asset'} will break some
-        components.
+        {t(
+          'Removing {count, plural, one {this asset} other {these assets}} will break some components.',
+          { count: modal?.values.length ?? 1 },
+        )}
       </ConfirmModal>
       <div
         className="ProjectView"
@@ -1135,12 +1146,12 @@ function ProjectView({ nodes, thumbnails }: Props) {
             <button
               className="Assets-iconButton small"
               onClick={handleToggleAll}
-              title={allExpanded ? 'Collapse all folders' : 'Expand all folders'}
-              aria-label={allExpanded ? 'Collapse all folders' : 'Expand all folders'}
+              title={allExpanded ? t('Collapse all folders') : t('Expand all folders')}
+              aria-label={allExpanded ? t('Collapse all folders') : t('Expand all folders')}
             >
               {allExpanded ? <CollapseAllIcon /> : <ExpandAllIcon />}
             </button>
-            <span>Folders</span>
+            <span>{t('Folders')}</span>
             <button
               className="Assets-iconButton small"
               onClick={() => openOrWrite(DESIGN_DOCUMENT, 'plan_game')}
@@ -1184,7 +1195,7 @@ function ProjectView({ nodes, thumbnails }: Props) {
             canDrag={canDragNode}
             canDuplicate={canDuplicateNode}
             canAddChild={canAddChild}
-            addChildLabel="New folder"
+            addChildLabel={t('New folder')}
             addChildIcon={<NewFolderIcon />}
             getExtraContextMenu={getExtraContextMenu}
             getIcon={val => <NodeIcon value={tree.get(val)} />}
@@ -1198,7 +1209,7 @@ function ProjectView({ nodes, thumbnails }: Props) {
             className="ProjectView-resizer"
             role="separator"
             aria-orientation="vertical"
-            aria-label="Resize folder tree"
+            aria-label={t('Resize folder tree')}
             aria-valuenow={treeWidth}
             aria-valuemin={MIN_TREE_WIDTH}
             aria-valuemax={MAX_TREE_WIDTH}
@@ -1216,15 +1227,15 @@ function ProjectView({ nodes, thumbnails }: Props) {
             <button
               className={cx('Assets-toggle', { active: showTree })}
               onClick={() => setShowTree(value => !value)}
-              title={showTree ? 'Hide folder tree' : 'Show folder tree'}
-              aria-label={showTree ? 'Hide folder tree' : 'Show folder tree'}
+              title={showTree ? t('Hide folder tree') : t('Show folder tree')}
+              aria-label={showTree ? t('Hide folder tree') : t('Show folder tree')}
               aria-pressed={showTree}
             >
               <PanelToggleIcon mirrored={showTree} />
             </button>
             <AssetSearchField
               value={search}
-              placeholder="Search local assets"
+              placeholder={t('Search local assets')}
               onChange={setSearch}
             />
             <Filters
@@ -1237,7 +1248,7 @@ function ProjectView({ nodes, thumbnails }: Props) {
           {(lastSelected !== ROOT || isFiltering) && (
             <nav
               className="Assets-crumbs"
-              aria-label="Folder path"
+              aria-label={t('Folder path')}
             >
               {lastSelected !== ROOT &&
                 crumbs.map((crumb, index) => (
@@ -1253,11 +1264,14 @@ function ProjectView({ nodes, thumbnails }: Props) {
                 ))}
               {isFiltering && (
                 <span className="Assets-crumbs-results">
-                  {resultCount} {resultCount === 1 ? 'Result' : 'Results'}
-                  {lastSelected !== ROOT && (
-                    <button onClick={() => setLastSelected(ROOT)}>Search all folders</button>
+                  {t(
+                    '{resultCount, plural, one {{resultCount} Result} other {{resultCount} Results}}',
+                    { resultCount },
                   )}
-                  <button onClick={handleClearFilters}>Clear</button>
+                  {lastSelected !== ROOT && (
+                    <button onClick={() => setLastSelected(ROOT)}>{t('Search all folders')}</button>
+                  )}
+                  <button onClick={handleClearFilters}>{t('Clear')}</button>
                 </span>
               )}
             </nav>
@@ -1265,7 +1279,7 @@ function ProjectView({ nodes, thumbnails }: Props) {
           <div className="ProjectView-scroll">
             {tiles.length === 0 && (
               <div className="ProjectView-empty">
-                {isFiltering ? 'No assets match your search.' : 'This folder is empty.'}
+                {isFiltering ? t('No assets match your search.') : t('This folder is empty.')}
               </div>
             )}
             <div className="FolderView">

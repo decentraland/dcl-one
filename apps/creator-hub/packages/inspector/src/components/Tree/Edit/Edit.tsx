@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
 
+import { t } from '../../../lib/i18n';
 import { ConfirmModal } from '../../Modal';
 import { Input } from '../../Input';
 import type { Props } from './types';
@@ -32,13 +33,13 @@ export function Edit({ value, onCancel, onSubmit }: Props) {
     <>
       <ConfirmModal
         isOpen={isOpen && tmpValue !== value}
-        title="Rename"
-        confirmLabel="Rename"
+        title={t('Rename')}
+        confirmLabel={t('Rename')}
         onConfirm={handleConfirm}
         onCancel={handleModalClose}
         className="EditTree"
       >
-        Do you want to rename "{value}" to "{tmpValue}"?
+        {t('Do you want to rename "{value}" to "{tmpValue}"?', { value, tmpValue })}
       </ConfirmModal>
       <Input
         value={value}

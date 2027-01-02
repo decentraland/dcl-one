@@ -1,6 +1,7 @@
 import type { PBGltfContainer } from '@dcl/ecs';
 import { ColliderLayer } from '@dcl/ecs';
 
+import { t } from '../../../lib/i18n';
 import { toNumber, toString } from '../utils';
 import { isColliderName, parseGltfJson } from '../../../lib/utils/gltf';
 import type { TreeNode } from '../../ProjectAssetExplorer/ProjectView';
@@ -49,51 +50,51 @@ export const isModel = (node: TreeNode): node is AssetNodeItem =>
 export const COLLISION_LAYERS = [
   {
     value: ColliderLayer.CL_NONE,
-    label: 'None',
+    label: t('None'),
   },
   {
     value: ColliderLayer.CL_POINTER,
-    label: 'Pointer',
+    label: t('Pointer'),
   },
   {
     value: ColliderLayer.CL_PHYSICS,
-    label: 'Physics',
+    label: t('Physics'),
   },
   {
     value: ColliderLayer.CL_PHYSICS | ColliderLayer.CL_POINTER,
-    label: 'Physics and Pointer',
+    label: t('Physics and Pointer'),
   },
   {
     value: ColliderLayer.CL_CUSTOM1,
-    label: 'Custom 1',
+    label: t('Custom 1'),
   },
   {
     value: ColliderLayer.CL_CUSTOM2,
-    label: 'Custom 2',
+    label: t('Custom 2'),
   },
   {
     value: ColliderLayer.CL_CUSTOM3,
-    label: 'Custom 3',
+    label: t('Custom 3'),
   },
   {
     value: ColliderLayer.CL_CUSTOM4,
-    label: 'Custom 4',
+    label: t('Custom 4'),
   },
   {
     value: ColliderLayer.CL_CUSTOM5,
-    label: 'Custom 5',
+    label: t('Custom 5'),
   },
   {
     value: ColliderLayer.CL_CUSTOM6,
-    label: 'Custom 6',
+    label: t('Custom 6'),
   },
   {
     value: ColliderLayer.CL_CUSTOM7,
-    label: 'Custom 7',
+    label: t('Custom 7'),
   },
   {
     value: ColliderLayer.CL_CUSTOM8,
-    label: 'Custom 8',
+    label: t('Custom 8'),
   },
 ];
 

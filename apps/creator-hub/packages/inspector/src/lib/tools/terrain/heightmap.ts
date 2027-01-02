@@ -1,5 +1,7 @@
 import type { GreyImage } from './generate';
 
+import { t } from '../../i18n';
+
 /** Largest heightmap side read, in pixels: far finer than any scene's grid. */
 export const MAX_HEIGHTMAP_SIDE = 4096;
 
@@ -41,7 +43,7 @@ async function inflate(data: Uint8Array, limit: number): Promise<Uint8Array> {
  * 16 bits, not interlaced; colour is averaged to grey.
  */
 export async function decodePngGrey(bytes: Uint8Array): Promise<GreyImage> {
-  if (!isPng(bytes)) throw new Error('Not a PNG file');
+  if (!isPng(bytes)) throw new Error(t('Not a PNG file'));
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let offset = 8;
   let width = 0;
@@ -60,7 +62,7 @@ export async function decodePngGrey(bytes: Uint8Array): Promise<GreyImage> {
       depth = body[8];
       type = body[9];
       if (body[12] !== 0)
-        throw new Error('Interlaced PNGs are not supported; save it without interlacing');
+        throw new Error(t('Interlaced PNGs are not supported; save it without interlacing'));
     } else if (name === 'IDAT') {
       parts.push(body);
     } else if (name === 'tEXt') {
@@ -77,10 +79,12 @@ export async function decodePngGrey(bytes: Uint8Array): Promise<GreyImage> {
   }
   const channels = CHANNELS[type];
   if (!channels || (depth !== 8 && depth !== 16)) {
-    throw new Error('Use a greyscale or colour PNG with 8 or 16 bits per channel');
+    throw new Error(t('Use a greyscale or colour PNG with 8 or 16 bits per channel'));
   }
   if (width < 2 || height < 2 || width > MAX_HEIGHTMAP_SIDE || height > MAX_HEIGHTMAP_SIDE) {
-    throw new Error(`A heightmap must be 2 to ${MAX_HEIGHTMAP_SIDE} pixels a side`);
+    throw new Error(
+      t('A heightmap must be 2 to {MAX_HEIGHTMAP_SIDE} pixels a side', { MAX_HEIGHTMAP_SIDE }),
+    );
   }
   const joined = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
   let at = 0;
@@ -91,7 +95,7 @@ export async function decodePngGrey(bytes: Uint8Array): Promise<GreyImage> {
   const bytesPerPixel = channels * (depth / 8);
   const stride = width * bytesPerPixel;
   const raw = await inflate(joined, height * (stride + 1));
-  if (raw.length < height * (stride + 1)) throw new Error('The PNG is truncated');
+  if (raw.length < height * (stride + 1)) throw new Error(t('The PNG is truncated'));
 
   const data = new Float32Array(width * height);
   const previous = new Uint8Array(stride);
@@ -129,7 +133,7 @@ export async function decodePngGrey(bytes: Uint8Array): Promise<GreyImage> {
           break;
         }
         default:
-          throw new Error('The PNG is damaged');
+          throw new Error(t('The PNG is damaged'));
       }
       line[i] = value & 0xff;
     }
@@ -153,7 +157,7 @@ async function decodeWithCanvas(bytes: Uint8Array, type: string): Promise<GreyIm
   const height = Math.min(bitmap.height, MAX_HEIGHTMAP_SIDE);
   const canvas = new OffscreenCanvas(width, height);
   const context = canvas.getContext('2d');
-  if (!context) throw new Error('The image could not be read');
+  if (!context) throw new Error(t('The image could not be read'));
   context.drawImage(bitmap, 0, 0, width, height);
   bitmap.close();
   const pixels = context.getImageData(0, 0, width, height).data;

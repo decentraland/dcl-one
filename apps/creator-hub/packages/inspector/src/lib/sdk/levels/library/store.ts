@@ -1,5 +1,6 @@
 import { Transform } from '@dcl/ecs';
 
+import { t } from '../../../i18n';
 import type { FileSystemInterface } from '../../../data-layer/types';
 import { hashBytes } from '../../../utils/hash';
 import { isSafeResourcePath } from '../../../utils/path-utils';
@@ -68,17 +69,22 @@ type Problem =
   | 'copy';
 
 const REASONS: Record<Problem, string> = {
-  locked: 'It can’t be read right now. Try again',
-  damaged: 'Its files are damaged. Save it again from a scene that has it, or delete it',
-  newer: 'It was made with a newer Creator Hub',
-  copy: 'It is in My levels twice. Delete the one you don’t need',
+  locked: t('It can’t be read right now. Try again'),
+  damaged: t('Its files are damaged. Save it again from a scene that has it, or delete it'),
+  newer: t('It was made with a newer Creator Hub'),
+  copy: t('It is in My levels twice. Delete the one you don’t need'),
 };
 
-const REFUSALS: Record<Problem, string> = {
-  locked: 'can’t be read right now. Try again, or delete it there',
-  damaged: 'is damaged. Save it again from a scene that has it, or delete it there',
-  newer: 'was made with a newer Creator Hub',
-  copy: 'is there twice. Delete the one you don’t need',
+const REFUSALS: Record<Problem, (name: string) => string> = {
+  locked: name =>
+    t('“{name}” in My levels can’t be read right now. Try again, or delete it there', { name }),
+  damaged: name =>
+    t(
+      '“{name}” in My levels is damaged. Save it again from a scene that has it, or delete it there',
+      { name },
+    ),
+  newer: name => t('“{name}” in My levels was made with a newer Creator Hub', { name }),
+  copy: name => t('“{name}” in My levels is there twice. Delete the one you don’t need', { name }),
 };
 
 /** The system refuses to read something that is there. */
@@ -87,7 +93,7 @@ class LockedError extends Error {}
 /** What was asked for needs a level that can't be used. */
 class BrokenLevelError extends Error {
   constructor(name: string, problem: Problem, options?: ErrorOptions) {
-    super(`“${name}” in My levels ${REFUSALS[problem]}`, options);
+    super(REFUSALS[problem](name), options);
   }
 }
 
@@ -163,6 +169,7 @@ function parseManifest(text: string): Map<string, string> {
   const { files } = JSON.parse(text) as { files: Record<string, string> };
   const hashes = new Map(Object.entries(files));
   for (const path of hashes.keys()) {
+    // untranslated: a mistake of the editor, never of the user
     if (!isSafeResourcePath(path)) throw new Error(`"${path}" is not in its folder`);
   }
   return hashes;
@@ -192,7 +199,7 @@ export function createStore(fs: LibraryFs) {
     try {
       return await listFolder(fs, path);
     } catch (cause) {
-      throw new LockedError('My levels can’t be read right now. Try again', { cause });
+      throw new LockedError(t('My levels can’t be read right now. Try again'), { cause });
     }
   };
 
@@ -223,6 +230,7 @@ export function createStore(fs: LibraryFs) {
       const name = nameOf(path);
       const siblings = await list(path.slice(0, -name.length - 1));
       if (!siblings.some(item => item.name === name)) return null;
+      // untranslated: only logged, the card says why
       throw new LockedError(`${path} can’t be read`, { cause });
     }
   };
@@ -255,6 +263,7 @@ export function createStore(fs: LibraryFs) {
 
   const readLevelFile = async (...names: string[]): Promise<LevelFile> => {
     const bytes = await readFile(pathOf(...names, FILE_NAME));
+    // untranslated: only logged; the card says that the files are damaged
     if (!bytes) throw new LevelFormatError('The file is missing');
     return parseLevelFile(decode(bytes));
   };
@@ -328,7 +337,7 @@ export function createStore(fs: LibraryFs) {
   };
 
   const checkThere = (found: Found | null | undefined, { name }: Level): MyLevel => {
-    if (!found) throw new Error(`“${name}” is no longer in My levels`);
+    if (!found) throw new Error(t('“{name}” is no longer in My levels', { name }));
     return getLevel(found);
   };
 
@@ -538,7 +547,10 @@ export function createStore(fs: LibraryFs) {
       });
       if (content) return content;
       throw new LevelFilesError(
-        `“${name}” in My levels has lost its ${nameOf(path)}. Save it again from a scene that has it`,
+        t('“{name}” in My levels has lost its {file}. Save it again from a scene that has it', {
+          name,
+          file: nameOf(path),
+        }),
       );
     },
 

@@ -2,6 +2,7 @@ import React from 'react';
 import { contextMenu, Item, Separator } from 'react-contexify';
 import { GeneralAdd, GeneralDelete, GeneralEdit, GeneralReset } from '@dcl/one-ui';
 
+import { t } from '../../lib/i18n';
 import { ContextMenu } from '../ContexMenu/ContextMenu';
 import { getMyCard, useLevels, useMyLevels } from './context';
 
@@ -38,7 +39,7 @@ export function MyLevelMenus() {
         size={16}
         aria-hidden
       />
-      Delete
+      {t('Delete')}
     </Item>
   );
   const retryItem = (
@@ -50,7 +51,7 @@ export function MyLevelMenus() {
         size={16}
         aria-hidden
       />
-      Try again
+      {t('Try again')}
     </Item>
   );
   return (
@@ -65,7 +66,7 @@ export function MyLevelMenus() {
             className={styles.menuMark}
             aria-hidden
           />
-          Place in scene
+          {t('Place in scene')}
           <kbd className={styles.menuKey}>↵</kbd>
         </Item>
         <Separator />
@@ -79,7 +80,7 @@ export function MyLevelMenus() {
             size={16}
             aria-hidden
           />
-          Rename
+          {t('Rename')}
         </Item>
         {deleteItem}
       </ContextMenu>
@@ -93,7 +94,7 @@ export function MyLevelMenus() {
             size={16}
             aria-hidden
           />
-          Hide
+          {t('Hide')}
         </Item>
       </ContextMenu>
       <ContextMenu id={BROKEN_MENU_ID}>

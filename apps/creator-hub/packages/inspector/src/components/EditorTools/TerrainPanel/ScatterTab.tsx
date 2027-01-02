@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { TbTrash } from 'react-icons/tb';
 
+import { t } from '../../../lib/i18n';
 import { Button } from '../../Button';
 import { CheckboxField, ColorPicker, Dropdown } from '../../ui';
 import { Section } from './Section';
@@ -16,22 +17,26 @@ import { Hint, WithInfo } from '../shared/Hint';
 
 /** Where a model's copies may stand around water, as the scatter tab offers it. */
 const WATER_PLACES: { value: ScatterWater; label: string; hint: string }[] = [
-  { value: 'dry', label: 'Avoid water', hint: 'No copies under water; ones already there hide.' },
-  { value: 'anywhere', label: 'Anywhere', hint: 'Copies stand on the ground, wet or dry.' },
+  {
+    value: 'dry',
+    label: t('Avoid water'),
+    hint: t('No copies under water; ones already there hide.'),
+  },
+  { value: 'anywhere', label: t('Anywhere'), hint: t('Copies stand on the ground, wet or dry.') },
   {
     value: 'shallow',
-    label: 'Only in shallow water',
-    hint: 'On the bed of water up to 0.8 m deep: reeds, stones, sunken logs.',
+    label: t('Only in shallow water'),
+    hint: t('On the bed of water up to 0.8 m deep: reeds, stones, sunken logs.'),
   },
   {
     value: 'shore',
-    label: 'Only at the shore',
-    hint: 'At the waterline and on the bank up to 1.5 m from it.',
+    label: t('Only at the shore'),
+    hint: t('At the waterline and on the bank up to 1.5 m from it.'),
   },
   {
     value: 'floating',
-    label: 'Floating on the water',
-    hint: 'On the surface of any water: lily pads, leaves.',
+    label: t('Floating on the water'),
+    hint: t('On the surface of any water: lily pads, leaves.'),
   },
 ];
 
@@ -59,8 +64,8 @@ export const AddModel: React.FC<Props & { busy: boolean; onClose?: () => void }>
   return (
     <div className={styles.layerEditor}>
       <Dropdown
-        label="A model from the scene"
-        placeholder={state.sceneModels.length ? 'Choose a model' : 'No models in the scene'}
+        label={t('A model from the scene')}
+        placeholder={state.sceneModels.length ? t('Choose a model') : t('No models in the scene')}
         searchable
         disabled={busy || state.sceneModels.length === 0}
         options={state.sceneModels
@@ -70,10 +75,10 @@ export const AddModel: React.FC<Props & { busy: boolean; onClose?: () => void }>
         onChange={e => add({ src: String(e.target.value) })}
       />
       {state.catalogModels === null ? (
-        <p className={styles.hint}>Loading the asset packs…</p>
+        <p className={styles.hint}>{t('Loading the asset packs…')}</p>
       ) : state.catalogModels.length > 0 ? (
         <>
-          <span className={styles.label}>From the asset packs: Nature</span>
+          <span className={styles.label}>{t('From the asset packs: Nature')}</span>
           <div className={styles.catalog}>
             {state.catalogModels.map(model => (
               <Hint
@@ -107,12 +112,13 @@ export const AddModel: React.FC<Props & { busy: boolean; onClose?: () => void }>
           size="sm"
           onClick={onClose}
         >
-          Cancel
+          {t('Cancel')}
         </Button>
       )}
       <p className={styles.hint}>
-        Still models only: rigged or animated ones are refused. Each parcel saves one file per
-        model, so a copy costs only its triangles.
+        {t(
+          'Still models only: rigged or animated ones are refused. Each parcel saves one file per model, so a copy costs only its triangles.',
+        )}
       </p>
     </div>
   );
@@ -136,7 +142,7 @@ const ModelSettings: React.FC<Props & { busy: boolean; index: number }> = ({
     >
       <div className={styles.layerEditor}>
         <CommitRange
-          label="Copies per 10 m²"
+          label={t('Copies per 10 m²')}
           min={0.2}
           max={20}
           step={0.2}
@@ -146,7 +152,7 @@ const ModelSettings: React.FC<Props & { busy: boolean; index: number }> = ({
         />
         <div className={styles.pair}>
           <CommitRange
-            label="Smallest"
+            label={t('Smallest')}
             min={0.1}
             max={4}
             step={0.05}
@@ -155,7 +161,7 @@ const ModelSettings: React.FC<Props & { busy: boolean; index: number }> = ({
             onCommit={scaleMin => set({ scaleMin })}
           />
           <CommitRange
-            label="Largest"
+            label={t('Largest')}
             min={0.1}
             max={4}
             step={0.05}
@@ -165,7 +171,7 @@ const ModelSettings: React.FC<Props & { busy: boolean; index: number }> = ({
           />
         </div>
         <CommitRange
-          label="Random heading (°)"
+          label={t('Random heading (°)')}
           min={0}
           max={360}
           step={15}
@@ -174,7 +180,7 @@ const ModelSettings: React.FC<Props & { busy: boolean; index: number }> = ({
           onCommit={turnMax => set({ turnMax })}
         />
         <CommitRange
-          label="Random tilt (°)"
+          label={t('Random tilt (°)')}
           min={0}
           max={MAX_SCATTER_TILT}
           step={1}
@@ -183,17 +189,21 @@ const ModelSettings: React.FC<Props & { busy: boolean; index: number }> = ({
           onCommit={tiltMax => set({ tiltMax })}
         />
         <Segmented
-          label="Stands"
+          label={t('Stands')}
           value={model.lean ? 'lean' : 'upright'}
           disabled={busy}
           options={[
-            { value: 'upright', label: 'Upright', hint: 'Trees and posts stand straight' },
-            { value: 'lean', label: 'With the slope', hint: 'Rocks and bushes follow the ground' },
+            { value: 'upright', label: t('Upright'), hint: t('Trees and posts stand straight') },
+            {
+              value: 'lean',
+              label: t('With the slope'),
+              hint: t('Rocks and bushes follow the ground'),
+            },
           ]}
           onChange={value => set({ lean: value === 'lean' })}
         />
         <Dropdown
-          label="Water"
+          label={t('Water')}
           disabled={busy}
           options={WATER_PLACES}
           value={model.water}
@@ -202,14 +212,14 @@ const ModelSettings: React.FC<Props & { busy: boolean; index: number }> = ({
         <p className={styles.hint}>
           {WATER_PLACES.find(place => place.value === model.water)?.hint}
         </p>
-        <Hint label="Removes every copy of this model">
+        <Hint label={t('Removes every copy of this model')}>
           <Button
             variant="outline"
             size="sm"
             disabled={busy}
             onClick={() => void perform({ type: 'removeScatterModel', index })}
           >
-            <TbTrash /> Remove model
+            <TbTrash /> {t('Remove model')}
           </Button>
         </Hint>
       </div>
@@ -228,12 +238,12 @@ const GrassMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }
         basics={false}
       />
       <Section
-        label="Grass"
+        label={t('Grass')}
         initialOpen
       >
         <div className={styles.layerEditor}>
           <CommitRange
-            label="Blade height (m)"
+            label={t('Blade height (m)')}
             min={0.1}
             max={2}
             step={0.05}
@@ -241,9 +251,9 @@ const GrassMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }
             disabled={busy}
             onCommit={height => void perform({ type: 'setGrass', patch: { height } })}
           />
-          <Hint label="Grows no grass under water">
+          <Hint label={t('Grows no grass under water')}>
             <CheckboxField
-              label="Avoid water"
+              label={t('Avoid water')}
               checked={grass.avoidWater}
               disabled={busy}
               onChange={e =>
@@ -251,9 +261,13 @@ const GrassMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }
               }
             />
           </Hint>
-          <WithInfo text="Blades take the colour of the ground they grow from: green on Grass, dry on Sand or Dirt. Turn it off to give all grass one colour.">
+          <WithInfo
+            text={t(
+              'Blades take the colour of the ground they grow from: green on Grass, dry on Sand or Dirt. Turn it off to give all grass one colour.',
+            )}
+          >
             <CheckboxField
-              label="Match the ground"
+              label={t('Match the ground')}
               checked={grass.matchGround}
               disabled={busy}
               onChange={e =>
@@ -262,9 +276,13 @@ const GrassMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }
             />
           </WithInfo>
           {!grass.matchGround && (
-            <WithInfo text="Colour is for all grass; give a layer its own colour to keep, say, dry grass on Dirt and green grass on Grass.">
+            <WithInfo
+              text={t(
+                'Colour is for all grass; give a layer its own colour to keep, say, dry grass on Dirt and green grass on Grass.',
+              )}
+            >
               <ColorPicker
-                label="Colour"
+                label={t('Colour')}
                 value={hexOfLinear(grass.color)}
                 disabled={busy}
                 onChange={e =>
@@ -291,9 +309,13 @@ const GrassMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }
                   key={layer.id}
                   className={styles.layerEditor}
                 >
-                  <Hint label="Grass on this layer keeps a colour of its own, whatever the ground or the Colour above">
+                  <Hint
+                    label={t(
+                      'Grass on this layer keeps a colour of its own, whatever the ground or the Colour above',
+                    )}
+                  >
                     <CheckboxField
-                      label={`Own colour on ${layer.name}`}
+                      label={t('Own colour on {name}', { name: layer.name })}
                       checked={!!own}
                       disabled={busy}
                       onChange={e => setOwn(e.target.checked ? grass.color : null)}
@@ -301,7 +323,7 @@ const GrassMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }
                   </Hint>
                   {own && (
                     <ColorPicker
-                      label={`Grass on ${layer.name}`}
+                      label={t('Grass on {name}', { name: layer.name })}
                       value={hexOfLinear(own)}
                       disabled={busy}
                       onChange={e => setOwn(linearOfHex(String(e.target.value)))}
@@ -310,9 +332,13 @@ const GrassMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }
                 </div>
               );
             })}
-          <WithInfo text="Each tuft is 4 triangles. Past the budget a parcel's grass thins evenly, so the scene stays inside its triangle limit.">
+          <WithInfo
+            text={t(
+              "Each tuft is 4 triangles. Past the budget a parcel's grass thins evenly, so the scene stays inside its triangle limit.",
+            )}
+          >
             <CommitRange
-              label="Triangles per parcel"
+              label={t('Triangles per parcel')}
               min={0}
               max={MAX_GRASS_BUDGET}
               step={100}
@@ -352,9 +378,9 @@ export const ScatterMore: React.FC<Props & { busy: boolean }> = ({ state, perfor
             <div
               className={styles.layerEditor}
               role="group"
-              aria-label="Weights"
+              aria-label={t('Weights')}
             >
-              <span className={styles.label}>How often each model is placed</span>
+              <span className={styles.label}>{t('How often each model is placed')}</span>
               {mix.map(i => {
                 const m = state.scatter[i];
                 if (!m) return null;
@@ -379,7 +405,11 @@ export const ScatterMore: React.FC<Props & { busy: boolean }> = ({ state, perfor
             <>
               <p className={styles.hint}>
                 {model.problem ??
-                  `${model.name}: ${model.copies} placed · ${model.triangles.toLocaleString()} triangles each`}
+                  t('{name}: {copies} placed · {triangles} triangles each', {
+                    name: model.name,
+                    copies: model.copies,
+                    triangles: model.triangles.toLocaleString(),
+                  })}
               </p>
               <ModelSettings
                 state={state}

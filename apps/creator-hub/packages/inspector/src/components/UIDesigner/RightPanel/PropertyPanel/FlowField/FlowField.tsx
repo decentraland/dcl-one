@@ -1,5 +1,6 @@
 import React from 'react';
 
+import { t } from '../../../../../lib/i18n';
 import { type FlowValue, flowPatch, flowValue, isWrapping, wrapPatch } from '../flow';
 import { radioGroupKeyDown, radioTabIndex } from '../radio-group';
 
@@ -14,28 +15,28 @@ interface FlowFieldProps {
 const CELLS: { value: FlowValue; label: string; hint: string }[] = [
   {
     value: 'free',
-    label: 'Free',
-    hint: 'Free — place children at their own positions instead of flowing them',
+    label: t('Free'),
+    hint: t('Free — place children at their own positions instead of flowing them'),
   },
   {
     value: 'column',
-    label: 'Column',
-    hint: 'Column — stack children top to bottom',
+    label: t('Column'),
+    hint: t('Column — stack children top to bottom'),
   },
   {
     value: 'column-reverse',
-    label: 'Column reverse',
-    hint: 'Column reverse — stack children bottom to top',
+    label: t('Column reverse'),
+    hint: t('Column reverse — stack children bottom to top'),
   },
   {
     value: 'row',
-    label: 'Row',
-    hint: 'Row — lay children out left to right',
+    label: t('Row'),
+    hint: t('Row — lay children out left to right'),
   },
   {
     value: 'row-reverse',
-    label: 'Row reverse',
-    hint: 'Row reverse — lay children out right to left',
+    label: t('Row reverse'),
+    hint: t('Row reverse — lay children out right to left'),
   },
 ];
 
@@ -56,7 +57,7 @@ export const FlowField: React.FC<FlowFieldProps> = ({ value, onPatch, onFree }) 
       <div
         className="ui-designer-flow-group ui-designer-segmented"
         role="radiogroup"
-        aria-label="Flow"
+        aria-label={t('Flow')}
         onKeyDown={radioGroupKeyDown(CELL_VALUES, current, pick)}
       >
         {CELLS.map((cell, index) => (
@@ -77,9 +78,9 @@ export const FlowField: React.FC<FlowFieldProps> = ({ value, onPatch, onFree }) 
       <button
         type="button"
         aria-pressed={wrapping}
-        aria-label="Wrap children"
+        aria-label={t('Wrap children')}
         className="ui-designer-flow-cell ui-designer-toggle wrap"
-        title="Wrap — let children flow onto multiple lines when they do not fit on one"
+        title={t('Wrap — let children flow onto multiple lines when they do not fit on one')}
         data-flow="wrap"
         onClick={() => onPatch(wrapPatch(!wrapping))}
       />

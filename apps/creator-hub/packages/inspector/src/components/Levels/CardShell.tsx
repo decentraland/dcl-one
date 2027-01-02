@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useDrag } from 'react-dnd';
 import { GeneralWarning } from '@dcl/one-ui';
 
+import { t } from '../../lib/i18n';
 import { DropTypesEnum } from '../../lib/sdk/drag-drop';
 import { cx } from '../../lib/utils/cx';
 import { useLevels } from './context';
@@ -21,7 +22,7 @@ function NameInput({ name, onSubmit, onCancel }: NameInputProps) {
     <input
       className={styles.nameInput}
       value={value}
-      aria-label="Level name"
+      aria-label={t('Level name')}
       autoFocus
       onFocus={event => event.currentTarget.select()}
       onChange={event => setValue(event.target.value)}

@@ -1,9 +1,10 @@
 import React from 'react';
 
+import { t } from '../../lib/i18n';
 import type { MyLevelsState } from '../../lib/sdk/levels';
 import { CardShell } from './CardShell';
 import { getMyCard, useMyLevels } from './context';
-import { countOf } from './labels';
+import { countParts } from './labels';
 import { LevelPicture } from './LevelPicture';
 import { openBrokenLevelMenu, openFailedItemMenu, openMyLevelMenu } from './MyLevelMenu';
 
@@ -24,9 +25,9 @@ export function MyLevelCard({ level }: { level: Level }) {
       isShared
       name={name}
       usage={
-        isSame === undefined ? countOf(parts, 'part') : isSame ? 'In this scene' : 'Changed here'
+        isSame === undefined ? countParts(parts) : isSame ? t('In this scene') : t('Changed here')
       }
-      title={`Drag “${name}” into the scene`}
+      title={t('Drag “{name}” into the scene', { name })}
       warning={mine.notes.get(id)}
       picture={
         <LevelPicture
@@ -56,7 +57,7 @@ function BadCard({ id, name, reason, onMenu }: BadCardProps) {
       id={id}
       isShared
       name={name}
-      usage="Can’t be used"
+      usage={t('Can’t be used')}
       title={reason}
       warning={reason}
       isBad

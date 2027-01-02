@@ -1,6 +1,7 @@
 import React from 'react';
 import { TbTrash } from 'react-icons/tb';
 
+import { t } from '../../../lib/i18n';
 import { MAX_DEPTH_RANGE, WATER_STYLES } from '../../../lib/tools/terrain/codec';
 import type { WaterStyle } from '../../../lib/tools/terrain/codec';
 import { DEFAULT_DEPTH_RANGE, WATER_DEPTH_COLOURS } from '../../../lib/tools/terrain/water';
@@ -38,10 +39,10 @@ const DepthColour: React.FC<Props & { busy: boolean; body: TerrainWaterView }> =
     });
   const colour = (rgba: Rgba, hex: string): Rgba => [...linearOfHex(hex), rgba[3]];
   return (
-    <Section label="Depth colour">
+    <Section label={t('Depth colour')}>
       <div className={styles.layerEditor}>
         <CheckboxField
-          label="Colour by depth"
+          label={t('Colour by depth')}
           checked={on}
           disabled={busy}
           onChange={e =>
@@ -55,13 +56,13 @@ const DepthColour: React.FC<Props & { busy: boolean; body: TerrainWaterView }> =
         {on && (
           <>
             <ColorPicker
-              label="Shallow"
+              label={t('Shallow')}
               value={hexOfLinear(shallow)}
               disabled={busy}
               onChange={e => set({ shallow: colour(shallow, String(e.target.value)) })}
             />
             <CommitRange
-              label="Shallow see-through"
+              label={t('Shallow see-through')}
               min={0}
               max={1}
               step={0.05}
@@ -70,13 +71,13 @@ const DepthColour: React.FC<Props & { busy: boolean; body: TerrainWaterView }> =
               onCommit={clear => set({ shallow: [shallow[0], shallow[1], shallow[2], 1 - clear] })}
             />
             <ColorPicker
-              label="Deep"
+              label={t('Deep')}
               value={hexOfLinear(deep)}
               disabled={busy}
               onChange={e => set({ deep: colour(deep, String(e.target.value)) })}
             />
             <CommitRange
-              label="Deep colour from (m)"
+              label={t('Deep colour from (m)')}
               min={0.1}
               max={MAX_DEPTH_RANGE}
               step={0.1}
@@ -85,8 +86,9 @@ const DepthColour: React.FC<Props & { busy: boolean; body: TerrainWaterView }> =
               onCommit={next => set({ range: next })}
             />
             <p className={styles.hint}>
-              The shore shows the shallow colour, fading to the deep one; the water near the shore
-              costs about 2 triangles a square metre.
+              {t(
+                'The shore shows the shallow colour, fading to the deep one; the water near the shore costs about 2 triangles a square metre.',
+              )}
             </p>
           </>
         )}
@@ -96,19 +98,20 @@ const DepthColour: React.FC<Props & { busy: boolean; body: TerrainWaterView }> =
 };
 
 export const STYLE_LABELS: Record<WaterStyle, string> = {
-  lake: 'Lake',
-  tropical: 'Tropical',
-  swamp: 'Swamp',
+  lake: t('Lake'),
+  tropical: t('Tropical'),
+  swamp: t('Swamp'),
 };
 
 /** The scene's water bodies, each with its level, look and depth colour. */
 export const WaterMore: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
   <section className={styles.section}>
     <p className={styles.hint}>
-      Water has no collider: avatars wade through it. The ground can't go below 0 m, so raise the
-      base level (Generate) to dig deep ponds.
+      {t(
+        "Water has no collider: avatars wade through it. The ground can't go below 0 m, so raise the base level (Generate) to dig deep ponds.",
+      )}
     </p>
-    {state.water.length === 0 && <p className={styles.hint}>No water yet.</p>}
+    {state.water.length === 0 && <p className={styles.hint}>{t('No water yet.')}</p>}
     {state.water.map(body => (
       <div
         key={body.id}
@@ -116,12 +119,12 @@ export const WaterMore: React.FC<Props & { busy: boolean }> = ({ state, perform,
       >
         <div className={styles.rowBetween}>
           <span className={styles.itemTitle}>{body.id}</span>
-          <Hint label="Remove this water">
+          <Hint label={t('Remove this water')}>
             <button
               type="button"
               className={styles.iconButton}
               disabled={busy}
-              aria-label={`Remove ${body.id}`}
+              aria-label={t('Remove {id}', { id: body.id })}
               onClick={() => void perform({ type: 'removeWater', id: body.id })}
             >
               <TbTrash />
@@ -129,7 +132,7 @@ export const WaterMore: React.FC<Props & { busy: boolean }> = ({ state, perform,
           </Hint>
         </div>
         <CommitRange
-          label="Level (m)"
+          label={t('Level (m)')}
           min={0}
           max={Math.max(1, Math.floor(state.maxHeight))}
           step={0.05}
@@ -138,7 +141,7 @@ export const WaterMore: React.FC<Props & { busy: boolean }> = ({ state, perform,
           onCommit={level => void perform({ type: 'setWater', id: body.id, level })}
         />
         <Segmented
-          label="Water style"
+          label={t('Water style')}
           value={body.style}
           disabled={busy}
           options={WATER_STYLES.map(style => ({ value: style, label: STYLE_LABELS[style] }))}
@@ -153,8 +156,10 @@ export const WaterMore: React.FC<Props & { busy: boolean }> = ({ state, perform,
         {body.empty && (
           <p className={styles.hint}>
             {body.covered
-              ? 'Under other water: raise its level, or lower or remove the water over it, to see it.'
-              : 'Below the ground where it was placed: raise the level to see it.'}
+              ? t(
+                  'Under other water: raise its level, or lower or remove the water over it, to see it.',
+                )
+              : t('Below the ground where it was placed: raise the level to see it.')}
           </p>
         )}
       </div>

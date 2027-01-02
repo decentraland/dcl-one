@@ -13,7 +13,7 @@ import {
   browserTracingIntegration,
   replayIntegration,
 } from '@sentry/electron/renderer';
-import { TranslationProvider } from '/@/components/TranslationProvider';
+import { RemountOnLocaleChange, TranslationProvider } from '/@/components/TranslationProvider';
 
 import { AuthProvider } from '/@/components/AuthProvider';
 import { PageViewTracker } from '/@/components/PageViewTracker';
@@ -38,6 +38,7 @@ import { TemplatesPage } from '/@/components/TemplatesPage';
 import { MorePage } from '/@/components/MorePage';
 import { VideosPage } from '/@/components/VideosPage';
 import { DocsPage } from '/@/components/DocsPage';
+import { AppSettingsHost } from '/@/components/Modals/AppSettings';
 import { Snackbar } from '/@/components/Snackbar';
 import { ScrollToTop } from '/@/components/ScrollToTop';
 import { AppErrorBoundary, RouteErrorBoundary } from '/@/components/ErrorBoundary';
@@ -129,77 +130,80 @@ if (isAiChatWindow || isConsoleWindow) {
                   <AiSharingUploader />
                   <AiTurnEvents />
                   <RouteErrorBoundary>
-                    <Routes>
-                      <Route
-                        path="/"
-                        element={<HomePage />}
-                      />
-                      <Route
-                        path="/home"
-                        element={<HomePage />}
-                      />
-                      <Route
-                        path="/scenes"
-                        element={<ScenesPage />}
-                      />
-                      <Route
-                        path="/templates"
-                        element={<TemplatesPage />}
-                      />
-                      <Route
-                        path="/collections"
-                        element={<CollectionsPage />}
-                      />
-                      <Route
-                        path="/analytics"
-                        element={<AnalyticsPage />}
-                      />
-                      <Route
-                        path="/analytics/:placeId"
-                        element={<AnalyticsDetailPage />}
-                      />
-                      <Route
-                        path="/manage"
-                        element={<ManagePage />}
-                      />
-                      <Route
-                        path="/manage/land/:id/:tab?"
-                        element={<LandDetailPage />}
-                      />
-                      <Route
-                        path="/manage/world/:name/:tab?"
-                        element={<WorldDetailPage />}
-                      />
-                      <Route
-                        path="/earn"
-                        element={<EarnPage />}
-                      />
-                      <Route
-                        path="/learn"
-                        element={<LearnPage />}
-                      />
-                      <Route
-                        path="/learn/videos"
-                        element={<VideosPage />}
-                      />
-                      <Route
-                        path="/learn/docs"
-                        element={<DocsPage />}
-                      />
-                      <Route
-                        path="/more"
-                        element={<MorePage />}
-                      />
-                      <Route
-                        path="/editor"
-                        element={<EditorPage />}
-                      />
-                      <Route
-                        path="/sign-in"
-                        element={<SignInPage />}
-                      />
-                    </Routes>
+                    <RemountOnLocaleChange>
+                      <Routes>
+                        <Route
+                          path="/"
+                          element={<HomePage />}
+                        />
+                        <Route
+                          path="/home"
+                          element={<HomePage />}
+                        />
+                        <Route
+                          path="/scenes"
+                          element={<ScenesPage />}
+                        />
+                        <Route
+                          path="/templates"
+                          element={<TemplatesPage />}
+                        />
+                        <Route
+                          path="/collections"
+                          element={<CollectionsPage />}
+                        />
+                        <Route
+                          path="/analytics"
+                          element={<AnalyticsPage />}
+                        />
+                        <Route
+                          path="/analytics/:placeId"
+                          element={<AnalyticsDetailPage />}
+                        />
+                        <Route
+                          path="/manage"
+                          element={<ManagePage />}
+                        />
+                        <Route
+                          path="/manage/land/:id/:tab?"
+                          element={<LandDetailPage />}
+                        />
+                        <Route
+                          path="/manage/world/:name/:tab?"
+                          element={<WorldDetailPage />}
+                        />
+                        <Route
+                          path="/earn"
+                          element={<EarnPage />}
+                        />
+                        <Route
+                          path="/learn"
+                          element={<LearnPage />}
+                        />
+                        <Route
+                          path="/learn/videos"
+                          element={<VideosPage />}
+                        />
+                        <Route
+                          path="/learn/docs"
+                          element={<DocsPage />}
+                        />
+                        <Route
+                          path="/more"
+                          element={<MorePage />}
+                        />
+                        <Route
+                          path="/editor"
+                          element={<EditorPage />}
+                        />
+                        <Route
+                          path="/sign-in"
+                          element={<SignInPage />}
+                        />
+                      </Routes>
+                    </RemountOnLocaleChange>
                   </RouteErrorBoundary>
+                  <AppSettingsHost />
                   <Snackbar />
                 </AuthProvider>
               </Router>

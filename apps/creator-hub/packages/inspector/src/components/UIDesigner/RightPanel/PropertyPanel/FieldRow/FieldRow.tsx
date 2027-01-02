@@ -3,6 +3,7 @@ import { useCallback } from 'react';
 import type { Entity } from '@dcl/ecs';
 import type { TextureUnion } from '@dcl/ecs';
 import type { Alignment } from '../alignment-presets';
+import { t } from '../../../../../lib/i18n';
 import { AnchorPresetField } from '../AnchorPresetField';
 import { BindableField } from '../BindableField';
 import { Block } from '../../../../Block';
@@ -180,7 +181,7 @@ export const FieldRow = React.memo(function FieldRow({
           <Dropdown
             options={UNIT_OPTIONS}
             value={unit}
-            aria-label="Unit"
+            aria-label={t('Unit')}
             onChange={e => {
               const nextUnit = Number(e.target.value);
               const parent = measureParentBox(entity);
@@ -201,7 +202,7 @@ export const FieldRow = React.memo(function FieldRow({
         ((componentValue?.positionType as number | undefined) ?? YGPT_RELATIVE) === YGPT_ABSOLUTE;
       return (
         <Block
-          label={absolute ? field.label : 'Resize'}
+          label={absolute ? field.label : t('Resize')}
           info={field.info}
         >
           <ResizeField

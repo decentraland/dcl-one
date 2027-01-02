@@ -3,6 +3,7 @@ import { ComponentName, getNextId } from '@dcl/asset-packs';
 import { Quaternion, Vector3 } from '@dcl/ecs-math';
 import { Matrix } from '@dcl/ecs-math/dist/Matrix';
 
+import { t } from '../../i18n';
 import { createEngineContext } from '../../data-layer/host/utils/engine';
 import { getWorldMatrix } from '../../logic/math';
 import type { EditorComponents, LevelInstanceComponent, Node } from '../components';
@@ -60,12 +61,12 @@ function planGroup(engine: IEngine, tops: readonly Entity[]): Group {
 
 /** Why the entities can't become a level, or null when they can. */
 export function findCreateProblem(engine: IEngine, chosen: readonly Entity[]): string | null {
-  if (!chosen.length || chosen.some(isRoot)) return 'Choose the entities to make a level of';
+  if (!chosen.length || chosen.some(isRoot)) return t('Choose the entities to make a level of');
   const Transform = getTransforms(engine);
   for (const entity of chosen) {
-    if (!Transform.has(entity)) return 'An entity needs a position to be in a level';
+    if (!Transform.has(entity)) return t('An entity needs a position to be in a level');
     const copy = findCopy(engine, entity);
-    if (copy && copy.top !== entity) return 'A part of a level can’t become another level';
+    if (copy && copy.top !== entity) return t('A part of a level can’t become another level');
   }
   return null;
 }

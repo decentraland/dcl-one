@@ -1,5 +1,6 @@
 import React from 'react';
 
+import { t } from '../../lib/i18n';
 import { Button } from '../Button';
 import { Modal } from '../Modal';
 import { LevelPicture } from './LevelPicture';
@@ -15,7 +16,7 @@ type Props = {
 
 /** Asks before a level is deleted from My levels. */
 export function DeleteMyLevelModal({ name, picture, onDelete, onCancel }: Props) {
-  const title = `Delete ${name} from My levels?`;
+  const title = t('Delete {name} from My levels?', { name });
   return (
     <Modal
       isOpen
@@ -30,7 +31,7 @@ export function DeleteMyLevelModal({ name, picture, onDelete, onCancel }: Props)
             src={picture}
             className={styles.picture}
           />
-          <p className={styles.text}>Scenes that already have it keep it.</p>
+          <p className={styles.text}>{t('Scenes that already have it keep it.')}</p>
         </div>
         <div className="ModalActions">
           <Button
@@ -38,7 +39,7 @@ export function DeleteMyLevelModal({ name, picture, onDelete, onCancel }: Props)
             size="lg"
             onClick={onCancel}
           >
-            Cancel
+            {t('Cancel')}
           </Button>
           <Button
             variant="primary"
@@ -46,7 +47,7 @@ export function DeleteMyLevelModal({ name, picture, onDelete, onCancel }: Props)
             autoFocus
             onClick={onDelete}
           >
-            Delete
+            {t('Delete')}
           </Button>
         </div>
       </div>

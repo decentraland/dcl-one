@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { t } from '../../../lib/i18n';
 import * as mobileDebugStore from '../../../lib/logic/mobile-debug-store';
 import EntityNode from './EntityNode';
 import EntityDetail from './EntityDetail';
@@ -89,16 +90,16 @@ function EntityTreeView({
       <div className="EntityTree-toolbar">
         <input
           className="EntityTree-filter"
-          placeholder="Filter by entity ID or component..."
+          placeholder={t('Filter by entity ID or component...')}
           value={filter}
           onChange={e => setFilter(e.target.value)}
         />
         <span className="EntityTree-count">
           {tickEntityIds
-            ? `${tickEntityIds.size} at tick ${selectedTick}`
+            ? t('{size} at tick {selectedTick}', { size: tickEntityIds.size, selectedTick })
             : filter
-              ? `${filteredEids.length} matching`
-              : `${eids.length} entities`}
+              ? t('{count} matching', { count: filteredEids.length })
+              : t('{count} entities', { count: eids.length })}
         </span>
       </div>
       <div className="EntityTree-split">
@@ -136,7 +137,7 @@ function EntityTreeView({
               entity={entities[selectedEid]}
             />
           ) : (
-            <div className="EntityTree-placeholder">Select an entity</div>
+            <div className="EntityTree-placeholder">{t('Select an entity')}</div>
           )}
         </div>
       </div>

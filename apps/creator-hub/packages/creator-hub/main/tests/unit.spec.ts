@@ -5,6 +5,11 @@ import { BrowserWindow } from 'electron';
 import { MAIN_WINDOW_MIN_WIDTH, restoreOrCreateMainWindow } from '../src/mainWindow';
 import { destroyAllWindows } from '../src/modules/window';
 
+const mocks = vi.hoisted(() => ({ getConfig: vi.fn() }));
+
+vi.mock('electron-log/main', () => ({ default: { info: vi.fn(), warn: vi.fn() } }));
+vi.mock('../src/modules/config', () => ({ getConfig: mocks.getConfig }));
+
 /**
  * Mock real electron BrowserWindow API
  */
@@ -37,6 +42,7 @@ vi.mock('electron', () => {
 beforeEach(() => {
   vi.clearAllMocks();
   destroyAllWindows();
+  mocks.getConfig.mockResolvedValue({ settings: {} });
 });
 
 test('Should create the main window', async () => {
@@ -52,8 +58,34 @@ test('Should create the main window', async () => {
   if (loadURLCalls === 1) {
     expect(instance.loadURL).toHaveBeenCalledWith(expect.stringMatching(/index\.html$/));
   } else {
-    expect(instance.loadFile).toHaveBeenCalledWith(expect.stringMatching(/index\.html$/));
+    expect(instance.loadFile).toHaveBeenCalledWith(expect.stringMatching(/index\.html$/), {
+      search: '',
+    });
   }
+});
+
+test('Should load the main window in the language of the settings', async () => {
+  mocks.getConfig.mockResolvedValue({ settings: { language: 'es' } });
+
+  await restoreOrCreateMainWindow();
+
+  const [instance] = vi.mocked(BrowserWindow).mock.instances;
+  expect(instance.loadFile).toHaveBeenCalledWith(expect.any(String), { search: 'locale=es' });
+});
+
+test('Should still load the main window when the settings cannot be read', async () => {
+  mocks.getConfig.mockRejectedValue(new Error('broken config'));
+
+  await restoreOrCreateMainWindow();
+
+  const [instance] = vi.mocked(BrowserWindow).mock.instances;
+  expect(instance.loadFile).toHaveBeenCalledWith(expect.any(String), { search: '' });
+});
+
+test('Should open one window when asked twice while the settings are read', async () => {
+  await Promise.all([restoreOrCreateMainWindow(), restoreOrCreateMainWindow()]);
+
+  expect(vi.mocked(BrowserWindow).mock.instances).toHaveLength(1);
 });
 
 test('Should keep the main window at least 1080px wide', async () => {

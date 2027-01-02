@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 import { ComponentName } from '@dcl/asset-packs';
 
@@ -20,6 +21,7 @@ import type { Props, StatesInput } from './types';
 
 import './StatesInspector.css';
 
+// untranslated: a value the scene keeps
 const NEW_STATE = 'New State';
 
 export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
@@ -103,12 +105,14 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
 
   return (
     <Container
-      label="States"
+      label={t('States')}
       className="StatesInspector"
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="States specify the status of entities. Use triggers to check or change states, and set actions accordingly."
+          text={t(
+            'States specify the status of entities. Use triggers to check or change states, and set actions accordingly.',
+          )}
           link="https://docs.decentraland.org/creator/scene-editor/interactivity/states-and-conditions#states"
           type="help"
         />
@@ -119,7 +123,7 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
     >
       {items.length > 0 ? (
         <Block
-          label="State Name"
+          label={t('State Name')}
           className="states-list"
         >
           {items.map(({ value, isPartial, inputProps }, index) => (
@@ -130,7 +134,7 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
               <TextField
                 rightLabel={
                   !isPartial && isDefaultInAllEntities(value) && !isStateRepeated(value)
-                    ? 'Default'
+                    ? t('Default')
                     : ' '
                 }
                 error={!isPartial && (isStateRepeated(value) || !value.trim())}
@@ -144,7 +148,7 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
                   size="sm"
                   onClick={handleRemove(value)}
                 >
-                  Remove State
+                  {t('Remove State')}
                 </Button>
                 <Button
                   variant="secondary"
@@ -152,14 +156,14 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
                   onClick={handleDefault(value)}
                   disabled={isPartial}
                 >
-                  Set as Default
+                  {t('Set as Default')}
                 </Button>
               </MoreOptionsMenu>
             </div>
           ))}
         </Block>
       ) : null}
-      <AddButton onClick={handleNewState}>Add New State</AddButton>
+      <AddButton onClick={handleNewState}>{t('Add New State')}</AddButton>
     </Container>
   );
 });

@@ -1,5 +1,7 @@
 import React from 'react';
 
+import { locale } from '../i18n';
+
 // Connecting words stay lowercase unless they open the label.
 const MINOR_WORDS = new Set([
   'a',
@@ -41,8 +43,12 @@ function capitalise(word: string, isFirst: boolean): string {
   return word.charAt(0).toUpperCase() + word.slice(1);
 }
 
-/** Title Case for UI labels: every word starts with a capital, except connecting words. */
+/**
+ * Title Case for UI labels: every word starts with a capital, except connecting words. Only English
+ * writes labels this way, so a translated label stays as it is.
+ */
 export function toTitleCase(text: string): string {
+  if (locale !== 'en') return text;
   let isFirst = true;
   return text.replace(/\S+/g, word => {
     const result = capitalise(word, isFirst);

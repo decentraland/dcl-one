@@ -1,3 +1,4 @@
+import { t } from '../../../../lib/i18n';
 import {
   YGPT_ABSOLUTE,
   YGPT_RELATIVE,
@@ -35,12 +36,21 @@ export const UNIT_OPTIONS = [
   { value: YGU_PERCENT, label: '%' },
 ];
 
+const ALIGNMENT_LABELS: Record<(typeof ALIGNMENTS)[number], string> = {
+  'top-left': t('Top left'),
+  'top-center': t('Top center'),
+  'top-right': t('Top right'),
+  'middle-left': t('Middle left'),
+  'middle-center': t('Middle center'),
+  'middle-right': t('Middle right'),
+  'bottom-left': t('Bottom left'),
+  'bottom-center': t('Bottom center'),
+  'bottom-right': t('Bottom right'),
+};
+
 export const ALIGNMENT_OPTIONS: { value: string; label: string }[] = [
-  { value: '', label: 'Default' },
-  ...ALIGNMENTS.map(a => {
-    const [v, h] = a.split('-');
-    return { value: a, label: `${v[0].toUpperCase()}${v.slice(1)} ${h}` };
-  }),
+  { value: '', label: t('Default') },
+  ...ALIGNMENTS.map(value => ({ value, label: ALIGNMENT_LABELS[value] })),
 ];
 
 export const TOGGLABLE_KINDS = new Set([

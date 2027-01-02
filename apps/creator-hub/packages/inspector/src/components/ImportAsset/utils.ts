@@ -1,4 +1,5 @@
 import { validateBytes } from '@dcl/gltf-validator-ts';
+import { anyOf, t } from '../../lib/i18n';
 import { withAssetDir } from '../../lib/data-layer/host/fs-utils';
 import type { Gltf, BaseAsset, ModelAsset, ValidationError, Asset, AssetType } from './types';
 import { isModelAsset } from './types';
@@ -11,12 +12,12 @@ const sampleIndex = (list: any[]) => Math.floor(Math.random() * list.length);
 /** The error a field shows for a dropped file it can't use; it names the types it takes when few. */
 export function invalidFileMessage(fileName: string, accept: string[]): string {
   const types = accept.map(ext => ext.replace(/^\./, '').toUpperCase());
-  if (types.length === 0 || types.length > 4) return `${fileName} can't be used in this field.`;
-  const list =
-    types.length === 1
-      ? types[0]
-      : `${types.slice(0, -1).join(', ')} or ${types[types.length - 1]}`;
-  return `${fileName} can't be used here. Use ${list} files.`;
+  if (types.length === 0 || types.length > 4)
+    return t("{fileName} can't be used in this field.", { fileName });
+  return t("{fileName} can't be used here. Use {types} files.", {
+    fileName,
+    types: anyOf.format(types),
+  });
 }
 
 export function getRandomMnemonic() {
@@ -152,7 +153,7 @@ export async function getGltf(
 
     return result;
   } catch (e) {
-    const msg = `Unable to process model ${file.name}`;
+    const msg = t('Unable to process model {name}', { name: file.name });
     console.log(msg, e);
     throw new Error(msg);
   }
@@ -184,13 +185,15 @@ export function formatFileName(file: BaseAsset): string {
 }
 
 function validateFileSize(size: number): ValidationError {
-  return size <= FIFTY_MB_IN_BYTES ? undefined : { type: 'size', message: 'Max file size: 50 MB' };
+  return size <= FIFTY_MB_IN_BYTES
+    ? undefined
+    : { type: 'size', message: t('Max file size: 50 MB') };
 }
 
 function validateExtension(extension: string): ValidationError {
   return VALID_EXTENSIONS.has(extension)
     ? undefined
-    : { type: 'type', message: `Invalid asset format ".${extension}"` };
+    : { type: 'type', message: t('Invalid asset format ".{extension}"', { extension }) };
 }
 
 async function processFile(file: File): Promise<BaseAsset> {
@@ -213,7 +216,8 @@ async function validateModelWithDependencies(model: ModelAsset): Promise<Validat
   try {
     if (model.gltf) await validateGltf(model.gltf);
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unknown error during GLTF validation';
+    const message =
+      error instanceof Error ? error.message : t('Unknown error during GLTF validation');
     return { type: 'model', message };
   }
 }
@@ -363,21 +367,21 @@ export function determineAssetType(extension: string): AssetType {
   switch (extension) {
     case 'gltf':
     case 'glb':
-      return 'Models';
+      return 'Models'; // untranslated: a type
     case 'png':
     case 'jpg':
     case 'jpeg':
-      return 'Images';
+      return 'Images'; // untranslated: a type
     case 'mp3':
     case 'wav':
     case 'ogg':
-      return 'Audio';
+      return 'Audio'; // untranslated: a type
     case 'mp4':
-      return 'Video';
+      return 'Video'; // untranslated: a type
     case 'ts':
-      return 'Scripts';
+      return 'Scripts'; // untranslated: a type
     default:
-      return 'Other';
+      return 'Other'; // untranslated: a type
   }
 }
 

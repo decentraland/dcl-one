@@ -1,4 +1,5 @@
 import React from 'react';
+import { t } from '../../../lib/i18n';
 import { useGizmoAlignment } from '../../../hooks/editor/useGizmoAlignment';
 import { useSelectedEntity } from '../../../hooks/sdk/useSelectedEntity';
 import { ROOT } from '../../../lib/sdk/tree';
@@ -22,8 +23,9 @@ const MultiSelectEntities: React.FC = withSdk(({ sdk }) => {
       <Warning
         title={
           <span>
-            Some entities are not scaled proportionally, which can lead to unexpected problems when
-            transforming them.
+            {t(
+              'Some entities are not scaled proportionally, which can lead to unexpected problems when transforming them.',
+            )}
           </span>
         }
       />

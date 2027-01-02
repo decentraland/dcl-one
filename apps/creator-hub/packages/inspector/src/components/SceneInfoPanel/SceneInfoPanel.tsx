@@ -1,6 +1,7 @@
 import React, { useCallback } from 'react';
 import { AiOutlineClose as CloseIcon, AiOutlineInfoCircle as InfoIcon } from 'react-icons/ai';
 
+import { t } from '../../lib/i18n';
 import { useAppSelector } from '../../redux/hooks';
 import { selectSceneInfo } from '../../redux/data-layer';
 import { useInspectorUIState } from '../../hooks/sdk/useInspectorUIState';
@@ -22,7 +23,7 @@ const SceneInfoPanel: React.FC = () => {
       <div className="SceneInfoHeader">
         <div className="TitleWrapper">
           <InfoIcon />
-          <div className="Title">Scene Info</div>
+          <div className="Title">{t('Scene Info')}</div>
           {isLoading && (
             <div className="Loading">
               <Loading
@@ -37,7 +38,7 @@ const SceneInfoPanel: React.FC = () => {
           <button
             className="CloseButton"
             onClick={handleClose}
-            title="Close panel"
+            title={t('Close panel')}
           >
             <CloseIcon />
           </button>

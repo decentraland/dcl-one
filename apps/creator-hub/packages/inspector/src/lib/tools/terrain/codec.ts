@@ -13,6 +13,7 @@ import {
 } from './field';
 import { STARTER_LAYERS } from './layers';
 import { CHUNK_DIR, SETTINGS_PATH, SOURCE_DIR, TEXTURE_DIR } from './paths';
+import { msg } from '../../i18n/msg';
 
 /**
  * The terrain's files in the scene folder:
@@ -413,19 +414,21 @@ export function encodeParcel(field: TerrainField, parcel: Coords): Uint8Array {
  * painted by hand, so slope rules added later leave them as they were.
  */
 export function decodeParcelInto(field: TerrainField, parcel: Coords, bytes: Uint8Array): void {
-  if (bytes.byteLength < HEADER_BYTES) throw new Error('Terrain parcel file is truncated');
+  if (bytes.byteLength < HEADER_BYTES) throw new Error(msg('Terrain parcel file is truncated'));
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (dv.getUint32(0, true) !== MAGIC) throw new Error('Not a terrain parcel file');
+  if (dv.getUint32(0, true) !== MAGIC) throw new Error(msg('Not a terrain parcel file'));
   const version = dv.getUint16(4, true);
   if (version < 1 || version > FORMAT_VERSION) {
+    // untranslated: only a file from a newer editor has it
     throw new Error(`Unsupported terrain parcel version ${version}`);
   }
   const side = dv.getUint16(6, true);
   const cellSize = CELL_SIZES.find(size => cellsPerParcel(size) + 1 === side);
   if (!cellSize || (version === 1 && cellSize !== LEGACY_CELL_SIZE)) {
-    throw new Error('Unsupported terrain grid size');
+    throw new Error(msg('Unsupported terrain grid size'));
   }
-  if (dv.getFloat32(12, true) !== STORED_SCALE) throw new Error('Unsupported terrain height step');
+  if (dv.getFloat32(12, true) !== STORED_SCALE)
+    throw new Error(msg('Unsupported terrain height step'));
   const header = version >= 3 ? HEADER_BYTES_V3 : HEADER_BYTES;
   const planes = version >= 3 && bytes.byteLength >= header ? dv.getUint32(16, true) : 0;
   const cells = side - 1;
@@ -433,7 +436,7 @@ export function decodeParcelInto(field: TerrainField, parcel: Coords, bytes: Uin
   const tintBytes = planes & PLANE_TINT ? side * side * 3 : 0;
   const grassBytes = planes & PLANE_GRASS ? cells * cells : 0;
   if (bytes.byteLength < header + heightBytes + cells * cells + tintBytes + grassBytes) {
-    throw new Error('Terrain parcel file is truncated');
+    throw new Error(msg('Terrain parcel file is truncated'));
   }
 
   // The file's own grid, the size of one parcel; copied or resampled into the field.
@@ -558,14 +561,14 @@ export function encodeScatter(copies: ScatterCopy[]): Uint8Array {
 export function decodeScatter(bytes: Uint8Array): ScatterCopy[] {
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (bytes.byteLength < SCATTER_HEADER || dv.getUint32(0, true) !== SCATTER_MAGIC) {
-    throw new Error('Not a terrain scatter file');
+    throw new Error(msg('Not a terrain scatter file'));
   }
   const version = dv.getUint16(4, true);
   const record = SCATTER_RECORD[version];
-  if (!record) throw new Error('Unsupported scatter version');
+  if (!record) throw new Error(msg('Unsupported scatter version'));
   const count = dv.getUint32(8, true);
   if (bytes.byteLength < SCATTER_HEADER + count * record) {
-    throw new Error('Terrain scatter file is truncated');
+    throw new Error(msg('Terrain scatter file is truncated'));
   }
   const copies: ScatterCopy[] = [];
   for (let i = 0; i < count; i++) {

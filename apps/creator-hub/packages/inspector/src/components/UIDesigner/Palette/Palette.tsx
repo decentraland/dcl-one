@@ -1,5 +1,6 @@
 import React from 'react';
 import { useDrag } from 'react-dnd';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 
 import { useAppSelector } from '../../../redux/hooks';
@@ -28,9 +29,11 @@ const PaletteCard: React.FC<{ entry: WidgetDef; enabled: boolean; disabledTitle:
       ref={drag as unknown as React.Ref<HTMLDivElement>}
       className={cx('ui-designer-palette-card', { disabled: !enabled })}
       style={{ opacity: isDragging ? 0.4 : 1 }}
-      aria-label={`Add ${entry.label}`}
+      aria-label={t('Add {label}', { label: entry.label })}
       aria-disabled={!enabled}
-      title={enabled ? `Drag onto the canvas to add a ${entry.label}` : disabledTitle}
+      title={
+        enabled ? t('Drag onto the canvas to add a {label}', { label: entry.label }) : disabledTitle
+      }
     >
       <span className="ui-designer-palette-icon">{entry.icon}</span>
       <span className="ui-designer-palette-label">{entry.label}</span>
@@ -43,8 +46,8 @@ const PaletteComponent: React.FC = () => {
   const mobileHudSelected = useAppSelector(getMobileHudSelected);
   const enabled = (roots.length > 0 || filename !== null) && !mobileHudSelected;
   const disabledTitle = mobileHudSelected
-    ? 'Not available while the MobileHUD is selected'
-    : 'Create a GUI first to add elements';
+    ? t('Not available while the MobileHUD is selected')
+    : t('Create a GUI first to add elements');
   return (
     <div className="ui-designer-palette">
       {WIDGET_LIST.map(entry => (

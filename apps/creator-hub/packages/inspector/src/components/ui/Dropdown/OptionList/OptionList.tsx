@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useRef } from 'react';
 import { IoAlertCircleOutline as AlertIcon } from 'react-icons/io5';
+import { t } from '../../../../lib/i18n';
 import { cx } from '../../../../lib/utils/cx';
 import { InfoTooltip } from '../../InfoTooltip';
 import { Menu, MenuItem } from '../../Menu';
@@ -117,11 +118,11 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
 
   const renderEmptyMessage = useCallback(() => {
     if (options.length > 0 && filteredOptions.length === 0) {
-      return 'There are no results for this search.';
+      return t('There are no results for this search.');
     }
 
     if (options.length === 0) {
-      return empty || 'No options available.';
+      return empty || t('No options available.');
     }
   }, [empty, options, filteredOptions]);
 

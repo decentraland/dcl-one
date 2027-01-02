@@ -3,6 +3,7 @@ import { VscTrash as RemoveIcon } from 'react-icons/vsc';
 import type { Entity } from '@dcl/ecs';
 import type { TriggerCondition } from '@dcl/asset-packs';
 import { TriggerConditionOperation, TriggerConditionType } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { useArrayState } from '../../../../hooks/useArrayState';
 import { useSdk } from '../../../../hooks/sdk/useSdk';
 import type { Component } from '../../../../lib/sdk/components';
@@ -31,8 +32,8 @@ export const TriggerConditionContainer = ({
   const [conditions, addCondition, modifyCondition, removeCondition] =
     useArrayState<TriggerCondition>(trigger.conditions as TriggerCondition[]);
   const conditionOperation = [
-    { value: TriggerConditionOperation.AND, label: 'All Conditions should be Met (AND)' },
-    { value: TriggerConditionOperation.OR, label: 'Any Condition can be Met (OR)' },
+    { value: TriggerConditionOperation.AND, label: t('All Conditions should be Met (AND)') },
+    { value: TriggerConditionOperation.OR, label: t('Any Condition can be Met (OR)') },
   ];
 
   useEffect(() => {
@@ -95,7 +96,7 @@ export const TriggerConditionContainer = ({
   return (
     <div className="TriggerConditionsContainer">
       <div className="TriggerConditionsTitle">
-        <span>Trigger Condition</span>
+        <span>{t('Trigger Condition')}</span>
         <div className="RightContent">
           <AddButton onClick={handleAddNewCondition} />
         </div>
@@ -103,7 +104,7 @@ export const TriggerConditionContainer = ({
       {conditions.length >= 2 ? (
         <div className="TriggerOperation">
           <Dropdown
-            placeholder="Select an operation type"
+            placeholder={t('Select an operation type')}
             options={[
               ...Array.from(conditionOperation).map(({ value, label }) => ({ value, label })),
             ]}
@@ -165,7 +166,7 @@ export const TriggerConditionContainer = ({
               />
               {isStatesCondition && (
                 <Dropdown
-                  placeholder="Select a State"
+                  placeholder={t('Select a State')}
                   disabled={isDisabled}
                   options={stateOptions.length > 0 ? [...stateOptions] : []}
                   value={condition.value}
@@ -201,7 +202,7 @@ export const TriggerConditionContainer = ({
                   className="RemoveButton"
                   onClick={e => handleRemoveCondition(e, idx)}
                 >
-                  <RemoveIcon /> Remove Trigger Condition
+                  <RemoveIcon /> {t('Remove Trigger Condition')}
                 </Button>
               </MoreOptionsMenu>
             </div>

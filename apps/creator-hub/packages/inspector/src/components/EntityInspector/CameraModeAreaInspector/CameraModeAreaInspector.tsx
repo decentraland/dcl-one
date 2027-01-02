@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 
 import type { Entity } from '@dcl/ecs';
@@ -48,12 +49,14 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
 
   return (
     <Container
-      label="Camera Modifier Area"
+      label={t('Camera Modifier Area')}
       className={cx('CameraModeAreaInspector')}
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="Forces the player's camera mode inside a region of the scene. The region is a 3D volume centered on the entity's position; the entity's scale sets its size and its rotation applies. The player's previous camera mode is restored when they walk out."
+          text={t(
+            "Forces the player's camera mode inside a region of the scene. The region is a 3D volume centered on the entity's position; the entity's scale sets its size and its rotation applies. The player's previous camera mode is restored when they walk out.",
+          )}
           link="https://docs.decentraland.org/creator/scenes-sdk7/3d-content-essentials/camera#1st-and-3rd-person-camera-modes"
           type="help"
         />
@@ -62,13 +65,15 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       entity={entity}
       onRemoveContainer={handleRemove}
     >
-      <Block label="Camera Mode">
+      <Block label={t('Camera Mode')}>
         <Dropdown
           options={MODE_OPTIONS}
           {...modeProps}
           info={
             <InfoTooltip
-              text="The camera mode enforced while the player is inside the area. Players can't switch modes until they leave, and their previous setting is then restored."
+              text={t(
+                "The camera mode enforced while the player is inside the area. Players can't switch modes until they leave, and their previous setting is then restored.",
+              )}
               type="help"
             />
           }

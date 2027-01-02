@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from 'react';
 import type { PBGltfNodeModifiers } from '@dcl/ecs';
+import { t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
 import { useComponentInput } from '../../../hooks/sdk/useComponentInput';
@@ -101,12 +102,14 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
 
   return (
     <Container
-      label="Swap Materials"
+      label={t('Swap Materials')}
       className="GltfNodeModifiers"
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="Use this component to swap the material of a GLTF or GLB model. You can affect the entire model, or choose individual paths inside the model. See SDK7 docs."
+          text={t(
+            'Use this component to swap the material of a GLTF or GLB model. You can affect the entire model, or choose individual paths inside the model. See SDK7 docs.',
+          )}
           link="https://docs.decentraland.org/creator/scenes-sdk7/3d-content-essentials/materials#modify-gltf-materials"
           type="help"
         />
@@ -118,21 +121,23 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       {swapsValue.map((_, idx) => (
         <Container
           key={idx}
-          label={`Swap ${idx + 1}`}
+          label={t('Swap {number}', { number: idx + 1 })}
           border
           initialOpen={false}
           rightContent={
             <MoreOptionsMenu className="GltfNodeModifiersMenu">
               <div className="RightMenu">
-                <RemoveButton onClick={() => removeSwap(idx)}>Remove Material Swap</RemoveButton>
+                <RemoveButton onClick={() => removeSwap(idx)}>
+                  {t('Remove Material Swap')}
+                </RemoveButton>
               </div>
             </MoreOptionsMenu>
           }
         >
-          <Block label="Path (optional)">
+          <Block label={t('Path (optional)')}>
             <TextField {...getInputProps(`swaps.${idx}.path`)} />
           </Block>
-          <Block label="Cast Shadows">
+          <Block label={t('Cast Shadows')}>
             <CheckboxField
               checked={!!getInputProps(`swaps.${idx}.castShadows`).value}
               {...getInputProps(`swaps.${idx}.castShadows`, e => e.target.checked)}
@@ -147,7 +152,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           />
         </Container>
       ))}
-      <AddButton onClick={addSwap}>Add Material Swap</AddButton>
+      <AddButton onClick={addSwap}>{t('Add Material Swap')}</AddButton>
     </Container>
   );
 });
@@ -180,13 +185,13 @@ function MaterialProxy({
 
   return (
     <Container
-      label="Material"
+      label={t('Material')}
       border
       initialOpen={false}
     >
       <Block>
         <Dropdown
-          label="Material"
+          label={t('Material')}
           options={MATERIAL_TYPES}
           {...getInputProps(`${getInputPropsPrefix}.type`)}
         />

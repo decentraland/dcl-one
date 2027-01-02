@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 import type { SpawnPointTarget } from '../../../lib/renderer/types';
 import { withSdk } from '../../../hoc/withSdk';
@@ -105,13 +106,13 @@ export default withSdk<Props>(({ sdk }) => {
         if (field === 'position') {
           const effectiveOffset = input.randomOffset ? input.maxOffset : 0;
           if (!isSpawnAreaInBounds(layout, newPos, effectiveOffset)) {
-            showBoundsWarning('Spawn area must be within scene bounds');
+            showBoundsWarning(t('Spawn area must be within scene bounds'));
             spawnPointController.setPosition(index, 'position', input.position);
             return;
           }
         } else if (field === 'cameraTarget') {
           if (!isPositionInBounds(layout, newPos)) {
-            showBoundsWarning('Camera target must be within scene bounds');
+            showBoundsWarning(t('Camera target must be within scene bounds'));
             spawnPointController.setPosition(index, 'cameraTarget', input.cameraTarget);
             return;
           }
@@ -272,7 +273,7 @@ export default withSdk<Props>(({ sdk }) => {
               onClick={e => e.stopPropagation()}
             >
               <CheckboxField
-                label="Main Spawn"
+                label={t('Main Spawn')}
                 checked={input.default}
                 onChange={e => handleModify({ default: e.target.checked })}
               />
@@ -282,14 +283,14 @@ export default withSdk<Props>(({ sdk }) => {
                   size="sm"
                   onClick={handleResetToDefaults}
                 >
-                  Reset to defaults
+                  {t('Reset to defaults')}
                 </Button>
                 <Button
                   variant="secondary"
                   size="sm"
                   onClick={handleDuplicate}
                 >
-                  Duplicate
+                  {t('Duplicate')}
                 </Button>
                 <Button
                   variant="secondary"
@@ -299,18 +300,20 @@ export default withSdk<Props>(({ sdk }) => {
                   onClick={handleDelete}
                   title={
                     isLastSpawnArea
-                      ? "This remaining Spawn Area can't be deleted, as at least one spawn area is mandatory."
+                      ? t(
+                          "This remaining Spawn Area can't be deleted, as at least one spawn area is mandatory.",
+                        )
                       : undefined
                   }
                 >
-                  Delete
+                  {t('Delete')}
                 </Button>
               </MoreOptionsMenu>
             </div>
           }
           border
         >
-          <Block label="Position">
+          <Block label={t('Position')}>
             <Vector3Field
               key={`pos-${revertKey}`}
               value={input.position}
@@ -321,7 +324,7 @@ export default withSdk<Props>(({ sdk }) => {
                 if (layout) {
                   const effectiveOffset = input.randomOffset ? input.maxOffset : 0;
                   if (!isSpawnAreaInBounds(layout, newPosition, effectiveOffset)) {
-                    revertAndWarn('Spawn area must be within scene bounds');
+                    revertAndWarn(t('Spawn area must be within scene bounds'));
                     return;
                   }
                 }
@@ -330,7 +333,7 @@ export default withSdk<Props>(({ sdk }) => {
               }}
             />
           </Block>
-          <Block label="Spawn Camera Target">
+          <Block label={t('Spawn Camera Target')}>
             <Vector3Field
               key={`cam-${revertKey}`}
               value={input.cameraTarget}
@@ -339,7 +342,7 @@ export default withSdk<Props>(({ sdk }) => {
               onChange={(axis, val) => {
                 const newCameraTarget = { ...input.cameraTarget, [axis]: val };
                 if (layout && !isPositionInBounds(layout, newCameraTarget)) {
-                  revertAndWarn('Camera target must be within scene bounds');
+                  revertAndWarn(t('Camera target must be within scene bounds'));
                   return;
                 }
                 clearBoundsWarning();
@@ -347,7 +350,7 @@ export default withSdk<Props>(({ sdk }) => {
               }}
             />
           </Block>
-          <Block label="Randomized Area">
+          <Block label={t('Randomized Area')}>
             <TextField
               key={`offset-${revertKey}`}
               type="number"
@@ -359,7 +362,7 @@ export default withSdk<Props>(({ sdk }) => {
                 const value = parseFloat(event.target.value);
                 if (isNaN(value) || value < 0) return;
                 if (layout && !isSpawnAreaInBounds(layout, input.position, value)) {
-                  revertAndWarn('Randomized area extends outside scene bounds');
+                  revertAndWarn(t('Randomized area extends outside scene bounds'));
                   return;
                 }
                 clearBoundsWarning();
@@ -368,7 +371,7 @@ export default withSdk<Props>(({ sdk }) => {
               autoSelect
             />
             <CheckboxField
-              label="Don't randomize"
+              label={t("Don't randomize")}
               checked={!input.randomOffset}
               onChange={event => {
                 const enableRandom = !event.target.checked;
@@ -407,11 +410,11 @@ export default withSdk<Props>(({ sdk }) => {
   return (
     <Container
       className="Scene"
-      label="Spawn Areas"
+      label={t('Spawn Areas')}
       gap
     >
       {spawnPoints.map((spawnPoint, index) => renderSpawnArea(spawnPoint, index))}
-      <AddButton onClick={handleAddSpawnArea}>Add New Spawn Area</AddButton>
+      <AddButton onClick={handleAddSpawnArea}>{t('Add New Spawn Area')}</AddButton>
     </Container>
   );
 });

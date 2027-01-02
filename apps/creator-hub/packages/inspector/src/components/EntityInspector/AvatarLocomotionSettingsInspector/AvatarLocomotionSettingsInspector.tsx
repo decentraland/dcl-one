@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import type { PBAvatarLocomotionSettings } from '@dcl/ecs';
 
+import { t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
 import { useComponentValue } from '../../../hooks/sdk/useComponentValue';
@@ -71,12 +72,14 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
 
   return (
     <Container
-      label="Locomotion Settings"
+      label={t('Locomotion Settings')}
       className="AvatarLocomotionSettings"
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="Changes how fast the player moves and how high they jump while they are in this scene."
+          text={t(
+            'Changes how fast the player moves and how high they jump while they are in this scene.',
+          )}
           link="https://docs.decentraland.org/creator/sdk7/interactivity/avatars/locomotion/"
           type="help"
         />
@@ -104,8 +107,9 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       <PlayerComponentNote
         smartItem={{ name: 'Locomotion Settings', script: 'locomotion-settings.ts' }}
       >
-        Empty fields keep the default, shown in grey. Values apply only while the player is inside
-        this scene.
+        {t(
+          'Empty fields keep the default, shown in grey. Values apply only while the player is inside this scene.',
+        )}
       </PlayerComponentNote>
     </Container>
   );

@@ -33,6 +33,7 @@ export type ToolManifest = {
 
 export class ToolPermissionError extends Error {
   constructor(toolId: string, what: string) {
+    // untranslated: an error for developers
     super(`Editor tool "${toolId}" may not access ${what}`);
     this.name = 'ToolPermissionError';
   }

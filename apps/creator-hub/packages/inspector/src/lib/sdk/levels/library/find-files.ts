@@ -1,3 +1,4 @@
+import { t } from '../../../i18n';
 import { externalUris, readModelHeader } from '../../../../components/ImportAsset/compression';
 import { normalizePath, normalizeScenePath } from '../../../utils/path-utils';
 import type { CompositeJson } from '../format';
@@ -77,7 +78,7 @@ export async function findFiles(
     if (!content) return false;
     // A scene takes every file with this name in the folder of its levels for a level.
     if (nameOf(path).toLowerCase() === FILE_NAME) {
-      throw new LevelFilesError(`${path} needs another name to come along`);
+      throw new LevelFilesError(t('{path} needs another name to come along', { path }));
     }
     const file: FoundFile = { content, needs: new Set() };
     found.files.set(path, file);
@@ -111,7 +112,7 @@ export async function findFiles(
     try {
       source = readScript(path, new TextDecoder().decode(content));
     } catch (cause) {
-      throw new LevelFilesError(`${path} has a mistake in its code`, { cause });
+      throw new LevelFilesError(t('{path} has a mistake in its code', { path }), { cause });
     }
     for (const name of source.named) if (await read(name)) found.named.add(name);
     for (const imported of source.imports) {
@@ -121,10 +122,15 @@ export async function findFiles(
         needs.add(file);
       } else if (file !== null) {
         throw new LevelFilesError(
-          `${path} imports "${imported}". Write where that is from the script, such as "./${nameOf(imported)}"`,
+          t(
+            '{path} imports "{imported}". Write where that is from the script, such as "./{file}"',
+            { path, imported, file: nameOf(imported) },
+          ),
         );
       } else if (imported.startsWith('.')) {
-        throw new LevelFilesError(`${path} imports "${imported}", which is missing`);
+        throw new LevelFilesError(
+          t('{path} imports "{imported}", which is missing', { path, imported }),
+        );
       } else {
         const name = getPackageName(imported);
         if (name) found.packages.add(name);
@@ -151,7 +157,7 @@ export async function findFiles(
     const path = toPath(text, kind);
     if (path === null) continue;
     if (await add(path)) found.paths.set(text, path);
-    else if (kind === 'file') throw new LevelFilesError(`${path} is missing`);
+    else if (kind === 'file') throw new LevelFilesError(t('{path} is missing', { path }));
     else addMissing(path, { by: null, name: path });
   }
   return found;

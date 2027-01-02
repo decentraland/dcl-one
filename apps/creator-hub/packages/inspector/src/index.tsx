@@ -4,6 +4,7 @@ import { HTML5Backend } from 'react-dnd-html5-backend';
 import ReactDOM from 'react-dom/client';
 import { Buffer as MaybeBuffer } from 'buffer';
 
+import { locale } from './lib/i18n';
 import { store } from './redux/store';
 import { App } from './components/App';
 import { LevelsProvider } from './components/Levels';
@@ -15,6 +16,7 @@ import './theme/vars.css';
 import './theme/index.css';
 
 globalThis.Buffer = MaybeBuffer;
+document.documentElement.lang = locale;
 
 const root = ReactDOM.createRoot(document.getElementById('root') as HTMLElement);
 root.render(

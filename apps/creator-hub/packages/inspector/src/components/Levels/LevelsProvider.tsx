@@ -1,6 +1,7 @@
 import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { Entity } from '@dcl/ecs';
 
+import { t } from '../../lib/i18n';
 import { withSdk } from '../../hoc/withSdk';
 import { useHasComponent } from '../../hooks/sdk/useHasComponent';
 import { useSceneSdk } from '../../hooks/sdk/useSceneSdk';
@@ -32,7 +33,7 @@ import { SdkContext, SdkScope } from '../SdkProvider';
 import type { CardState } from './context';
 import { LevelsContext, MyLevelsContext } from './context';
 import { CreateLevelModal } from './CreateLevelModal';
-import { describeEvent } from './labels';
+import { describeEvent, getErrorText } from './labels';
 import { createMotion } from './motion';
 import { useActions } from './useActions';
 import { useLibrary } from './useLibrary';
@@ -153,8 +154,7 @@ function Provider({ children }: React.PropsWithChildren) {
         await edit();
       } catch (error) {
         console.error('Failed to edit a level:', error);
-        const message = error instanceof Error ? error.message : 'The level was not changed';
-        void pushNotification('error', message);
+        void pushNotification('error', getErrorText(error));
       }
     },
     [pushNotification],
@@ -163,7 +163,7 @@ function Provider({ children }: React.PropsWithChildren) {
   const showLoadError = useCallback(
     (error: unknown) => {
       console.error('Failed to load the levels:', error);
-      void pushNotification('error', 'The levels of this scene could not be brought up to date');
+      void pushNotification('error', t('The levels of this scene could not be brought up to date'));
     },
     [pushNotification],
   );
@@ -204,8 +204,8 @@ function Provider({ children }: React.PropsWithChildren) {
       dispatch(selectAssetsTab({ tab: AssetsTab.Levels }));
       void pushNotification(
         'success',
-        `${name} is now a level`,
-        'Drag its card into the scene to place more',
+        t('{name} is now a level', { name }),
+        t('Drag its card into the scene to place more'),
       );
       if (isShared) void myLevels?.save(id);
     },

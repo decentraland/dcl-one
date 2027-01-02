@@ -1,4 +1,5 @@
 import type { GrassSettings, PaintLayer, TerrainSettings } from '../codec';
+import { t } from '../../../i18n';
 import {
   DEFAULT_LAYER_EDGE,
   MAX_COVER_DEPTH,
@@ -63,6 +64,7 @@ export function layerActions(shared: Shared) {
       if (!canAddLayer(shared.settings.layers)) return;
       const id = newLayerId(shared.settings.layers);
       let texture: string;
+      // untranslated: a name the scene keeps
       let name = `Layer ${shared.settings.layers.length + 1}`;
       if (choice && !('builtin' in choice)) {
         const image = await shared.layerImage(id, choice);
@@ -181,6 +183,7 @@ export function layerActions(shared: Shared) {
       const color = layer.color ?? [1, 1, 1];
       const wet: PaintLayer = {
         id: newLayerId(shared.settings.layers),
+        // untranslated: saved in terrain.json
         name: cleanLayerName(`${layer.name} wet`) ?? 'Wet',
         texture: layer.texture,
         edge: layer.edge,
@@ -241,7 +244,7 @@ export function layerActions(shared: Shared) {
         }),
       );
       if (changed.length === 0) {
-        shared.setState({ hint: 'No ground was light enough in the image to paint.' });
+        shared.setState({ hint: t('No ground was light enough in the image to paint.') });
         return;
       }
       shared.touchAll();

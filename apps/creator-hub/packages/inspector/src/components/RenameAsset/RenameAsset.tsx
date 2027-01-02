@@ -1,4 +1,5 @@
 import React, { useCallback, useState } from 'react';
+import { t } from '../../lib/i18n';
 import { Container } from '../Container';
 import { TextField } from '../ui/TextField';
 import { Button } from '../Button';
@@ -41,7 +42,7 @@ const RenameAsset: React.FC<PropTypes> = ({ assetId, currentName }) => {
           <div className="column">
             <TextField
               size="large"
-              label="Item name"
+              label={t('Item name')}
               autoSelect
               value={name}
               onChange={handleNameChange}
@@ -52,14 +53,14 @@ const RenameAsset: React.FC<PropTypes> = ({ assetId, currentName }) => {
                 size="lg"
                 onClick={handleSave}
               >
-                Rename
+                {t('Rename')}
               </Button>
               <Button
                 variant="secondary"
                 size="lg"
                 onClick={handleCancel}
               >
-                Cancel
+                {t('Cancel')}
               </Button>
             </div>
           </div>

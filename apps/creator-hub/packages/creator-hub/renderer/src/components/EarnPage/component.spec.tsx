@@ -10,6 +10,8 @@ import { en } from '/@/modules/store/translation/locales';
 import { setCurrentLocale } from '/@/modules/store/translation/utils';
 import * as api from '/@/lib/creatorFundApi';
 import { actions } from '/@/modules/store/creatorFund';
+import { actions as workspaceActions } from '/@/modules/store/workspace';
+import { RemountOnLocaleChange } from '../TranslationProvider';
 
 import { tracked, trackedAnyOf } from '../../../tests/utils/analytics';
 import { TestProviders } from '../../../tests/utils/TestProviders';
@@ -202,7 +204,7 @@ describe('EarnPage', () => {
         'Decentraland Creator Fund',
       );
       expect(screen.getByText(/Earn money\.$/)).toBeTruthy();
-      expect(screen.getByRole('button', { name: 'Sign in to join Creators Fund' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Sign in to join Creator Fund' })).toBeTruthy();
       expect(screen.getByRole('button', { name: 'Read Terms' })).toBeTruthy();
       expect(api.getEnrollment).not.toHaveBeenCalled();
     });
@@ -210,7 +212,7 @@ describe('EarnPage', () => {
     it('should sign in, then start the join once signed in back on the page', async () => {
       const { rerenderPage } = page();
 
-      fireEvent.click(screen.getByRole('button', { name: 'Sign in to join Creators Fund' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in to join Creator Fund' }));
       expect(auth.signIn).toHaveBeenCalled();
 
       auth.isSigningIn = false;
@@ -309,7 +311,7 @@ describe('EarnPage', () => {
   describe('when back from a sign in that did not complete', () => {
     it('should not start the join', async () => {
       page({ pathname: '/earn', state: { joinAfterSignIn: true } });
-      await screen.findByRole('button', { name: 'Sign in to join Creators Fund' });
+      await screen.findByRole('button', { name: 'Sign in to join Creator Fund' });
       expect(api.getEligibility).not.toHaveBeenCalled();
     });
   });
@@ -328,7 +330,7 @@ describe('EarnPage', () => {
         within(alert).getByText('Something went wrong while loading the Creator Fund.'),
       ).toBeTruthy();
       expect(within(alert).getByRole('button', { name: 'Retry' })).toBeTruthy();
-      expect(screen.queryByRole('button', { name: 'Join Creators Fund' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Join Creator Fund' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'Read Terms' })).toBeNull();
       expect(screen.queryByRole('tab', { name: 'Home' })).toBeNull();
     });
@@ -338,7 +340,7 @@ describe('EarnPage', () => {
 
       fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
 
-      expect(await screen.findByRole('button', { name: 'Join Creators Fund' })).toBeTruthy();
+      expect(await screen.findByRole('button', { name: 'Join Creator Fund' })).toBeTruthy();
       expect(api.getEnrollment).toHaveBeenCalledTimes(2);
       expect(screen.queryByText('Something went wrong while loading the Creator Fund.')).toBeNull();
     });
@@ -352,7 +354,7 @@ describe('EarnPage', () => {
     it('should pitch USDC and start the join from JOIN', async () => {
       page();
 
-      fireEvent.click(await screen.findByRole('button', { name: 'Join Creators Fund' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Join Creator Fund' }));
 
       expect(screen.getByText(/Earn USDC\.$/)).toBeTruthy();
       expect(await screen.findByRole('progressbar', { name: 'Checking eligibility' })).toBeTruthy();
@@ -360,7 +362,7 @@ describe('EarnPage', () => {
 
     it('should hide the hero art below half its Figma size', async () => {
       const { container } = page();
-      await screen.findByRole('button', { name: 'Join Creators Fund' });
+      await screen.findByRole('button', { name: 'Join Creator Fund' });
 
       expect(hidesHeroBelowHalfItsFigmaSize(container)).toBe(true);
     });
@@ -369,7 +371,7 @@ describe('EarnPage', () => {
       vi.mocked(api.getEligibility).mockResolvedValue({ ok: false, status: 500, error: 'x' });
       const view = within(page().container);
 
-      fireEvent.click(await view.findByRole('button', { name: 'Join Creators Fund' }));
+      fireEvent.click(await view.findByRole('button', { name: 'Join Creator Fund' }));
       await view.findByRole('alertdialog', {
         name: 'Something went wrong while checking your account',
       });
@@ -377,7 +379,7 @@ describe('EarnPage', () => {
 
       expect(view.queryByRole('alertdialog')).toBeNull();
       expect(view.queryByRole('alert')).toBeNull();
-      expect(view.getByRole('button', { name: 'Join Creators Fund' })).toBeTruthy();
+      expect(view.getByRole('button', { name: 'Join Creator Fund' })).toBeTruthy();
     });
   });
 
@@ -394,7 +396,7 @@ describe('EarnPage', () => {
 
         const snackbar = await view.findByRole('status');
         expect(within(snackbar).getByText(copy)).toBeTruthy();
-        expect(view.queryByRole('button', { name: 'Join Creators Fund' })).toBeNull();
+        expect(view.queryByRole('button', { name: 'Join Creator Fund' })).toBeNull();
         expect(view.queryByRole('button', { name: 'More options' })).toBeNull();
         expect(view.queryByRole('tab', { name: 'Home' })).toBeNull();
       });
@@ -431,7 +433,7 @@ describe('EarnPage', () => {
 
       expect(await screen.findByRole('tab', { name: 'Home' })).toBeTruthy();
       expect(screen.getByRole('tab', { name: 'My Places' })).toBeTruthy();
-      expect(screen.queryByRole('button', { name: 'Join Creators Fund' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Join Creator Fund' })).toBeNull();
     });
   });
 
@@ -564,7 +566,7 @@ describe('EarnPage', () => {
       auth.isSignedIn = true;
       page();
 
-      fireEvent.click(await screen.findByRole('button', { name: 'Join Creators Fund' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Join Creator Fund' }));
 
       expect(tracked('Creator Fund Join Clicked')).toEqual([{ signed_in: true }]);
     });
@@ -572,7 +574,7 @@ describe('EarnPage', () => {
     it('should report the sign-in CTA as a signed-out join, and not again when the join starts after sign in', async () => {
       const { rerenderPage } = page();
 
-      fireEvent.click(screen.getByRole('button', { name: 'Sign in to join Creators Fund' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in to join Creator Fund' }));
       auth.isSigningIn = false;
       auth.isSignedIn = true;
       rerenderPage();
@@ -582,8 +584,8 @@ describe('EarnPage', () => {
     });
 
     describe.each([
-      ['signed_out', false, 'Sign in to join Creators Fund'],
-      ['not_joined', true, 'Join Creators Fund'],
+      ['signed_out', false, 'Sign in to join Creator Fund'],
+      ['not_joined', true, 'Join Creator Fund'],
     ] as const)('when the page opens %s', (state, signedIn, cta) => {
       it('should report the visit once', async () => {
         auth.isSignedIn = signedIn;
@@ -594,6 +596,59 @@ describe('EarnPage', () => {
 
         expect(tracked('Creator Fund Viewed')).toEqual([{ state }]);
       });
+    });
+
+    it('should not report another visit when the language changes', async () => {
+      const store = createTestStore();
+      render(
+        <Provider store={store}>
+          <MemoryRouter initialEntries={['/earn']}>
+            <RemountOnLocaleChange>
+              <EarnPage />
+            </RemountOnLocaleChange>
+          </MemoryRouter>
+        </Provider>,
+      );
+      const before = await screen.findByRole('button', { name: 'Sign in to join Creator Fund' });
+
+      act(() => {
+        store.dispatch(
+          workspaceActions.updateSettings.fulfilled(undefined, '', { language: 'es' }),
+        );
+      });
+
+      expect(before.isConnected).toBe(false);
+      expect(tracked('Creator Fund Viewed')).toEqual([{ state: 'signed_out' }]);
+      act(() => {
+        store.dispatch(
+          workspaceActions.updateSettings.fulfilled(undefined, '', { language: 'en' }),
+        );
+      });
+    });
+
+    it('should not report another visit when the language changes after a cancelled sign-in', async () => {
+      const store = createTestStore();
+      render(
+        <Provider store={store}>
+          <MemoryRouter initialEntries={['/earn']}>
+            <RemountOnLocaleChange>
+              <EarnPage />
+            </RemountOnLocaleChange>
+          </MemoryRouter>
+        </Provider>,
+      );
+      const pick = (language: 'en' | 'es') =>
+        act(() => {
+          store.dispatch(workspaceActions.updateSettings.fulfilled(undefined, '', { language }));
+        });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in to join Creator Fund' }));
+      auth.isSigningIn = false;
+      pick('es');
+
+      expect(screen.queryByRole('button', { name: 'Sign in to join Creator Fund' })).toBeNull();
+      expect(tracked('Creator Fund Viewed')).toEqual([{ state: 'signed_out' }]);
+      pick('en');
     });
 
     it.each([

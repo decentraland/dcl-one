@@ -5,6 +5,7 @@ import {
   migrateAll as migrateAssetPacksComponents,
 } from '@dcl/asset-packs';
 
+import { msg } from '../../i18n/msg';
 import { createEngineContext } from '../../data-layer/host/utils/engine';
 import { dumpEngineToComposite } from '../../data-layer/host/utils/engine-to-composite';
 import { CoreComponents } from '../components';
@@ -77,7 +78,7 @@ function readParts(engine: IEngine): Pick<Level, 'parts' | 'uses'> {
   const Names = getNames(engine);
   const tops = children.get(engine.RootEntity) ?? [];
   if (tops.length !== 1 || (tops[0] as number) !== TOP_PART) {
-    throw new LevelFormatError('The level needs one entity that holds all the others');
+    throw new LevelFormatError(msg('The level needs one entity that holds all the others'));
   }
   const entities = getTree(children, tops[0]);
   const tokens = createTokens(engine, new Map(entities.map(entity => [entity, entity])));

@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { type ActionPayload, type ActionType } from '@dcl/asset-packs';
 import { type Vector3 } from '@dcl/ecs-math';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import { useAppSelector } from '../../../../redux/hooks';
 import { selectAssetCatalog } from '../../../../redux/app';
@@ -79,7 +80,9 @@ const SpawnEntityAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
   const renderSrcInfo = useMemo(
     () => (
       <InfoTooltip
-        text="Pick a composite file already in the scene. The composite is fetched on demand the first time it spawns and cached for subsequent spawns."
+        text={t(
+          'Pick a composite file already in the scene. The composite is fetched on demand the first time it spawns and cached for subsequent spawns.',
+        )}
         position="right center"
       />
     ),
@@ -89,7 +92,9 @@ const SpawnEntityAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
   const renderPositionInfo = useMemo(
     () => (
       <InfoTooltip
-        text="Position where the spawned entity will be placed, relative to the entity owning this action. X: left/right, Y: up/down, Z: forward/backward."
+        text={t(
+          'Position where the spawned entity will be placed, relative to the entity owning this action. X: left/right, Y: up/down, Z: forward/backward.',
+        )}
         position="top center"
       />
     ),
@@ -101,9 +106,13 @@ const SpawnEntityAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
       <div className="row">
         <div className="field">
           <Dropdown
-            label={<>Source {renderSrcInfo}</>}
+            label={
+              <>
+                {t('Source')} {renderSrcInfo}
+              </>
+            }
             value={payload.src ?? ''}
-            options={[{ label: 'Select a composite', value: '' }, ...compositeOptions]}
+            options={[{ label: t('Select a composite'), value: '' }, ...compositeOptions]}
             onChange={handleChangeSrc}
             disabled={compositeOptions.length === 0}
           />

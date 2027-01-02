@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 
+import { t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
 import { useComponentInput } from '../../../hooks/sdk/useComponentInput';
@@ -46,12 +47,14 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
 
   return (
     <Container
-      label="Placeholder"
+      label={t('Placeholder')}
       className="GltfInspector"
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="Assigns a 3D model to visualize this entity in the editor. Has no effect when the scene runs. Not counted in scene metrics."
+          text={t(
+            'Assigns a 3D model to visualize this entity in the editor. Has no effect when the scene runs. Not counted in scene metrics.',
+          )}
           type="help"
         />
       }
@@ -62,7 +65,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       <Block>
         <FileUploadField
           {...getInputProps('src')}
-          label="Path"
+          label={t('Path')}
           accept={ACCEPTED_FILE_TYPES['model']}
           options={modelOptions}
           onDrop={handleDrop}

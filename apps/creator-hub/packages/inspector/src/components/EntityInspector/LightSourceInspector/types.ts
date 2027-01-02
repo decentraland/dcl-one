@@ -1,13 +1,15 @@
 import type { Entity } from '@dcl/ecs';
 
+import { t } from '../../../lib/i18n';
+
 export enum LightKind {
   POINT = 'point',
   SPOT = 'spot',
 }
 
 export const LIGHT_TYPE_OPTIONS = [
-  { label: 'Point Light', value: LightKind.POINT },
-  { label: 'Spot Light', value: LightKind.SPOT },
+  { label: t('Point Light'), value: LightKind.POINT },
+  { label: t('Spot Light'), value: LightKind.SPOT },
 ];
 
 export type LightInput = {

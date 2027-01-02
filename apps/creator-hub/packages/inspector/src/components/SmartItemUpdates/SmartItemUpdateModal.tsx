@@ -1,6 +1,7 @@
 import React from 'react';
 import { IoClose } from 'react-icons/io5';
 
+import { t, tRich } from '../../lib/i18n';
 import { Button } from '../Button';
 import { Modal } from '../Modal';
 
@@ -40,33 +41,39 @@ export const SmartItemUpdateModal: React.FC<Props> = ({
       isOpen
       onRequestClose={onClose}
       className={styles.modal}
-      contentLabel="Update smart items"
+      contentLabel={t('Update smart items')}
     >
       <header className={styles.header}>
-        <h2 className={styles.title}>Update smart items</h2>
+        <h2 className={styles.title}>{t('Update smart items')}</h2>
         <button
           type="button"
           className={styles.close}
-          aria-label="Close"
+          aria-label={t('Close')}
           onClick={onClose}
         >
           <IoClose size={24} />
         </button>
       </header>
       <div className={styles.body}>
-        <p>A newer version is available for:</p>
+        <p>{t('A newer version is available for:')}</p>
         <ul className={styles.items}>
           {items.map(({ name, copies }, index) => (
             <li key={index}>
               <strong>{name}</strong>
-              {copies > 1 && ` (${copies} copies)`}
+              {copies > 1 && (
+                <> {t('({count, plural, one {# copy} other {# copies}})', { count: copies })}</>
+              )}
             </li>
           ))}
         </ul>
-        {!hasWarnings && <p>Your settings and placement stay the same.</p>}
+        {!hasWarnings && <p>{t('Your settings and placement stay the same.')}</p>}
         {editedFiles.length > 0 && (
           <>
-            <p>You changed these files. The update replaces them, and your changes will be lost:</p>
+            <p>
+              {t(
+                'You changed these files. The update replaces them, and your changes will be lost:',
+              )}
+            </p>
             <ul>
               {editedFiles.map(({ item, path }) => (
                 <li key={`${item}:${path}`}>
@@ -75,21 +82,24 @@ export const SmartItemUpdateModal: React.FC<Props> = ({
               ))}
             </ul>
             <p>
-              To keep your changes, click <strong>Update later</strong> and copy these files to
-              another folder. Then click Update in the notification, which stays open. After the
-              update, you can add your changes to the new files.
+              {tRich(
+                'To keep your changes, click <strong>Update later</strong> and copy these files to another folder. Then click Update in the notification, which stays open. After the update, you can add your changes to the new files.',
+                { strong: text => <strong>{text}</strong> },
+              )}
             </p>
           </>
         )}
         {adminTools && (
           <p>
-            <strong>Admin Tools</strong> works differently in its new version. Your settings are
-            copied over, but you may need to configure it again. Check it after the update.
+            {tRich(
+              '<strong>Admin Tools</strong> works differently in its new version. Your settings are copied over, but you may need to configure it again. Check it after the update.',
+              { strong: text => <strong>{text}</strong> },
+            )}
           </p>
         )}
         {lostSettings.length > 0 && (
           <>
-            <p>You changed these settings, and the new versions don&apos;t have them:</p>
+            <p>{t("You changed these settings, and the new versions don't have them:")}</p>
             <ul>
               {lostSettings.map(({ item, setting }, index) => (
                 <li key={index}>
@@ -101,11 +111,18 @@ export const SmartItemUpdateModal: React.FC<Props> = ({
         )}
         {lostActions.length > 0 && (
           <>
-            <p>These actions aren't in the new versions, so the items that use them will stop:</p>
+            <p>
+              {t("These actions aren't in the new versions, so the items that use them will stop:")}
+            </p>
             <ul>
               {lostActions.map(({ from, to, action }) => (
                 <li key={`${from}:${to}:${action}`}>
-                  <strong>{from}</strong> runs "{action}" on <strong>{to}</strong>
+                  {tRich('<strong>{from}</strong> runs "{action}" on <strong>{to}</strong>', {
+                    from,
+                    action,
+                    to,
+                    strong: text => <strong>{text}</strong>,
+                  })}
                 </li>
               ))}
             </ul>
@@ -119,7 +136,7 @@ export const SmartItemUpdateModal: React.FC<Props> = ({
           size="sm"
           onClick={onClose}
         >
-          Cancel
+          {t('Cancel')}
         </Button>
         <Button
           variant="secondary"
@@ -127,7 +144,7 @@ export const SmartItemUpdateModal: React.FC<Props> = ({
           size="sm"
           onClick={onPostpone}
         >
-          Update later
+          {t('Update later')}
         </Button>
         <Button
           variant="primary"
@@ -135,7 +152,7 @@ export const SmartItemUpdateModal: React.FC<Props> = ({
           size="sm"
           onClick={onConfirm}
         >
-          Update
+          {t('Update')}
         </Button>
       </div>
     </Modal>

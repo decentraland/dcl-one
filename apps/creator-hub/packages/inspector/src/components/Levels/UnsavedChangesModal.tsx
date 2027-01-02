@@ -1,10 +1,11 @@
 import React from 'react';
 
+import { t, tRich } from '../../lib/i18n';
 import { countCopies } from '../../lib/sdk/levels';
 import { Button } from '../Button';
 import { Modal } from '../Modal';
 import { LevelPicture } from './LevelPicture';
-import { countCopiesLabel } from './labels';
+
 import { useSceneName } from './useSceneName';
 import { useSceneOverview } from './useOverview';
 
@@ -22,7 +23,7 @@ type Props = {
 export function UnsavedChangesModal({ id, name, onSave, onDiscard, onCancel }: Props) {
   const count = countCopies(useSceneOverview(), id);
   const sceneName = useSceneName();
-  const title = `Save changes to ${name}?`;
+  const title = t('Save changes to {name}?', { name });
   return (
     <Modal
       isOpen
@@ -38,14 +39,12 @@ export function UnsavedChangesModal({ id, name, onSave, onDiscard, onCancel }: P
             className={styles.picture}
           />
           <p className={styles.text}>
-            {count === 0 ? (
-              'It has no copies in the scene yet.'
-            ) : (
-              <>
-                Saving updates its <strong>{countCopiesLabel(count)}</strong> in {sceneName}. What
-                you changed on a single copy stays.
-              </>
-            )}
+            {count === 0
+              ? t('It has no copies in the scene yet.')
+              : tRich(
+                  'Saving updates its <strong>{count, plural, one {# copy} other {# copies}}</strong> in {sceneName}. What you changed on a single copy stays.',
+                  { count, sceneName, strong: text => <strong>{text}</strong> },
+                )}
           </p>
         </div>
         <div className="ModalActions">
@@ -54,14 +53,14 @@ export function UnsavedChangesModal({ id, name, onSave, onDiscard, onCancel }: P
             size="lg"
             onClick={onCancel}
           >
-            Cancel
+            {t('Cancel')}
           </Button>
           <Button
             variant="secondary"
             size="lg"
             onClick={onDiscard}
           >
-            Don’t save
+            {t('Don’t save')}
           </Button>
           <Button
             variant="primary"
@@ -69,7 +68,7 @@ export function UnsavedChangesModal({ id, name, onSave, onDiscard, onCancel }: P
             autoFocus
             onClick={onSave}
           >
-            Save
+            {t('Save')}
           </Button>
         </div>
       </div>

@@ -1,6 +1,7 @@
 import React from 'react';
 import type { PerfSnapshot } from '../../../lib/logic/mobile-debug-store';
 import type * as mobileDebugStore from '../../../lib/logic/mobile-debug-store';
+import { t } from '../../../lib/i18n';
 import MetricRow from './MetricRow';
 import FpsSparkline from './FpsSparkline';
 import { fmt } from './utils';
@@ -15,7 +16,7 @@ function MonitorView({ perf, perfHistory, stats }: MonitorViewProps) {
   if (!perf) {
     return (
       <div className="SceneMonitor">
-        <div className="SceneMonitor-empty">Waiting for performance data...</div>
+        <div className="SceneMonitor-empty">{t('Waiting for performance data...')}</div>
       </div>
     );
   }
@@ -24,99 +25,101 @@ function MonitorView({ perf, perfHistory, stats }: MonitorViewProps) {
     <div className="SceneMonitor">
       <div className="SceneMonitor-grid">
         <div className="SceneMonitor-card">
-          <div className="SceneMonitor-cardTitle">Rendering</div>
+          <div className="SceneMonitor-cardTitle">{t('Rendering')}</div>
           <MetricRow
             label="FPS"
             value={fmt(perf.fps)}
           />
           <MetricRow
-            label="Draw Calls"
+            label={t('Draw Calls')}
             value={fmt(perf.draw_calls, 0)}
           />
           <MetricRow
-            label="Primitives"
+            label={t('Primitives')}
             value={fmt(perf.primitives, 0)}
           />
           <MetricRow
-            label="Objects"
+            label={t('Objects')}
             value={fmt(perf.objects_in_frame, 0)}
           />
         </div>
         <div className="SceneMonitor-card">
-          <div className="SceneMonitor-cardTitle">Memory</div>
+          <div className="SceneMonitor-cardTitle">{t('Memory')}</div>
           <MetricRow
-            label="Godot Static"
+            label={t('Godot Static')}
             value={fmt(perf.mem_static_mb)}
             unit="MB"
           />
           <MetricRow
-            label="GPU VRAM"
+            label={t('GPU VRAM')}
             value={fmt(perf.mem_gpu_mb)}
             unit="MB"
           />
           {perf.mem_rust_mb > 0 && (
             <MetricRow
-              label="Rust Heap"
+              label={t('Rust Heap')}
               value={fmt(perf.mem_rust_mb)}
               unit="MB"
             />
           )}
         </div>
         <div className="SceneMonitor-card">
-          <div className="SceneMonitor-cardTitle">JavaScript</div>
+          <div className="SceneMonitor-cardTitle">{t('JavaScript')}</div>
           <MetricRow
-            label="Heap Used"
+            label={t('Heap Used')}
             value={fmt(perf.js_heap_used_mb)}
             unit="MB"
           />
           <MetricRow
-            label="Heap Total"
+            label={t('Heap Total')}
             value={fmt(perf.js_heap_total_mb)}
             unit="MB"
           />
           <MetricRow
-            label="Heap Limit"
+            label={t('Heap Limit')}
             value={fmt(perf.js_heap_limit_mb)}
             unit="MB"
           />
           <MetricRow
-            label="External"
+            label={t('External')}
             value={fmt(perf.js_external_mb)}
             unit="MB"
           />
           <MetricRow
-            label="Scenes"
+            label={t('Scenes')}
             value={String(perf.scene_count)}
           />
         </div>
         <div className="SceneMonitor-card">
-          <div className="SceneMonitor-cardTitle">Assets</div>
+          <div className="SceneMonitor-cardTitle">{t('Assets')}</div>
           <MetricRow
-            label="Loading"
+            label={t('Loading')}
             value={String(perf.assets_loading)}
           />
           <MetricRow
-            label="Loaded"
+            label={t('Loaded')}
             value={perf.assets_loaded.toLocaleString()}
           />
           <MetricRow
-            label="Download"
+            label={t('Download')}
             value={fmt(perf.download_speed_mbs)}
             unit="MB/s"
           />
         </div>
       </div>
       <div className="SceneMonitor-section">
-        <div className="SceneMonitor-cardTitle">FPS History</div>
+        <div className="SceneMonitor-cardTitle">{t('FPS History')}</div>
         <FpsSparkline history={perfHistory} />
       </div>
       <div className="SceneMonitor-footer">
-        <span>{stats.totalCrdt.toLocaleString()} CRDT</span>
-        <span>{stats.tickCount.toLocaleString()} ticks</span>
-        <span>{stats.totalOps.toLocaleString()} Ops</span>
-        <span>{stats.totalConsole.toLocaleString()} Logs</span>
+        <span>{t('{totalCrdt} CRDT', { totalCrdt: stats.totalCrdt.toLocaleString() })}</span>
+        <span>{t('{tickCount} ticks', { tickCount: stats.tickCount.toLocaleString() })}</span>
+        <span>{t('{totalOps} Ops', { totalOps: stats.totalOps.toLocaleString() })}</span>
         <span>
-          {stats.sessions} Session{stats.sessions !== 1 ? 's' : ''}
+          {t('{totalConsole} Logs', { totalConsole: stats.totalConsole.toLocaleString() })}
+        </span>
+        <span>
+          {t('{count, plural, one {# Session} other {# Sessions}}', { count: stats.sessions })}
         </span>
       </div>
     </div>

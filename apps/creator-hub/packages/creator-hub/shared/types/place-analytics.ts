@@ -154,7 +154,7 @@ export enum SortBy {
 }
 
 /**
- * Day 7 retention the list considers healthy, from the "20% Day 7 KR" benchmark
+ * Day 7 retention the list considers healthy, from the "20% Day 7 target" line
  * drawn on the Retention chart. At or above it the value reads as positive.
  */
 export const DAY_7_RETENTION_BENCHMARK = 20;

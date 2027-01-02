@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useDrag } from 'react-dnd';
 import { EditorNodeTypeGuiroot, GeneralWarning } from '@dcl/one-ui';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 import { Alert } from '../../ui';
 
@@ -43,10 +44,10 @@ const MobileHudRow: React.FC = () => {
         e.preventDefault();
         onSelect();
       }}
-      title="Customize the mobile touch-screen controls"
+      title={t('Customize the mobile touch-screen controls')}
     >
       <MobileHudIcon />
-      <span className="ui-designer-mobile-hud-row-name">MobileHUD</span>
+      <span className="ui-designer-mobile-hud-row-name">{t('MobileHUD')}</span>
     </div>
   );
 };
@@ -100,7 +101,7 @@ const RootRow: React.FC<{
         e.preventDefault();
         onSelect();
       }}
-      title={`Drag onto the canvas to nest ${root.name} as a component`}
+      title={t('Drag onto the canvas to nest {name} as a component', { name: root.name })}
     >
       <EditorNodeTypeGuiroot
         size={14}
@@ -114,7 +115,7 @@ const RootRow: React.FC<{
           spellCheck={false}
           autoCorrect="off"
           autoCapitalize="off"
-          aria-label={`Rename ${root.name}`}
+          aria-label={t('Rename {name}', { name: root.name })}
           onClick={e => e.stopPropagation()}
           onChange={e => onDraft(e.target.value)}
           onKeyDown={e => {
@@ -141,10 +142,10 @@ const RootRow: React.FC<{
           className="ui-designer-code-root-toplevel ui-designer-toggle ui-designer-compact"
           title={
             root.topLevel
-              ? 'Top-level: rendered on its own. Click to make it a nested-only component.'
-              : 'Component: only rendered where it is nested. Click to make it top-level.'
+              ? t('Top-level: rendered on its own. Click to make it a nested-only component.')
+              : t('Component: only rendered where it is nested. Click to make it top-level.')
           }
-          aria-label={`Toggle top-level for ${root.name}`}
+          aria-label={t('Toggle top-level for {name}', { name: root.name })}
           aria-pressed={root.topLevel}
           onClick={e => {
             e.stopPropagation();
@@ -156,8 +157,8 @@ const RootRow: React.FC<{
         <button
           type="button"
           className="ui-designer-code-root-remove ui-designer-icon-btn ui-designer-compact"
-          title={`Delete ${root.name}`}
-          aria-label={`Delete ${root.name}`}
+          title={t('Delete {name}', { name: root.name })}
+          aria-label={t('Delete {name}', { name: root.name })}
           onClick={onRemove}
         >
           <TrashIcon />
@@ -299,8 +300,9 @@ export const CodeRootsList: React.FC<{ filter?: string }> = ({ filter = '' }) =>
         ))}
         {uiFilesTruncated ? (
           <p className="ui-designer-ui-files-note">
-            This scene has more .tsx files than the 2D editor checks, so some UI files may be
-            missing from this list.
+            {t(
+              'This scene has more .tsx files than the 2D editor checks, so some UI files may be missing from this list.',
+            )}
           </p>
         ) : null}
       </div>

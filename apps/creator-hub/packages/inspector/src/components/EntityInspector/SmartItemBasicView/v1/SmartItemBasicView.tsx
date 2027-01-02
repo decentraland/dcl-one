@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo } from 'react';
 import { BsFillLightningChargeFill as SmartItemIcon } from 'react-icons/bs';
+import { t } from '../../../../lib/i18n';
 import { withSdk } from '../../../../hoc/withSdk';
 import { type ConfigComponentType } from '../../../../lib/sdk/components/Config';
 import { Container, ContainerContent } from '../../../Container';
@@ -98,7 +99,9 @@ const SmartItemBasicView = withSdk<Props>(({ sdk, entity }) => {
               content={<AdminToolsBasicView entity={entity} />}
               rightContent={
                 <InfoTooltip
-                  text="Admin Tools enables a whole set of in-world actions for special admin users."
+                  text={t(
+                    'Admin Tools enables a whole set of in-world actions for special admin users.',
+                  )}
                   link="https://docs.decentraland.org/creator/scene-editor/operate-live/scene-admin"
                   type="help"
                 />
@@ -154,7 +157,7 @@ const SmartItemBasicView = withSdk<Props>(({ sdk, entity }) => {
       {config.fields.map((field, idx) => renderField(field, idx))}
       {shouldShowHint && (
         <Message
-          text="This item needs to be triggered by another smart item to work"
+          text={t('This item needs to be triggered by another smart item to work')}
           type={MessageType.WARNING}
         />
       )}

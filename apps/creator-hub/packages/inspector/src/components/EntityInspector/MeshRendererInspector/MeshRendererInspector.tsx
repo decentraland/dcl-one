@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from 'react';
 
+import { t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
 import { useComponentInput } from '../../../hooks/sdk/useComponentInput';
@@ -33,16 +34,16 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
     switch (mesh.value) {
       case MeshType.MT_CYLINDER: {
         return (
-          <Block label="Radius">
+          <Block label={t('Radius')}>
             <TextField
               autoSelect
-              leftLabel="Top"
+              leftLabel={t('Top')}
               type="number"
               {...getInputProps('radiusTop')}
             />
             <TextField
               autoSelect
-              leftLabel="Bottom"
+              leftLabel={t('Bottom')}
               type="number"
               {...getInputProps('radiusBottom')}
             />
@@ -53,12 +54,12 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
         return (
           <Block>
             <TextField
-              label="Path"
+              label={t('Path')}
               disabled
               {...getInputProps('gltfSrc')}
             />
             <TextField
-              label="Mesh name"
+              label={t('Mesh name')}
               disabled
               {...getInputProps('name')}
             />
@@ -79,12 +80,14 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
 
   return (
     <Container
-      label="MeshRenderer"
+      label={t('MeshRenderer')}
       className="MeshRenderer"
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="Use MeshRenderer to assign a primitive 3D shape to the item. Instead of using a 3D file from GLTF, assign a simple cube, plane, sphere, or cylinder. These shapes can be used together with Materials"
+          text={t(
+            'Use MeshRenderer to assign a primitive 3D shape to the item. Instead of using a 3D file from GLTF, assign a simple cube, plane, sphere, or cylinder. These shapes can be used together with Materials',
+          )}
           link="https://docs.decentraland.org/creator/scenes-sdk7/3d-content-essentials/shape-components#primitive-shapes"
           type="help"
         />
@@ -95,7 +98,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
     >
       <Block>
         <Dropdown
-          label="Shape"
+          label={t('Shape')}
           options={mesh.value === MeshType.MT_GLTF ? [...SHAPES, GLTF_SHAPE] : SHAPES}
           {...mesh}
           // A glTF mesh has no editor: read-only, so no click replaces it.

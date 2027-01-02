@@ -1,4 +1,5 @@
 import type { Coords } from '@dcl/ecs';
+import { t } from '../../../../lib/i18n';
 import { parseParcels } from '../utils';
 import { GridError, TILE_OPTIONS } from './types';
 
@@ -206,11 +207,13 @@ export function transformCoordsToString(coords: Coords[]) {
 export function stringifyGridError(error: GridError): string {
   switch (error) {
     case GridError.NUMBER_OF_PARCELS:
-      return 'At least 1 parcel must be included';
+      return t('At least 1 parcel must be included');
     case GridError.NOT_CONNECTED:
-      return 'Your layout cannot include isolated parcels. Parcels must be connected horizontally or vertically.';
+      return t(
+        'Your layout cannot include isolated parcels. Parcels must be connected horizontally or vertically.',
+      );
     case GridError.MISSING_BASE_PARCEL:
-      return 'Base parcel should be included in parcels list';
+      return t('Base parcel should be included in parcels list');
     default:
       return '';
   }

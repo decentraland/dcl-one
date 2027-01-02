@@ -4,10 +4,6 @@ import Spinner from '/@/atoms/Spinner';
 import type { AiAssetMention, AiAttachment, AiMirrorState, AiProvider } from '/shared/types/ai';
 
 import { ai as aiPreload } from '#preload';
-import { useDispatch } from '#store';
-import { actions as translationActions } from '/@/modules/store/translation';
-import { locales } from '/@/modules/store/translation/utils';
-import type { Locale } from '/shared/types/translation';
 
 import type { AiMessage } from '/@/modules/store/ai/types';
 import { ChatView } from '../AiChatPanel/ChatView';
@@ -19,17 +15,7 @@ import styles from './component.module.css';
 // (both relayed through main). The surrounding StoreProvider exists only for i18n/theme —
 // the `ai` slice is never read here.
 export function AiChatWindow() {
-  const dispatch = useDispatch();
   const [mirror, setMirror] = useState<AiMirrorState | null>(null);
-
-  // Match the app's locale (passed on the window URL) so the chrome isn't stuck on English.
-  useEffect(() => {
-    const raw = new URLSearchParams(window.location.search).get('locale');
-    // Runtime-checked against the actual locale list, so a new locale needs no change here.
-    if (raw !== null && (locales as string[]).includes(raw)) {
-      dispatch(translationActions.changeLocale(raw as Locale));
-    }
-  }, [dispatch]);
 
   // Receive mirrored state, and ask the main window to push the current state on mount.
   useEffect(() => {

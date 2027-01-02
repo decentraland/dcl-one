@@ -48,7 +48,7 @@ export function openContents(engine: IEngine, level: Level, place: Place): Conte
   for (const transform of place.slice(0, -1)) {
     const holder = engine.addEntity();
     Transform.create(holder, { ...transform, parent });
-    // The renderer makes an entity once it has a name.
+    // The renderer makes an entity once it has a name (untranslated: it is saved in the scene).
     Names.create(holder, { value: 'Holder' });
     parent = holder;
   }
@@ -151,6 +151,6 @@ export function buildContents(
     }
     entities.set(parts.get(entity)!, entity);
   }
-  const name = getNames(engine).getOrNull(top)?.value || 'Level';
+  const name = getNames(engine).getOrNull(top)?.value || 'Level'; // untranslated: it is saved in the scene
   return buildLevel(engine, { entities, group: null }, { id, name, path });
 }

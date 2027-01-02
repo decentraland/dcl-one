@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { useAllEntitiesHaveComponent } from '../../../hooks/sdk/useHasComponent';
 import { useMultiComponentInput } from '../../../hooks/sdk/useComponentInput';
@@ -14,8 +15,8 @@ import { fromVisibility, toVisibility, isValidInput } from './utils';
 import { type Props } from './types';
 
 const VISIBILITY_OPTIONS = [
-  { value: 'true', label: 'Visible' },
-  { value: 'false', label: 'Invisible' },
+  { value: 'true', label: t('Visible') },
+  { value: 'false', label: t('Invisible') },
 ];
 
 export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
@@ -55,12 +56,14 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
 
   return (
     <Container
-      label="Visibility"
+      label={t('Visibility')}
       className="VisibilityContainer"
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="Visibility controls whether an object is visible or not to the player. Items marked as invisible are shown on the editor, but not to players running the scene."
+          text={t(
+            'Visibility controls whether an object is visible or not to the player. Items marked as invisible are shown on the editor, but not to players running the scene.',
+          )}
           type="help"
         />
       }
@@ -70,7 +73,7 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
     >
       <Block>
         <Dropdown
-          label="Visibility"
+          label={t('Visibility')}
           options={VISIBILITY_OPTIONS}
           {...getInputProps('visible')}
         />

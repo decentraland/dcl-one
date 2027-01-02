@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { t } from '../../../lib/i18n';
 import * as mobileDebugStore from '../../../lib/logic/mobile-debug-store';
 import CommandToolbar from './CommandToolbar';
 import TickBar from './TickBar';
@@ -16,9 +17,9 @@ enum SubTab {
 }
 
 const SUB_TAB_LABELS: Record<SubTab, string> = {
-  [SubTab.EntityTree]: 'ENTITY TREE',
-  [SubTab.Console]: 'CONSOLE',
-  [SubTab.Monitor]: 'MONITOR',
+  [SubTab.EntityTree]: t('ENTITY TREE'),
+  [SubTab.Console]: t('CONSOLE'),
+  [SubTab.Monitor]: t('MONITOR'),
 };
 
 function MobileDebugSession() {
@@ -74,8 +75,8 @@ function MobileDebugSession() {
         />
         <div className="MobileDebugSession-right">
           <div className="MobileDebugSession-stats">
-            <span>{snapshot.totalCrdt.toLocaleString()} CRDT</span>
-            <span>{stats.tickCount.toLocaleString()} ticks</span>
+            <span>{t('{totalCrdt} CRDT', { totalCrdt: snapshot.totalCrdt.toLocaleString() })}</span>
+            <span>{t('{tickCount} ticks', { tickCount: stats.tickCount.toLocaleString() })}</span>
           </div>
           {snapshot.knownScenes.length > 1 ? (
             <select
@@ -115,9 +116,9 @@ function MobileDebugSession() {
 
       {reconstruction?.truncated && (
         <div className="MobileDebugSession-truncated">
-          Showing partial scene — ticks before{' '}
-          {reconstruction.oldestAvailableTick?.toLocaleString() ?? '?'} were dropped from the
-          buffer.
+          {t('Showing partial scene — ticks before {tick} were dropped from the buffer.', {
+            tick: reconstruction.oldestAvailableTick?.toLocaleString() ?? '?',
+          })}
         </div>
       )}
 

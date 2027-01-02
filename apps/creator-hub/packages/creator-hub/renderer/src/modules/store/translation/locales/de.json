@@ -1,0 +1,2156 @@
+{
+  "install": {
+    "message": "Decentraland Creator Hub v{version} wird installiert",
+    "errors": {
+      "moveAppFailed": "Bitte verschiebe die Creator Hub-App in den Ordner „Programme“ und öffne sie von dort",
+      "checkUpdatesFailed": "Suche nach Updates nicht möglich",
+      "downloadFailed": "Das Update konnte nicht heruntergeladen werden",
+      "installFailed": "Das Update konnte nicht installiert werden",
+      "unknown": "Ein unbekannter Fehler ist aufgetreten"
+    }
+  },
+  "home": {
+    "header": {
+      "title": "Willkommen im Creator Hub"
+    },
+    "creator_fund_banner": {
+      "title": "Creator Fund: Verdiene in Decentraland",
+      "description": "Hol Spieler herein, halte sie im Spiel und werde in USDC bezahlt.",
+      "cta": "Mehr erfahren",
+      "close": "Schließen"
+    },
+    "rows": {
+      "my_scenes": {
+        "title": "Meine Szenen"
+      },
+      "templates": {
+        "title": "Vorlagen",
+        "description": "Spare Zeit mit fertigen Erlebnissen samt wiederverwendbaren Mechaniken, Prefabs und Räumen zum Erkunden und Abhängen."
+      },
+      "learn": {
+        "title": "Lernen",
+        "description": "Lerne die Creator-Tools mit Anleitungen, Tutorials und praktischen Beispielen kennen, damit du sicher bauen kannst.",
+        "videos": "Videos",
+        "documentation": "Dokumentation"
+      }
+    },
+    "cards": {
+      "sign_in": {
+        "title": "Melde dich an, um deine Szenen zu veröffentlichen",
+        "action": "Anmelden"
+      }
+    }
+  },
+  "editor": {
+    "loading": {
+      "title": "Wird geladen...",
+      "installing": "Abhängigkeiten werden installiert... Beim ersten Mal kann das einen Moment dauern.",
+      "failed": {
+        "title": "Laden fehlgeschlagen",
+        "timeout": "Das Laden der Szene dauert zu lange. Möglicherweise enthält ihr Code einen Fehler.",
+        "back": "Zurück zu den Szenen",
+        "retry": "Wiederholen",
+        "outdated_deps": "Die Abhängigkeiten dieser Szene sind veraltet und unterstützen den Bevy-Renderer nicht. Aktualisiere sie, um fortzufahren.",
+        "update_deps": "Abhängigkeiten aktualisieren",
+        "data_layer_crashed": "Die Szene wird immer wieder unerwartet beendet. Versuche es erneut, geh zurück und öffne sie noch einmal oder sieh in den Logs nach."
+      }
+    },
+    "realm_server_restarting": "Der Multiplayer-Server wurde unerwartet beendet. Er wird neu gestartet, dabei wird der Editor neu geladen.",
+    "bevy_unsupported_sdk": "Das SDK dieser Szene ist älter als 7.24, daher wird sie mit dem Babylon-Renderer geöffnet. Aktualisiere ihre Abhängigkeiten, um sie mit Bevy zu bearbeiten.",
+    "realm_server_unavailable": "Der Multiplayer-Server kann auf diesem Computer nicht ausgeführt werden, daher läuft die Szene ohne ihn.",
+    "realm_restarted": "Die Szene wurde unerwartet beendet und neu geladen. Änderungen der letzten Sekunden wurden möglicherweise nicht gespeichert.",
+    "realm_restart_failed": "Der Neustart der Szene ist fehlgeschlagen. Neuer Versuch läuft.",
+    "header": {
+      "save_status": {
+        "saving": "Wird gespeichert...",
+        "saved": "Alle Änderungen gespeichert"
+      },
+      "actions": {
+        "code": "Code",
+        "optimize": "Optimieren",
+        "play": "Starten",
+        "publish": "Veröffentlichen",
+        "refresh": "Szene neu von der Festplatte laden",
+        "preview_options": {
+          "title": "Startoptionen",
+          "client": {
+            "desktop": "Desktop-Client",
+            "bevy_web": "Web (Bevy)"
+          },
+          "debugger": "Debug-Konsole öffnen",
+          "skip_auth_screen": "Anmeldeseite überspringen",
+          "open_new_instance": "Mehrere Instanzen öffnen",
+          "landscape_terrain_enabled": "Landschaftsgelände aktivieren",
+          "load_raw_gltfs": "GLTFs im Rohformat laden",
+          "landscape_terrain_disabled_by_scene": "Das Landschaftsgelände ist durch die Einstellungen dieser Szene ausgeblendet",
+          "multi_instance": "Vorschau mit mehreren Instanzen",
+          "mcp": "MCP-Server aktivieren",
+          "mobile_preview": "QR-Code für Mobilgerät zeigen"
+        },
+        "publish_options": {
+          "title": "Veröffentlichungsoptionen",
+          "publish_scene": "Szene veröffentlichen",
+          "republish_to_world": "Erneut in {name} veröffentlichen",
+          "republish_to_land": "Erneut auf {coords} veröffentlichen"
+        },
+        "publish_status": {
+          "preparing": "Vorbereitung...",
+          "publishing": "Wird veröffentlicht...",
+          "published": "Veröffentlicht",
+          "failed": "Fehlgeschlagen"
+        }
+      }
+    },
+    "console": {
+      "clear": "Konsole leeren",
+      "dock": "Wieder im Editor andocken",
+      "empty": "Starte eine Szene, um Debug-Ausgaben zu sehen"
+    },
+    "ai": {
+      "title": "KI-Assistent",
+      "toggle": "KI-Assistenten ein-/ausblenden",
+      "pop_out": "In eigenem Fenster öffnen",
+      "dock": "Wieder im Editor andocken",
+      "close": "KI-Assistenten schließen",
+      "open": "KI-Assistent",
+      "detached_message": "Der Assistent ist in einem eigenen Fenster geöffnet.",
+      "detached_dock": "Hierher zurückholen",
+      "new_chat": "Neuer Chat",
+      "placeholder": "Assistenten fragen",
+      "quick_actions": {
+        "title": "Schnellaktionen",
+        "turn_on": "Aktiviere den KI-Assistenten unter Einstellungen → KI, um dein Spiel zu planen oder Social-Media-Beiträge zu schreiben.",
+        "plan_game": {
+          "label": "Spiel planen",
+          "prompt": "Hilf mir, mein Spiel zu planen und das Designdokument (GDD) dafür zu schreiben. Baue noch nichts. Frag mich nach fehlenden Infos, eine Frage nach der anderen.\n- Die Idee, in meinen eigenen Worten:\n- Was man beim Spielen die meiste Zeit tut:\n- Ziel und wie man gewinnt oder verliert:\n- Allein oder mit anderen:\n- Das Gefühl, das ich erzeugen will:\n- Für wen es ist:\n- Ähnliche Spiele:"
+        },
+        "social_posts": {
+          "label": "Spiel bewerben",
+          "prompt": "Erstelle mit dem Skill promote-scene Social-Media-Beiträge für meine Szene. Schreib zuerst die Beiträge und frag mich, bevor du Bilder oder Videos erstellst.\n- Für wen sie ist und wo diese Leute online unterwegs sind:\n- Ähnliche Spiele oder Filme (sag dazu, ob die Beiträge sie nennen dürfen):\n- Schon veröffentlicht oder demnächst? (Datum):\n- Event zu bewerben? (Tag und Uhrzeit, UTC):\n- Geheim halten (Ende, Wendung, Lösung):"
+        }
+      },
+      "send": "Senden",
+      "stop": "Stopp",
+      "thinking": "Denkt nach…",
+      "busy_elsewhere": "Der Assistent arbeitet noch in einer anderen Szene.",
+      "open_file_failed": "Diese Datei konnte nicht geöffnet werden. Möglicherweise ist sie nicht in der Szene.",
+      "empty": "Hallo! Ich bin hier, um dir zu helfen. Stell Fragen zu deiner Szene, hol dir Hilfe beim Scripting oder sag mir, was du bauen oder ändern möchtest. Ich kann deine Szene untersuchen und den Code schreiben, der deine Ideen zum Leben erweckt.",
+      "billing_title": "Zur KI-Nutzung",
+      "billing": "Der KI-Assistent verbraucht Token aus deinem verbundenen Konto. Behalte die Nutzung deines Kontos im Blick.",
+      "billing_dismiss": "Verstanden",
+      "outdated": "Deine Claude CLI (v{version}) ist veraltet. Führe „claude update“ in einem Terminal aus, um die neuesten Modelle zu nutzen.",
+      "screenshot_alt": "Screenshot vom Assistenten",
+      "attach": {
+        "button": "Dateien anhängen",
+        "remove": "Entfernen",
+        "drop_hint": "Dateien hier ablegen"
+      },
+      "history": {
+        "title": "Chatverlauf",
+        "empty": "Noch keine gespeicherten Chats.",
+        "delete": "Chat löschen",
+        "shared_stays": "Wenn du hier einen Chat löschst, wird nicht gelöscht, was du geteilt hast. Das machst du unter Einstellungen → KI.",
+        "now": "gerade eben",
+        "minutes": "vor {n} Min.",
+        "hours": "vor {n} Std.",
+        "days": "vor {n} T."
+      },
+      "retry": "Wiederholen",
+      "revert": "KI-Änderungen zurücknehmen",
+      "revert_blocked": "Rückgängig machen nicht möglich: Eine andere KI-App hat die Szene danach geändert, und ihre Änderungen würden jetzt ebenfalls entfernt. Nutze stattdessen „Rückgängig“ im Editor.",
+      "revert_scene_closed": "Rückgängig machen nicht möglich: Die Szene wurde danach geschlossen, daher hat der Editor diese Schritte nicht mehr.",
+      "revert_failed": "Die KI-Änderungen konnten nicht rückgängig gemacht werden. Nutze stattdessen „Rückgängig“ im Editor.",
+      "selection": "Auswahl: {names}",
+      "selection_clear": "Leeren",
+      "asset_mention": "Asset: {name}",
+      "asset_mention_built_in": "Integrierte Animation: {name}",
+      "asset_mention_remove": "Entfernen",
+      "provider": "Assistent",
+      "provider_signin": "Anmelden",
+      "prompt": {
+        "confirm": "Bestätigen",
+        "other_placeholder": "Antwort eingeben…",
+        "dismissed": "Diese Frage ist nicht mehr aktiv."
+      },
+      "setup": {
+        "title": "KI-Assistenten einrichten",
+        "description": "Der Assistent nutzt eine Coding-CLI, die du installierst und bei der du dich anmeldest. Er verwendet dein eigenes Abo, ein API-Schlüssel ist nicht nötig.",
+        "install": "Installieren:",
+        "signin": "Anmelden:",
+        "signin_button": "Mit {provider} anmelden",
+        "signin_cancel": "Anmeldung abbrechen",
+        "signin_starting": "Anmeldung wird gestartet…",
+        "signin_browser": "Schließe die Anmeldung in deinem Browser ab und komm dann zurück.",
+        "signin_code_hint": "Hat dich der Browser nicht hierher zurückgebracht? Öffne den Link oben, melde dich an und füge dann den Code ein, den die Seite anzeigt.",
+        "signin_code_placeholder": "Code einfügen",
+        "signin_code_submit": "Code senden",
+        "manual_title": "Lieber im Terminal? Installiere es und melde dich selbst an:",
+        "recheck": "Erneut prüfen",
+        "ready": "Bereit",
+        "alt_title": "Keine CLI? Verbinde ein Tool, das du schon nutzt",
+        "alt_description": "Bist du schon bei Claude Desktop, der VS Code-Erweiterung oder einem anderen MCP-fähigen Tool angemeldet? Verbinde es stattdessen mit dieser Szene, eine CLI ist nicht nötig. Füge dies zu seiner MCP-Konfiguration hinzu:",
+        "alt_copy": "Konfiguration kopieren",
+        "alt_copied": "Kopiert",
+        "alt_note": "Nur localhost. URL und Token ändern sich bei jedem Neustart von Creator Hub.",
+        "alt_access_off": "Um eines zu verbinden, aktiviere „Anderen KI-Apps erlauben, deine Szenen zu bearbeiten“ unter Einstellungen → KI.",
+        "install_guide": "Falls das nicht funktioniert, folge der Installationsanleitung für {provider}",
+        "desktop_detected": "Claude Desktop ist installiert, aber der Assistent braucht Claude Code, das Terminal-Tool von Anthropic. Die Anmeldung von Claude Desktop gilt dort nicht, melde dich also einmal bei Claude Code an.",
+        "gemini_plan_note": "Gemini CLI funktioniert jetzt nur noch mit einem kostenpflichtigen Gemini-API-Schlüssel oder einer Lizenz für Gemini Code Assist Standard/Enterprise.",
+        "needs_login_status": "Anmeldung erforderlich",
+        "needs_login_title": "{provider} fordert dich zur Anmeldung auf",
+        "needs_login_help": "Die gespeicherte Anmeldung ist möglicherweise abgelaufen, auch wenn sie als verbunden angezeigt wurde. Melde dich ab und wieder an: Führe diese Befehle nacheinander in einem Terminal aus und schließe den Vorgang in deinem Browser ab. Sende deine Nachricht dann noch einmal:",
+        "needs_login_managed_help": "Die gespeicherte Anmeldung ist möglicherweise abgelaufen, auch wenn sie als verbunden angezeigt wurde. Klicke unter Einstellungen → KI auf „Abmelden“ und dann auf „Anmelden“. Sende deine Nachricht dann noch einmal.",
+        "api_key_alternative": "Oder verwende einen API-Schlüssel: Setze {envVar} und aktiviere „{setting}“ unter Einstellungen → KI."
+      },
+      "recording": {
+        "chip": "Sitzungsaufnahme · {duration} · {actions} {actions, plural, one {Aktion} other {Aktionen}}",
+        "chip_no_speech": "Sitzungsaufnahme · {duration} · {actions} {actions, plural, one {Aktion} other {Aktionen}} (keine Sprache)",
+        "remove": "Aufnahme verwerfen",
+        "attachment": "Sitzungsaufnahme {duration}",
+        "chip_many": "{count} {count, plural, one {Aufnahme} other {Aufnahmen}} · {duration} · {actions} {actions, plural, one {Aktion} other {Aktionen}}",
+        "chip_many_no_speech": "{count} {count, plural, one {Aufnahme} other {Aufnahmen}} · {duration} · {actions} {actions, plural, one {Aktion} other {Aktionen}} (keine Sprache)",
+        "attachment_many": "{count} {count, plural, one {Aufnahme} other {Aufnahmen}} {duration}"
+      },
+      "sharing": {
+        "card_title": "Hilf mit, den KI-Assistenten zu verbessern",
+        "card_body": "Teile deine Unterhaltungen mit Decentraland, um den Assistenten zu verbessern. Ein KI-Modell liest sie, um herauszufinden, was funktioniert und was nicht. Bevor etwas gesendet wird, entfernt dein Computer Schlüssel, Seed-Phrasen, E-Mail-Adressen und andere gängige persönliche Angaben.",
+        "signin_body": "Melde dich an, um deine Unterhaltungen zu teilen und den Assistenten zu verbessern.",
+        "details_toggle": "Was geteilt wird und was nicht",
+        "details_shared": "Geteilt: was du eingibst, die Antworten des Assistenten, die von ihm verwendeten Tools mit ihren Dateinamen und Befehlen, der Agent und das Modell, wie lange jede Antwort gedauert hat, deine Bewertungen sowie deine Creator Hub-Version und dein Betriebssystem.",
+        "details_not_shared": "Nicht geteilt: Bilder, Dateiinhalte, der Name deiner Szene oder Unterhaltungen, die du als nicht geteilt markierst.",
+        "details_analysis": "So werden sie verwendet: Ein KI-Modell eines Anbieters, der für Decentraland arbeitet, fasst jede Unterhaltung zusammen. Laut Vereinbarung behält der Anbieter keine Kopie und trainiert nicht damit. Wir behalten die Muster, die wir über viele Creators hinweg erkennen, um den Assistenten zu verbessern.",
+        "details_publish": "Das Team bespricht diese Muster. Daraus entstandene Änderungen können in den öffentlichen Anweisungen, Skills und Dokumenten des Assistenten sowie in den Beschreibungen dieser Änderungen veröffentlicht werden. Einmal veröffentlicht, bleiben sie öffentlich, auch wenn du löschst, was du geteilt hast.",
+        "details_control": "In den Einstellungen kannst du das Teilen jederzeit beenden oder alles löschen, was du geteilt hast. Das Beenden stoppt die Analyse und löscht die Zusammenfassungen, behält aber bereits Geteiltes, bis es abläuft; das Löschen entfernt auch das. Geteilte Unterhaltungen werden bis zu 180 Tage aufbewahrt, und gelöschte Daten können bis zu 35 Tage in verschlüsselten Backups verbleiben.",
+        "accept": "Teilen und mithelfen",
+        "decline": "Nein danke",
+        "not_now": "Nicht jetzt",
+        "chip": "Wird geteilt",
+        "chip_excluded": "Nicht geteilt",
+        "chip_menu": "Optionen zum Teilen",
+        "rate_up": "Gute Antwort",
+        "rate_down": "Schlechte Antwort",
+        "menu_share_chat": "Diesen Chat teilen",
+        "menu_share_all": "Alle Chats teilen",
+        "menu_chat_erased": "Was aus diesem Chat geteilt wurde, ist gelöscht.",
+        "menu_chat_confirm": "Diesen Chat nicht mehr teilen? Was daraus bereits geteilt wurde, wird gelöscht.",
+        "menu_chat_confirm_yes": "Beenden und löschen",
+        "menu_chat_confirm_no": "Weiter teilen"
+      }
+    },
+    "publish": {
+      "save_failed": "Deine Szene konnte vor dem Veröffentlichen nicht gespeichert werden. Das Veröffentlichen wurde gestoppt, damit keine älteren Inhalte bereitgestellt werden. {reason}"
+    },
+    "recording": {
+      "record": "Aufnehmen",
+      "record_panel": "Stimme und Aktionen aufnehmen",
+      "stop": "Aufnahme stoppen",
+      "stop_with_time": "Stopp · {time} / {limit}",
+      "live": "Aufnahme läuft",
+      "discard": "Aufnahme verwerfen",
+      "discard_confirm": {
+        "title": "Diese Aufnahme verwerfen?",
+        "body": "Die Aufnahme wird gestoppt und alles bisher Erfasste gelöscht. Das kann nicht rückgängig gemacht werden.",
+        "cancel": "Weiter aufnehmen",
+        "confirm": "Verwerfen"
+      },
+      "starting": "Wird gestartet…",
+      "transcribing": "Wird transkribiert…",
+      "downloading": "Sprachmodell wird heruntergeladen… {percent} %",
+      "default_mic": "dem Standardmikrofon deines Systems",
+      "tooltip_idle": "Nimm für den KI-Assistenten auf, was du sagst und tust, bis zu {minutes} Minuten lang. Dabei wird das Standardmikrofon deines Systems verwendet. Um ein anderes zu nutzen, ändere das Eingabegerät in den Toneinstellungen deines Systems.",
+      "tooltip_live": "Aufnahme mit {mic}; stoppt nach {minutes} Minuten von selbst. Um ein anderes Mikrofon zu nutzen, ändere das Eingabegerät in den Toneinstellungen deines Systems und starte die Aufnahme neu.",
+      "error": "Aufnahme nicht möglich: {message}",
+      "no_transcript": "Deine Sprache konnte nicht transkribiert werden. Die Aufnahme enthält trotzdem alles, was du getan hast.",
+      "limit_reached": "Die Aufnahme wurde beim Limit von {minutes} Minuten gestoppt. Sie wird gesendet, sobald sie transkribiert ist.",
+      "consent": {
+        "title": "Sitzung für den KI-Assistenten aufnehmen",
+        "intro": "Sprich, während du arbeitest. Creator Hub nimmt deine Stimme und deine Aktionen im Editor zusammen auf, damit der KI-Assistent deine Anweisungen im Zusammenhang versteht. Wenn du zum Beispiel „Lösch das hier“ sagst und dabei auf eine Entität zeigst, weiß der Assistent genau, was du meinst.",
+        "what_title": "Was wird aufgenommen?",
+        "what": "Deine Stimme, Mausbewegungen, Klicks, Auswahlen, Hover-Aktionen, Menüs, Suchen, Bearbeitungen und andere Aktionen im Editor.",
+        "local_title": "Deine Daten bleiben auf deinem Computer",
+        "local": "Aufgenommen wird nur, solange die Schaltfläche <b>Aufnehmen</b> aktiv ist. Wenn du das Projekt oder Creator Hub schließt, stoppt die Aufnahme sofort.",
+        "stored": "Audio, Aktionsprotokoll und Sprachtranskript bleiben auf deinem Computer. Wenn eine Aufnahme gesendet wird, werden nur das Transkript und das Aktionsprotokoll mit deinem KI-Anbieter geteilt, nicht das Audio.",
+        "first_title": "Vor deiner ersten Aufnahme",
+        "download": "Creator Hub lädt ein Modell zur Spracherkennung herunter (etwa {size} MB).",
+        "microphone": "Für die Aufnahme wird das Standardmikrofon deines Systems verwendet. Du kannst es in den Toneinstellungen deines Systems ändern.",
+        "cancel": "Abbrechen",
+        "accept": "Verstanden"
+      },
+      "microphone_lost": "Die Aufnahme wurde gestoppt, weil dein Mikrofon getrennt wurde. Sie wird gesendet, sobald sie transkribiert ist.",
+      "record_tooltip": "Stimme und Aktionen aufnehmen",
+      "send": "Stoppen und senden"
+    }
+  },
+  "scene_list": {
+    "my_scenes": "Meine Szenen",
+    "import_scene": "Szene importieren",
+    "templates": "Vorlagen",
+    "sort_by": "Sortieren nach",
+    "project_actions": {
+      "delete_project": "Aus „Meine Szenen“ löschen",
+      "duplicate_project": "Duplizieren",
+      "open_folder": "Speicherort öffnen",
+      "rename_folder": "Ordner umbenennen",
+      "view_deployments": "Bereitstellungen ansehen"
+    },
+    "no_scenes": {
+      "title": "Erstelle deine erste Szene",
+      "description": "Lass deiner Kreativität freien Lauf. Baue Szenen für deine LANDs und Welten und teile sie mit der Community. <a>Mehr über das Erstellen von Szenen erfahren.</a>"
+    },
+    "sort": {
+      "name": "Name",
+      "newest": "Neueste",
+      "size": "Größe"
+    },
+    "results": "{count} {count, plural, one {Szene} other {Szenen}}",
+    "parcel_count": "{parcels} {parcels, plural, one {Parzelle} other {Parzellen}}",
+    "loading": "Wird geladen...",
+    "badges": {
+      "published": "Veröffentlicht"
+    }
+  },
+  "optimize": {
+    "title": "Modelle optimieren",
+    "subtitle": "Verkleinere die GLBs deiner Szene: Texturen werden komprimiert und dedupliziert, Meshes bereinigt. Die Originale werden gesichert, damit du sie wiederherstellen kannst.",
+    "docs_link": "So funktionieren die Optionen",
+    "consent": {
+      "blurb": "Die Optimierung läuft vollständig auf deinem Computer mit Open-Source-Tools. Sie werden beim ersten Fortfahren in festgelegten Versionen von npm heruntergeladen und im Datenordner der App gespeichert. Deine Modelle verlassen deinen Computer nie.",
+      "show_tools": "Die {count} Open-Source-Tools anzeigen",
+      "hide_tools": "Tool-Liste ausblenden",
+      "dont_show_again": "Nicht mehr anzeigen",
+      "npm": "npm",
+      "source": "Quellcode",
+      "note": "Deine Originalmodelle werden gesichert und können jederzeit wiederhergestellt werden.",
+      "download": "Jetzt werden etwa {size} MB heruntergeladen.",
+      "continue": "Weiter",
+      "cancel": "Abbrechen",
+      "purpose": {
+        "sharp": "Ändert die Größe von Texturen, kodiert sie neu und komprimiert sie verlustfrei.",
+        "gltf": "Liest und schreibt GLBs; führt die Mesh-Bereinigung aus.",
+        "meshopt": "Mesh-Neuordnung und der Meshopt-Codec."
+      }
+    },
+    "tools": {
+      "installing_blurb": "Die Optimierungstools werden vorbereitet. Das passiert nur einmal.",
+      "installing": "Optimierungstools werden heruntergeladen…",
+      "failed": "Die Optimierungstools konnten nicht heruntergeladen werden: {message}",
+      "retry": "Wiederholen"
+    },
+    "select_project": "Szene auswählen",
+    "no_projects": "Keine Szenen gefunden. Erstelle oder importiere zuerst eine Szene.",
+    "scan": {
+      "glbs": "{count} Modelle",
+      "size": "Gesamtgröße: {size} (Modelle {models} + Texturen {textures})",
+      "textures": "{embedded} eingebettete Texturen · {external} externe Texturen",
+      "last_optimized": "Optimiert am {date} · du kannst die Originale wiederherstellen",
+      "empty": "Diese Szene enthält keine GLB-Modelle zum Optimieren."
+    },
+    "options": {
+      "title": "Optimierungen",
+      "mesh": {
+        "title": "Meshes",
+        "enabled": "Meshes optimieren (verschmelzen, neu ordnen, bereinigen)",
+        "enabled_tip": "Verlustfreie Bereinigung: führt doppelte Vertices zusammen (Weld), ordnet Indizes für eine bessere Nutzung des GPU-Caches neu, entfernt ungenutzte und doppelte Daten und wandelt einfarbige Texturen in Materialfarben um. Das Ergebnis lässt sich in jeder Laufzeitumgebung laden."
+      },
+      "textures": {
+        "title": "Texturen",
+        "compress": "Texturen komprimieren und verkleinern",
+        "compress_tip": "Passt jede Textur an die Maximalgröße für ihren Typ an und kodiert sie neu. PNG wird verlustfrei neu komprimiert (kein Qualitätsverlust); für JPEG/WebP gilt der Regler „Qualität“.",
+        "dedup": "Doppelte Texturen entfernen",
+        "dedup_tip": "Findet Texturen mit identischen Pixeln (SHA-256) und lässt alle Modelle auf eine gemeinsame Kopie verweisen. Bringt am meisten, wenn dieselbe Textur in vielen Modellen vorkommt.",
+        "externalize": "Eingebettete Texturen als Dateien extrahieren",
+        "externalize_tip": "Verschiebt Texturen aus der GLB in gemeinsame Dateien unter assets/optimized-textures/, sodass eine gemeinsame Textur nur einmal statt pro Modell heruntergeladen wird. Nötig für die modellübergreifende Deduplizierung; diese Dateien werden mit deiner Szene bereitgestellt.",
+        "format": "Format",
+        "format_tip": "Bildformat der Ausgabe. PNG ist verlustfrei (empfohlen). JPEG und WebP sind kleiner, aber verlustbehaftet, und nutzen den Regler „Qualität“.",
+        "quality": "Qualität",
+        "quality_tip": "Kodierungsqualität für JPEG/WebP (1–100). Höhere Werte erhalten mehr Details bei größerer Datei. Wird bei PNG ignoriert.",
+        "denoise": "Entrauschen",
+        "sizes": "Maximale Texturgrößen (px)",
+        "sizes_tip": "Maximale Höhe in Pixeln pro Texturtyp; alles Höhere wird proportional verkleinert. Grundfarbe und Normal-Maps brauchen meist mehr Auflösung als ORM oder Emission.",
+        "baseColor": "Grundfarbe",
+        "normal": "Normal",
+        "orm": "ORM",
+        "emissive": "Emission",
+        "other": "Andere"
+      }
+    },
+    "run": "Optimieren",
+    "run_again": "Erneut optimieren",
+    "done": "Fertig",
+    "running": "Wird optimiert…",
+    "revert": "Originale wiederherstellen",
+    "reverting": "Originale werden wiederhergestellt…",
+    "revert_error": "Die Originale konnten nicht wiederhergestellt werden: {message}",
+    "result": {
+      "title": "Fertig",
+      "saved": "{saved} gespart ({percent} %)",
+      "before_after": "{before} → {after} (Modelle + Texturen)",
+      "glbs_changed": "{count} Modelle aktualisiert",
+      "textures_extracted": "{count} Texturen extrahiert",
+      "textures_deduped": "{count} Duplikate entfernt",
+      "textures_removed": "{count} ersetzte Texturen entfernt ({bytes})",
+      "unchanged_skipped": "{unchanged} unverändert · {skipped} übersprungen",
+      "failed": "{count} Modelle fehlgeschlagen – siehe Details pro Modell",
+      "ignored_files": "{count} extrahierte Texturen entsprechen einem Muster in deiner .dclignore und werden NICHT bereitgestellt. Bearbeite das Muster, sonst wird das Modell ohne sie geladen: {files}",
+      "up_to_date": "{count} bereits optimiert und unverändert gelassen",
+      "show_details": "Details pro Modell anzeigen",
+      "hide_details": "Details pro Modell ausblenden",
+      "status": {
+        "optimized": "optimiert",
+        "unchanged": "keine Änderung",
+        "skipped": "übersprungen",
+        "up_to_date": "bereits optimiert",
+        "failed": "fehlgeschlagen"
+      }
+    },
+    "error": "Optimierung fehlgeschlagen: {message}"
+  },
+  "navbar": {
+    "menu": {
+      "home": "Start",
+      "scenes": "Szenen",
+      "templates": "Vorlagen",
+      "collections": "Kollektionen",
+      "analytics": "Analysen",
+      "manage": "Verwalten",
+      "earn": "Verdienen",
+      "learn": "Lernen",
+      "more": "Mehr"
+    },
+    "earn_not_joined": "VERDIENEN, noch nicht beigetreten",
+    "earn_payout_pending": "VERDIENEN, Auszahlung noch nicht fertig eingerichtet",
+    "feedback": "Feedback senden",
+    "user_menu": {
+      "sign_in": "Anmelden",
+      "sign_out": "Abmelden",
+      "account_tooltip": "Konto"
+    },
+    "create": {
+      "label": "Erstellen",
+      "options": "Optionen zum Erstellen",
+      "new_scene": "Neue Szene",
+      "import_scene": "Szene importieren"
+    },
+    "logo_menu": {
+      "main_menu_tooltip": "Hauptmenü",
+      "about": "Über Creator Hub",
+      "check_for_updates": "Nach Updates suchen",
+      "settings": "Einstellungen",
+      "report_bug": "Problem melden",
+      "help": {
+        "label": "Hilfe und Support",
+        "faq": "FAQ",
+        "contact_support": "Support kontaktieren",
+        "discord": "Discord"
+      }
+    }
+  },
+  "modal": {
+    "cancel": "Abbrechen",
+    "confirm": "Bestätigen",
+    "missing_projects": {
+      "title": "Szenen mit fehlenden Dateien",
+      "find": "Suchen",
+      "discard": "Löschen",
+      "discard_all": "Alle löschen"
+    },
+    "delete_project": {
+      "title": "Möchtest du {title} wirklich aus „Meine Szenen“ löschen?",
+      "files_checkbox": "Auch die Dateien dieser Szene von meinem Computer löschen",
+      "files_warning": "Das Löschen der Szenendateien von deinem Computer ist endgültig. Du kannst danach nicht mehr auf diese Szene zugreifen."
+    },
+    "rename_folder": {
+      "title": "Ordner umbenennen",
+      "field_label": "Ordnername",
+      "errors": {
+        "invalid_name": "Dieser Name ist ungültig. Vermeide leere Namen und Zeichen wie / \\ : * ? \" < > |.",
+        "name_taken": "Ein Ordner mit diesem Namen existiert bereits.",
+        "rename_failed": "Der Ordner konnte nicht umbenannt werden. Bitte versuche es erneut."
+      }
+    },
+    "publish_project": {
+      "title": "„{title}“ veröffentlichen",
+      "select": "Wo möchtest du deine Szene bereitstellen?",
+      "roles": {
+        "owner": "Eigentümer",
+        "collaborator": "Mitwirkender"
+      },
+      "worlds": {
+        "title": "Welten",
+        "description": "Dein eigener virtueller Raum, getrennt von Genesis City. Du bekommst ihn, wenn du dir einen NAME holst.",
+        "action": "In einer Welt veröffentlichen",
+        "select_world": {
+          "title": "In deiner Welt veröffentlichen",
+          "description": "Wähle die Domain, unter der deine Welt veröffentlicht wird.",
+          "domain_type_label": "Domaintyp",
+          "world_name_label": "Name der Welt",
+          "world_name": "WELT (NAME)",
+          "placeholder": "NAME auswählen",
+          "claim_new_name": "Neuen NAME sichern",
+          "claim_new_ens_domain": "ENS-Domain sichern",
+          "actions": {
+            "select_location": "Position wählen",
+            "review": "Überprüfen",
+            "publish": "Veröffentlichen",
+            "reset": "Zurücksetzen",
+            "cancel": "Abbrechen",
+            "confirm": "Bestätigen",
+            "retry": "Wiederholen"
+          },
+          "ens_providers": {
+            "dcl": "NAME",
+            "ens": "ENS-Domain"
+          },
+          "multi_scene": {
+            "title": "Welt mit mehreren Szenen (erweitert)",
+            "description": "Erlaube, dass deine Welt mehr als 1 Szene enthält. Die Gesamtgröße der Welt hängt von ihrem veröffentlichten Layout ab.",
+            "current_world": "Aktuelle Welt",
+            "scenes_count": "{count} {count, plural, one {Szene} other {Szenen}}"
+          },
+          "location": {
+            "description": "Wähle, wo deine Szene veröffentlicht wird.",
+            "parcels_place": "{count} Parzellen werden platziert bei",
+            "available_parcels_count": "Verfügbare Parzellen: {count}",
+            "no_parcels_fit_error": "Die Szene passt in ihrer aktuellen Größe nicht auf die verfügbaren Parzellen."
+          },
+          "confirm_overwrite": {
+            "title": "Szenen überschreiben?",
+            "description": "Wenn du deine Szene hier veröffentlichst, werden die Szenen auf den ausgewählten Parzellen vollständig gelöscht.",
+            "scenes_count": "Deine Parzellenauswahl enthält bereits <b>{count} {count, plural, one {Szene} other {Szenen}}</b>:",
+            "scene_title_placeholder": "Szene {index}"
+          },
+          "load_error": "Die Details dieser Welt konnten nicht geladen werden. Prüfe deine Verbindung und versuche es erneut."
+        },
+        "empty_names": {
+          "title": "Du hast keine verfügbare Welt",
+          "description": "<b>Mit einem eigenen NAME bekommst du eine kostenlose Welt</b>.<br></br>Jeder NAME gibt dir Zugang zu einer Welt. Du kannst so viele haben, wie du willst.",
+          "action": "Neuen NAME sichern"
+        },
+        "loading_names": {
+          "title": "Deine Welten werden gesucht..."
+        },
+        "names_error": {
+          "title": "Deine Welten konnten nicht geladen werden",
+          "description": "Decentraland war nicht erreichbar. Prüfe deine Verbindung und versuche es erneut.",
+          "action": "Erneut versuchen"
+        }
+      },
+      "land": {
+        "title": "Mein LAND",
+        "description": "Die Parzellen, aus denen die Karte von Genesis City in Decentraland besteht. Kaufe oder miete deine eigenen im Marketplace.",
+        "action": "Auf LAND veröffentlichen",
+        "select_parcel": {
+          "select_parcel": "Wähle die LANDs, auf denen deine Szene stehen soll",
+          "place_scene": "Szene wird bei {coords} platziert",
+          "actions": {
+            "publish": "Veröffentlichen",
+            "reset": "Zurücksetzen"
+          }
+        }
+      },
+      "alternative_servers": {
+        "title": "Auf einem anderen Server veröffentlichen",
+        "list": "Alternative Server",
+        "options": {
+          "custom_server": "Eigener Server"
+        },
+        "custom_server_url": "Server-URL",
+        "action": {
+          "custom_server": "Auf eigenem Server veröffentlichen"
+        },
+        "errors": {
+          "url": "Ungültige URL"
+        }
+      },
+      "deploy": {
+        "world": "In deiner Welt veröffentlichen",
+        "land": "Auf deinem LAND veröffentlichen",
+        "server": "Auf Server veröffentlichen",
+        "scene_size": "Szenengröße: {size}",
+        "loading": "Wird geladen...",
+        "error": "Fehler",
+        "warning": {
+          "message_replacing_world_content": "BITTE SORGFÄLTIG LESEN:<ul><li>Der vorhandene Inhalt deiner Welt wird ganz oder teilweise durch den neuen Inhalt ersetzt, den du gleich veröffentlichst.</li></ul>",
+          "checkbox": "Nicht mehr anzeigen",
+          "continue": "Weiter",
+          "back": "Zurück"
+        },
+        "ethereum": {
+          "mainnet": "Mainnet",
+          "testnet": "Testnet"
+        },
+        "files": {
+          "count": "{count} {count, plural, one {Datei} other {Dateien}}",
+          "size": "Gesamtgröße <b>{size}</b>",
+          "size_with_limit": "Gesamtgröße <b>{size} / {limit}</b>",
+          "checking_limit": "Limit wird geprüft…",
+          "publish": "Veröffentlichen"
+        },
+        "deploying": {
+          "publish": "Wird veröffentlicht...",
+          "failed": "Veröffentlichen fehlgeschlagen",
+          "try_again": "Bitte versuche es erneut",
+          "step": {
+            "uploading": "Hochladen",
+            "converting": "Konvertieren",
+            "unpublishing": "Offline nehmen",
+            "loading": "In Bearbeitung...",
+            "failed": "Fehler"
+          },
+          "progress": {
+            "checking": "Upload wird vorbereitet...",
+            "uploading": "{sent} von {total} hochgeladen",
+            "processing": "Wird veröffentlicht...",
+            "batches": "Paket {completed} von {total} hochgeladen",
+            "cancel_too_early": "Abbrechen ist nicht möglich, solange die bisherigen Szenen entfernt werden. Versuche es gleich noch einmal.",
+            "cancel_unauthorized": "Die Bereitstellung konnte von hier aus nicht abgebrochen werden. Beende Creator Hub, um sie zu stoppen.",
+            "cancel_unsupported": "Aktualisiere das SDK dieser Szene, um Bereitstellungen von hier aus abzubrechen."
+          },
+          "errors": {
+            "details": "Details",
+            "code_error": "Der Code deiner Szene enthält einen oder mehrere Fehler.\nBitte behebe sie und versuche es erneut.",
+            "fetch_status": "Die Informationen zur Bereitstellung konnten nicht abgerufen werden.\nBitte versuche es erneut.",
+            "fetch_timeout_error": "Die Informationen zur Bereitstellung konnten nicht abgerufen werden.\nBitte prüfe deine Internetverbindung und versuche es erneut.",
+            "no_internet_connection": "Keine Internetverbindung.\nBitte prüfe deine Verbindung und versuche es erneut.",
+            "catalyst": "Die Bereitstellung auf den Catalyst-Nodes ist fehlgeschlagen.\nBitte versuche es erneut oder prüfe deine Internetverbindung.",
+            "max_retries": "Maximale Anzahl an Versuchen überschritten.\nBitte versuche es später erneut.",
+            "not_found": "Etwas ist schiefgelaufen.\nBitte versuche es erneut.",
+            "failed": "Etwas ist schiefgelaufen.\nBitte versuche es erneut.",
+            "invalid_url": "Etwas ist schiefgelaufen.\nBitte versuche es erneut.",
+            "invalid_identity": "Deine Identität konnte nicht bestätigt werden.",
+            "max_file_size_exceeded": "Ein oder mehrere Assets überschreiten das erlaubte Limit ({maxFileSizeInMb} MB).\nOptimiere oder entferne große Dateien und versuche es erneut.",
+            "max_scene_size_exceeded": "Deine Szene überschreitet die maximal erlaubte Größe.\nReduziere die Anzahl oder Größe der Assets und versuche es erneut.",
+            "deploy_state_lost": "Der Status der Bereitstellung ist nicht mehr bekannt, sie wird aber möglicherweise noch abgeschlossen.\nPrüfe die Szene unter „Verwalten“, bevor du erneut veröffentlichst.",
+            "deploy_request_timeout": "Die Bereitstellung wurde nicht innerhalb von 60 Minuten abgeschlossen und läuft möglicherweise noch.\nPrüfe die Szene unter „Verwalten“, bevor du erneut veröffentlichst.",
+            "registry_unreachable": "Deine Szene wurde hochgeladen, aber der Asset-Bundle-Dienst antwortet nicht. Daher kann ihre Verarbeitung nicht bestätigt werden.\nPrüfe deine Internetverbindung und dann die Szene unter „Verwalten“.",
+            "unknown": "Etwas ist schiefgelaufen.\nBitte versuche es erneut.",
+            "invalid_creator_wallet": "Creator muss eine gültige Ethereum-Wallet-Adresse sein."
+          },
+          "actions": {
+            "report_issue": "Problem melden",
+            "retry": "Wiederholen",
+            "cancel": "Abbrechen",
+            "cancelling": "Wird abgebrochen..."
+          },
+          "redirect": {
+            "sign_in": "Du wirst in {seconds} Sekunden zur Anmeldung weitergeleitet..."
+          }
+        },
+        "success": {
+          "message": "Deine Szene wurde erfolgreich veröffentlicht",
+          "url": "URL zum Betreten ({target}):",
+          "world": "Welt",
+          "land": "LAND",
+          "jump_in": "Betreten",
+          "world_settings": "Welt-Einstellungen",
+          "indexing_note": "Die Szene selbst ist jetzt live. Ihre Karte im Explorer (Titel, Beschreibung und Vorschaubild) wird separat indexiert und kann ein paar Minuten hinterherhinken."
+        }
+      },
+      "place_continuity": {
+        "title": "Deine Szene verliert ihren Eintrag in Places",
+        "land_description": "Eine auf diesen Parzellen bereits veröffentlichte Szene hat einen Eintrag im Places-Verzeichnis. Diese Veröffentlichung behält weder ihre Basisparzelle noch ihre Parzellen bei. Daher registriert Decentraland das Ergebnis als neuen Ort, statt den Eintrag zu aktualisieren.",
+        "world_merge_description": "Diese Platzierung überschneidet sich mit {overlap} vorhandenen Szenen in dieser Welt. Daher registriert Decentraland sie als neuen Ort und deaktiviert deren Einträge. Ein Eintrag bleibt nur erhalten, wenn die Veröffentlichung genau eine vorhandene Szene ersetzt.",
+        "world_replace_description": "Beim Veröffentlichen als einzelne Szene werden zuerst alle Szenen aus dieser Welt entfernt. Daher registriert Decentraland das Ergebnis als neuen Ort und deaktiviert die aktuellen Einträge.",
+        "consequences_title": "Was beim alten Eintrag bleibt",
+        "consequences": {
+          "engagement": "Seine Likes, Favoriten und Position in den Places-Ranglisten.",
+          "analytics": "Seine Szenenstatistiken. Der neue Eintrag beginnt bei null.",
+          "storage": "Die Daten in seinem Multiplayer-Server-Speicher, die möglicherweise gelöscht werden."
+        },
+        "tip": "Um den aktuellen Eintrag zu behalten, veröffentliche auf derselben Basisparzelle oder auf denselben Parzellen wie zuvor.",
+        "world_tip": "Um den aktuellen Eintrag zu behalten, platziere die Szene so, dass sie genau eine vorhandene Szene in dieser Welt ersetzt.",
+        "world_replace_tip": "Um den aktuellen Eintrag zu behalten, geh zurück, aktiviere mehrere Szenen für diese Welt und platziere die Szene über der, die sie ersetzt.",
+        "cancel": "Zurück",
+        "confirm": "Trotzdem veröffentlichen",
+        "checking": "Wird geprüft…"
+      }
+    },
+    "publish_history": {
+      "title": "Veröffentlichungsverlauf"
+    },
+    "deployment_history": {
+      "title": "Bereitstellungsverlauf",
+      "no_deployments": "Für dieses Projekt ist kein Bereitstellungsverlauf verfügbar.",
+      "world": "Welt",
+      "land": "LAND",
+      "current": "Aktuell"
+    },
+    "app_settings": {
+      "title": "Einstellungen",
+      "tabs": {
+        "general": {
+          "label": "ALLGEMEIN"
+        },
+        "scenes": {
+          "label": "SZENEN"
+        },
+        "editor": {
+          "label": "EDITOR"
+        },
+        "ai": {
+          "label": "KI"
+        },
+        "experimental": {
+          "label": "EXPERIMENTELL"
+        },
+        "about": {
+          "label": "ÜBER"
+        }
+      },
+      "about": {
+        "title": "Decentraland Creator Hub",
+        "view_changelog": "Änderungsprotokoll ansehen"
+      },
+      "fields": {
+        "language": {
+          "label": "Sprache"
+        },
+        "scenes_folder": {
+          "label": "Szenenordner",
+          "change_button": "Ordner ändern",
+          "reset_button": "Zurücksetzen",
+          "errors": {
+            "invalid_path": "Der Ordner existiert nicht oder dort können keine Dateien gespeichert werden. Bitte wähle einen anderen Ordner."
+          }
+        },
+        "scene_editor_dependencies": {
+          "label": "Szenenabhängigkeiten",
+          "options": {
+            "auto_update": "Alle meine Szenen automatisch aktualisieren",
+            "notify": "Mich über neue Versionen benachrichtigen",
+            "do_nothing": "Nichts tun"
+          }
+        },
+        "code_editor": {
+          "label": "Bevorzugter Code-Editor",
+          "choose_device": "Von deinem Gerät auswählen...",
+          "placeholder": "Standardeditor hinzufügen oder auswählen",
+          "list": "Hinzugefügte Code-Editoren",
+          "remove": "{name} entfernen",
+          "errors": {
+            "load": "Code-Editoren konnten nicht geladen werden",
+            "set": "Standardeditor konnte nicht festgelegt werden",
+            "invalid_app_extension": "Ungültige Anwendung ausgewählt. Bitte wähle ein gültiges .app-Bundle",
+            "invalid_app_bundle": "Ungültige Struktur des Anwendungs-Bundles",
+            "invalid_exe_file": "Ungültige Anwendung ausgewählt. Bitte wähle eine gültige .exe-Datei",
+            "invalid_executable": "Ungültige Anwendung ausgewählt. Bitte wähle eine Datei, die du ausführen kannst",
+            "unknown": "Standardeditor konnte nicht festgelegt werden"
+          }
+        },
+        "app_warnings": {
+          "label": "App-Warnungen",
+          "show_warnings": "Jedes Mal eine Warnung anzeigen, wenn du eine Szene mit eigenem Code in der Vorschau öffnest oder veröffentlichst"
+        },
+        "renderer": {
+          "label": "Szenen-Renderer",
+          "toggle": "Bevy-Renderer verwenden",
+          "help": "Bevy ist der Renderer des Decentraland Explorer. Der Editor zeigt deine Szene also so, wie Spieler sie sehen werden. Deaktiviere diese Option, um stattdessen den Babylon-Renderer zu verwenden. Offene Szenen werden bei einer Änderung neu geladen."
+        },
+        "experimental": {
+          "label": "Experimentelle Funktionen"
+        },
+        "dcl_one_env": {
+          "toggle": "dcl.dev verwenden",
+          "help": "Creator Hub mit dcl.dev statt mit der Produktionsumgebung verwenden: Anmeldung, deine NAMEs, das Veröffentlichen auf LAND und in Welten sowie „Betreten“ nutzen alle dcl.dev. Wird nach einem Neustart wirksam. Eine Startoption --env hat Vorrang.",
+          "restart_pending": "Starte Creator Hub neu, um diese Änderung anzuwenden.",
+          "restart": "Jetzt neu starten",
+          "argument_in_use": "Eine Startoption --env legt die Umgebung für diese Sitzung fest. Dieser Schalter gilt daher erst, wenn Creator Hub ohne sie gestartet wird."
+        },
+        "dev_asset_catalog": {
+          "toggle": "Entwicklungs-CDN für Assets verwenden",
+          "help": "Smart Items aus dem Entwicklungs-CDN statt aus der Produktion laden, damit Assets aus einem Pull Request vor dem Release getestet werden können. Starte den Editor neu und füge Items erneut hinzu, nachdem du dies geändert hast. Nur in Entwicklungs-Builds."
+        },
+        "experimental_terrain": {
+          "toggle": "Terrain-Werkzeug",
+          "help": "Fügt der Werkzeugleiste des Szeneneditors eine Schaltfläche „Terrain“ hinzu, mit der du den Boden deiner Szene formst. Das Gelände wird als normale Modelle gespeichert und ist daher in jedem Decentraland-Client sichtbar. Offene Szenen werden bei einer Änderung neu geladen."
+        },
+        "experimental_levels": {
+          "toggle": "Levels",
+          "help": "Fügt dem Szeneneditor Levels hinzu: Gruppiere einen Raum, einen Gegner oder eine Tür einmal und platziere die Gruppe beliebig oft. Wenn du das Level änderst, ziehen alle Kopien nach. Kopien werden als normale Entitäten gespeichert und sind daher in jedem Decentraland-Client sichtbar. Deine eigenen Items erscheinen dort als Levels, unter Meine Levels, in allen deinen Szenen. Offene Szenen werden bei einer Änderung neu geladen."
+        },
+        "experimental_blocks": {
+          "toggle": "Blocks-Werkzeug",
+          "help": "Fügt der Werkzeugleiste des Szeneneditors eine Schaltfläche „Blocks“ hinzu, mit der du Quader, Rampen und Treppen zeichnest und durch Ziehen an ihren Flächen formst. Die Blöcke werden als normale Modelle gespeichert und sind daher in jedem Decentraland-Client sichtbar. Offene Szenen werden bei einer Änderung neu geladen."
+        },
+        "dcl_dev_play": {
+          "toggle": "dcl.dev/play für die Web-Vorschau verwenden",
+          "help": "Die Vorschau „Web (Bevy)“ in dcl.dev/play statt in der älteren Version auf decentraland.org öffnen. Gilt, wenn du das nächste Mal auf „Starten“ klickst. Falls der Browser um Zugriff auf Apps auf deinem Gerät bittet, erlaube ihn, damit die Szene geladen werden kann. Nur in Entwicklungs-Builds."
+        },
+        "ai_assistant": {
+          "label": "KI-Assistenten aktivieren",
+          "help": "Führt deine installierte Claude, Codex, Cursor oder Gemini CLI mit vollem Zugriff auf deinen Computer aus, genau wie in deinem Terminal. Aktiviere dies nur, wenn du dem vertraust, was du ihr aufträgst."
+        },
+        "mcp_server": {
+          "label": "Anderen KI-Apps erlauben, deine Szenen zu bearbeiten",
+          "help": "Damit können KI-Apps, die du auf diesem Computer nutzt, etwa Claude Code oder Codex, deine geöffnete Szene sehen und ändern. Wird Claude Code im Ordner deiner Szene gestartet, verbindet es sich von selbst. Beim Deaktivieren werden sie sofort getrennt. Der KI-Assistent oben braucht dies nicht.",
+          "copy": "Konfiguration kopieren",
+          "copied": "Kopiert!",
+          "note": "Nur Apps auf diesem Computer können sich verbinden. Diese Angaben ändern sich bei jedem Neustart von Creator Hub und bei jedem Deaktivieren dieser Option."
+        },
+        "ai_api_key": {
+          "label": "Stattdessen über einen API-Schlüssel abrechnen",
+          "help": "Verwendet den API-Schlüssel deines Anbieters aus deiner Umgebung (ANTHROPIC_API_KEY, OPENAI_API_KEY, CURSOR_API_KEY oder GEMINI_API_KEY). Standardmäßig deaktiviert."
+        },
+        "ai_connect": {
+          "title": "Verbinden",
+          "connected": "Verbunden",
+          "sign_in": "Anmelden",
+          "sign_out": "Abmelden",
+          "sign_out_shared": "Meldet dich auch überall sonst auf diesem Computer bei {agent} ab (Desktop-App, Editor-Erweiterung, Terminal).",
+          "cancel": "Abbrechen",
+          "via_terminal": "Über Terminal",
+          "install": "Installieren",
+          "sign_in_label": "Anmelden",
+          "copy": "Kopieren"
+        },
+        "ai_sharing": {
+          "label": "Unterhaltungen teilen, um Creator Hub zu verbessern",
+          "description": "Sendet deine Anfragen an den Assistenten und seine Antworten an Decentraland, nachdem Schlüssel und gängige persönliche Angaben auf deinem Computer entfernt wurden. Ein KI-Modell fasst sie zusammen, um Verbesserungsmöglichkeiten für den Assistenten zu finden. Werden bis zu 180 Tage aufbewahrt.",
+          "signin": "Melde dich an, um Unterhaltungen zu teilen.",
+          "queued_title": "Warten auf Upload ({count})",
+          "queued_empty": "Nichts wartet auf den Upload.",
+          "delete": "Alles löschen, was ich geteilt habe",
+          "deleting": "Wird gelöscht…",
+          "deleted": "{count, plural, one {# geteilter Austausch gelöscht.} other {# geteilte Austausche gelöscht.}}",
+          "delete_failed": "Deine geteilten Unterhaltungen konnten nicht gelöscht werden. Prüfe deine Verbindung und versuche es erneut.",
+          "viewer_show": "Anzeigen, was ich geteilt habe",
+          "viewer_hide": "Ausblenden, was ich geteilt habe",
+          "viewer_empty": "Noch nichts geteilt.",
+          "viewer_failed": "Was du geteilt hast, konnte nicht geladen werden. Prüfe deine Verbindung und versuche es erneut.",
+          "viewer_delete": "Diesen Austausch löschen",
+          "viewer_more": "Mehr anzeigen",
+          "delete_confirm": "Möchtest du wirklich alles löschen, was du geteilt hast? Das kann nicht rückgängig gemacht werden.",
+          "delete_confirm_yes": "Alles löschen",
+          "delete_cancel": "Abbrechen",
+          "digests_show": "Zusammenfassungen deiner Unterhaltungen anzeigen",
+          "digests_hide": "Zusammenfassungen ausblenden",
+          "digests_empty": "Noch keine Zusammenfassungen. Eine Unterhaltung wird einige Stunden nach ihrem Ende zusammengefasst.",
+          "digests_failed": "Die Zusammenfassungen konnten nicht geladen werden. Prüfe deine Verbindung und versuche es erneut.",
+          "digests_more": "Mehr anzeigen",
+          "digests_problems": "Probleme: {kinds}",
+          "digest_outcome": {
+            "achieved": "Erreicht",
+            "partial": "Teilweise erreicht",
+            "not_achieved": "Nicht erreicht",
+            "abandoned": "Abgebrochen",
+            "unclear": "Unklar"
+          },
+          "digest_friction": {
+            "misunderstood_request": "Anfrage missverstanden",
+            "wrong_sdk_knowledge": "falsches SDK-Wissen",
+            "tool_failed": "ein Tool ist fehlgeschlagen",
+            "tool_missing": "fehlendes Tool",
+            "skill_missing": "fehlender Skill",
+            "skill_ignored": "Skill nicht genutzt",
+            "asset_not_found": "Asset nicht gefunden",
+            "scene_broke": "Szene ging kaputt",
+            "slow_or_stuck": "langsam oder hängen geblieben",
+            "creator_corrected_agent": "du hast den Assistenten korrigiert",
+            "creator_stopped_reply": "du hast eine Antwort gestoppt",
+            "setup_or_sign_in": "Einrichtung oder Anmeldung",
+            "other": "Sonstiges"
+          },
+          "signin_link": "Anmelden"
+        }
+      },
+      "actions": {
+        "apply_button": "Anwenden"
+      },
+      "version": {
+        "current": "Aktuelle Version: {version}",
+        "new": "Neue Version: {version}",
+        "up_to_date": "Creator Hub ist auf dem neuesten Stand.",
+        "label": "Version: {version}"
+      },
+      "update": {
+        "applying": "Updates werden installiert.",
+        "dont_close": "Bitte schließe die App nicht.",
+        "auto_restart": "Creator Hub startet nach dem Update automatisch neu.",
+        "downloading_title": "Updates werden heruntergeladen",
+        "install": "Jetzt installieren",
+        "installing": "Wird installiert…",
+        "update": "Jetzt aktualisieren",
+        "check": "Nach Updates suchen",
+        "checking": "Suche nach Updates...",
+        "error": "Die Suche nach Updates ist fehlgeschlagen.\nBitte versuche es später erneut.",
+        "update_available": "Update verfügbar",
+        "whats_new": "Neuigkeiten",
+        "bug_fixes": "Fehlerbehebungen",
+        "timeout": "Zeitüberschreitung bei der Suche nach Updates.\nBitte prüfe deine Verbindung und versuche es erneut."
+      }
+    },
+    "worlds_storage": {
+      "your_storage": "Dein Speicher",
+      "total_available_storage": "INSGESAMT VERFÜGBARER SPEICHER",
+      "mana": "MANA",
+      "mana_earn_storage": "Erhalte 100 MB Speicher pro 2.000 Token (Polygon oder Ethereum).",
+      "mana_holdings": "Du hast {mbs} MB, weil du {owned} MANA-Token besitzt.",
+      "mana_buy": "MANA KAUFEN",
+      "lands": "LANDs",
+      "lands_earn_storage": "Erhalte 100 MB Speicher pro LAND.",
+      "lands_holdings": "Du hast {mbs} MB, weil du {owned} LANDs besitzt.",
+      "lands_buy": "LAND KAUFEN",
+      "names": "NAMEs",
+      "names_earn_storage": "Erhalte 100 MB Speicher pro NAME.",
+      "names_holdings": "Du hast {mbs} MB, weil du {owned} Decentraland-NAMEs besitzt.",
+      "names_buy": "NAME KAUFEN",
+      "proposal": "Über diese Speicherregeln wurde in einem Governance-Vorschlag der DAO abgestimmt; sie wurden angenommen.",
+      "learn_more": "MEHR ERFAHREN"
+    },
+    "create_project": {
+      "title": "Projekt erstellen",
+      "fields": {
+        "name": "Projektname",
+        "path": "Projektpfad"
+      },
+      "actions": {
+        "create": "Erstellen"
+      },
+      "errors": {
+        "invalid_directory": "Dieser Ordnerpfad existiert nicht. Wähle über die Ordner-Schaltfläche einen vorhandenen Speicherort für deine Szene.",
+        "path_exists_or_not_writable": "Der Pfad existiert bereits oder dort können keine Dateien gespeichert werden. Bitte wähle einen anderen Ordner."
+      }
+    },
+    "install_client": {
+      "title": "Zum Betreten musst du zuerst Decentraland installieren",
+      "download_macos": "FÜR MACOS HERUNTERLADEN",
+      "download_win": "FÜR WINDOWS HERUNTERLADEN",
+      "cancel": "NICHT JETZT"
+    },
+    "warning": {
+      "title": "Warnung",
+      "message": "Diese Szene enthält Code-Elemente, die möglicherweise erst sichtbar werden, wenn die Szene läuft",
+      "dont_show_again": "Diese Warnung nicht mehr anzeigen",
+      "continue": "Weiter",
+      "cancel": "Abbrechen"
+    },
+    "mobile_qr": {
+      "title": "Mobile Debug-Sitzung verbinden",
+      "description": "Scanne diesen QR-Code mit deinem Mobilgerät, um die Szene in der Vorschau zu sehen",
+      "disclaimer": "Dein Computer und dein Mobilgerät müssen im selben Netzwerk sein"
+    },
+    "about": {
+      "title": "Über",
+      "app_name": "Decentraland Creator Hub",
+      "action": "OK"
+    },
+    "close": "Schließen",
+    "report_issue": {
+      "title": "Problem melden",
+      "description": {
+        "label": "Was ist schiefgelaufen?",
+        "placeholder": "Beschreibe, was du gerade getan hast und was schiefgelaufen ist.",
+        "counter": "{count}/{max}"
+      },
+      "contact": {
+        "label": "Wie können wir dich erreichen? (optional)",
+        "hint": "Hinterlasse deinen Discord-Benutzernamen oder deine E-Mail-Adresse, wenn wir uns bei dir melden sollen.",
+        "placeholder": "Discord-Benutzername oder E-Mail",
+        "discord_invalid": "Gib einen gültigen Discord-Benutzernamen ein.",
+        "email_invalid": "Gib eine gültige E-Mail-Adresse ein."
+      },
+      "logs": {
+        "label": "App-Logs beifügen",
+        "hint": "Die Logs enthalten deine Wallet-Adresse und die Namen deiner Szenen."
+      },
+      "help_center": "Hilfecenter besuchen",
+      "send": "Senden",
+      "retry": "Erneut versuchen",
+      "sent_title": "Problembericht übermittelt",
+      "sent": "Danke, dass du uns hilfst, den Creator Hub zu verbessern! Wir haben deinen Bericht erhalten. Unser Team wird das Problem untersuchen und an einer Lösung arbeiten.",
+      "queued_title": "Problembericht gespeichert",
+      "queued": "Wir haben deinen Bericht gespeichert und senden ihn, sobald du wieder online bist.",
+      "unknown_title": "Problembericht gesendet",
+      "unknown": "Wir haben deinen Bericht gesendet, konnten aber noch nicht bestätigen, dass er angekommen ist. Du musst ihn nicht noch einmal senden.",
+      "failed_title": "Etwas ist schiefgelaufen",
+      "failed": "Dein Bericht konnte nicht gesendet werden. Prüfe deine Verbindung und versuche es erneut."
+    }
+  },
+  "popup": {
+    "copied_to_clipboard": "Kopiert!"
+  },
+  "snackbar": {
+    "generic": {
+      "import_scene": "Szene wird importiert...",
+      "import_scene_failed": "Szene konnte nicht importiert werden",
+      "watchlist_not_saved": "Deine Merkliste konnte nicht gespeichert werden. Diese Änderung geht verloren, wenn du die App schließt.",
+      "import_scene_already_imported": "Szene bereits importiert",
+      "duplicate_scene": "Szene wird dupliziert...",
+      "duplicate_scene_failed": "Szene konnte nicht dupliziert werden",
+      "delete_scene": "Szene wird gelöscht...",
+      "delete_scene_failed": "Szene konnte nicht gelöscht werden",
+      "dependencies_updated": "Die Szenenabhängigkeiten wurden aktualisiert",
+      "updating_sdk_skills": "Die neuesten KI-Skills werden installiert...",
+      "sdk_skills_updated": "Die KI-Skills sind auf dem neuesten Stand",
+      "sdk_skills_update_failed": "Die KI-Skills konnten nicht installiert werden",
+      "updating_smart_items": "Smart Items werden aktualisiert...",
+      "smart_items_updated": "{count, plural, one {# Smart Item wurde} other {# Smart Items wurden}} aktualisiert",
+      "smart_items_partly_updated": "{count, plural, one {# Smart Item wurde} other {# Smart Items wurden}} aktualisiert, und {failed, plural, one {# konnte nicht heruntergeladen werden. Es hat noch die alte Version} other {# konnten nicht heruntergeladen werden. Sie haben noch die alte Version}}.",
+      "smart_items_up_to_date": "Die Smart Items in dieser Szene sind bereits auf dem neuesten Stand.",
+      "smart_items_update_failed": "Die Smart Items konnten nicht aktualisiert werden. An deiner Szene hat sich nichts geändert.",
+      "smart_items_half_updated": "Die Aktualisierung der Smart Items ist mittendrin fehlgeschlagen, und einige ihrer Dateien haben sich möglicherweise geändert. Nutze „Rückgängig“ oder lösche diese Items und füge sie erneut hinzu.",
+      "installing_dependencies": "Abhängigkeiten werden installiert...",
+      "installing_dependencies_failed": "Abhängigkeiten konnten nicht installiert werden",
+      "invalid_scenes_folder": "Ungültiger Szenenordner. Bitte lege in den Einstellungen einen gültigen Szenenordner fest, bevor du eine Szene erstellst.",
+      "create_scene_failed": "Beim Erstellen der Szene ist ein Fehler aufgetreten. Bitte versuche es erneut.",
+      "run_scene_failed": "Projekt konnte nicht geladen werden. Bitte versuche es erneut.",
+      "preview_scene_failed": "Die Vorschau konnte nicht gestartet werden. Prüfe den Code deiner Szene auf Fehler.",
+      "url_copied": "URL in die Zwischenablage kopiert",
+      "fetch_managed_projects_failed": "Verwaltete Projekte konnten nicht abgerufen werden",
+      "fetch_world_settings_failed": "Die Einstellungen der Welt konnten nicht abgerufen werden. Bitte versuche es erneut.",
+      "update_world_settings_failed": "Die Einstellungen der Welt konnten nicht aktualisiert werden. Bitte versuche es erneut.",
+      "fetch_ens_list_failed": "Die Liste deiner NAMEs konnte nicht abgerufen werden",
+      "fetch_land_list_failed": "Die Liste deiner LANDs konnte nicht abgerufen werden",
+      "fetch_world_permissions_failed": "Die Berechtigungen der Welt konnten nicht abgerufen werden. Bitte versuche es erneut.",
+      "fetch_world_scenes_failed": "Die Szenen der Welt konnten nicht abgerufen werden. Bitte versuche es erneut.",
+      "unpublish_world_scene_failed": "Die Szene in der Welt konnte nicht offline genommen werden. Bitte versuche es erneut.",
+      "unpublish_world_failed": "Die Welt konnte nicht offline genommen werden. Bitte versuche es erneut.",
+      "update_permissions_failed": "Die Berechtigungen der Welt konnten nicht aktualisiert werden. Bitte versuche es erneut.",
+      "update_invites_failed": "Nicht alle Änderungen an den Einladungen konnten gespeichert werden. Einige wurden möglicherweise gespeichert; bitte versuche es erneut.",
+      "invites_refused": "Die Welt hat {count, plural, one {diese Einladung} other {# Einladungen}} nicht akzeptiert: {invites}{reason}",
+      "add_permission_failed": "Die Berechtigung für die Adresse konnte nicht hinzugefügt werden. Bitte versuche es erneut.",
+      "remove_permission_failed": "Die Berechtigung für die Adresse konnte nicht entfernt werden. Bitte versuche es erneut.",
+      "fetch_parcels_permission_failed": "Die Parzellenberechtigungen konnten nicht abgerufen werden. Bitte versuche es erneut.",
+      "add_parcels_permission_failed": "Die Parzellenberechtigungen konnten nicht aktualisiert werden. Bitte versuche es erneut.",
+      "remove_parcels_permission_failed": "Die Parzellenberechtigungen konnten nicht aktualisiert werden. Bitte versuche es erneut.",
+      "mobile_qr_failed": "QR-Code für die mobile Vorschau konnte nicht abgerufen werden"
+    },
+    "missing_projects": {
+      "title": "{scenes} {scenes, plural, one {Szene konnte} other {Szenen konnten}} wegen fehlender Dateien nicht geladen werden",
+      "actions": {
+        "view": "Ansehen",
+        "discard_all": "Alle verwerfen"
+      }
+    },
+    "realm_server_stopped": {
+      "title": "Der Multiplayer-Server wird immer wieder beendet, daher läuft die Szene ohne ihn. „Wiederholen“ startet ihn neu und lädt den Editor neu.",
+      "actions": {
+        "dismiss": "Schließen",
+        "retry": "Wiederholen"
+      }
+    },
+    "external_agent_access": {
+      "title": "Eine KI-App auf diesem Computer möchte deine geöffnete Szene sehen und ändern.",
+      "actions": {
+        "allow": "Erlauben",
+        "deny": "Nicht erlauben"
+      }
+    },
+    "new_dependency_version": {
+      "title": "Neue Version der Abhängigkeiten gefunden",
+      "actions": {
+        "update": "Aktualisieren"
+      }
+    },
+    "outdated_smart_items": {
+      "title": "{count, plural, one {# Smart Item in dieser Szene ist} other {# Smart Items in dieser Szene sind}} veraltet.",
+      "actions": {
+        "update": "Aktualisieren"
+      }
+    },
+    "sdk_skills": {
+      "outdated": {
+        "title": "Update der KI-Skills für diese Szene verfügbar",
+        "action": "Aktualisieren"
+      },
+      "missing": {
+        "title": "Diese Szene hat die Decentraland-KI-Skills nicht",
+        "action": "Installieren"
+      }
+    },
+    "deploy": {
+      "pending": {
+        "title": "{title} wird veröffentlicht...",
+        "actions": {
+          "view": "Ansehen"
+        }
+      },
+      "success": {
+        "title": "{title} wurde erfolgreich veröffentlicht",
+        "actions": {
+          "view": "Ansehen"
+        }
+      },
+      "error": {
+        "title": "Veröffentlichen von {title} fehlgeschlagen",
+        "actions": {
+          "retry": "Wiederholen"
+        }
+      }
+    }
+  },
+  "option_box": {
+    "learn_more": "Mehr erfahren"
+  },
+  "tutorials": {
+    "title": "Tutorials"
+  },
+  "sign_in": {
+    "back": "Zurück",
+    "content": {
+      "title": "Weiter in deinem Browser",
+      "body": "Wir haben deinen Browser geöffnet, damit du die Anmeldung abschließen kannst.<br></br>Sobald du fertig bist, wirst du automatisch hierher zurückgeleitet.",
+      "reopen": "Browser nicht geöffnet? <a>Erneut öffnen</a> oder <b>Link kopieren</b>"
+    },
+    "errors": {
+      "max_attempts": "Maximale Anzahl an Anmeldeversuchen erreicht. Bitte versuche es später erneut.",
+      "failed": "Anmeldung fehlgeschlagen. Bitte versuche es erneut.",
+      "init_failed": "Die Anmeldung konnte nicht gestartet werden. Bitte prüfe deine Verbindung.",
+      "identity_not_found": "Die Anmeldung konnte nicht abgeschlossen werden. Bitte versuche erneut, dich anzumelden.",
+      "identity_expired": "Deine Anmeldeanfrage ist abgelaufen. Bitte versuche erneut, dich anzumelden.",
+      "network_mismatch": "Die Anmeldung konnte nicht abgeschlossen werden. Deaktiviere VPN oder Private Relay im Browser und versuche es erneut.",
+      "verifier_mismatch": "Die Anmeldung konnte nicht abgeschlossen werden: Sie wurde in einer anderen Sitzung gestartet. Bitte versuche erneut, dich anzumelden."
+    }
+  },
+  "more": {
+    "header": {
+      "title": "Mehr"
+    },
+    "cards": {
+      "create": {
+        "title": "Erstellen",
+        "submit_event": {
+          "title": "Event einreichen",
+          "description": "Veranstalte dein eigenes Event in Decentraland."
+        },
+        "collections": {
+          "title": "Kollektionen",
+          "description": "Erstelle, prüfe und veröffentliche deine Kollektionen von Wearables und Emotes."
+        }
+      },
+      "manage": {
+        "title": "Verwalten",
+        "names": {
+          "title": "NAMEs",
+          "description": "Sichere dir deinen einzigartigen Namen und weise ihn deinem Avatar oder deinen Parzellen zu."
+        },
+        "land": {
+          "title": "LAND",
+          "description": "Veröffentliche Szenen, erstelle Estates und verwalte die Berechtigungen für dein LAND."
+        }
+      },
+      "open_in_browser": "Im Browser öffnen"
+    }
+  },
+  "templates": {
+    "title": "Vorlage auswählen",
+    "results": "{count} {count, plural, one {Vorlage} other {Vorlagen}}",
+    "actions": {
+      "code": "Code ansehen"
+    },
+    "new_scene": {
+      "title": "Leere Szene",
+      "description": "Beginne deine eigene Szene von Grund auf"
+    },
+    "filters": {
+      "title": "Filtern nach",
+      "difficulty": {
+        "easy": "Einfach",
+        "medium": "Mittel",
+        "hard": "Schwer"
+      }
+    },
+    "sort": {
+      "title": "Sortieren nach:",
+      "default": "Standard",
+      "newest": "Neueste"
+    }
+  },
+  "learn": {
+    "header": {
+      "title": "Lernen",
+      "videos": "Videos",
+      "docs": "Creator-Doku",
+      "more": "Mehr"
+    },
+    "see_all": "Alle ansehen",
+    "videos": {
+      "title": "Videos"
+    },
+    "docs": {
+      "title": "Creator-Doku"
+    }
+  },
+  "manage": {
+    "header": {
+      "title": "Verwalten"
+    },
+    "load_more": "Mehr laden",
+    "search": "Suchen",
+    "sort_by": "Sortieren nach",
+    "sort": {
+      "latest": "Zuletzt aktualisiert",
+      "name": "Name"
+    },
+    "filters": {
+      "all": "Alle",
+      "published": "Veröffentlicht",
+      "unpublished": "Nicht veröffentlicht"
+    },
+    "sign_in": {
+      "title": "Hallo!",
+      "description": "Melde dich an, um deine Welten und LANDs zu verwalten.",
+      "action": "Anmelden"
+    },
+    "empty_list": {
+      "search": {
+        "title": "Keine Ergebnisse gefunden",
+        "description": "Versuche es mit einem anderen Suchbegriff."
+      },
+      "published": {
+        "title": "Keine veröffentlichten Orte vorhanden",
+        "description": "Veröffentliche eine deiner Szenen oder werde Mitwirkender, um mehr Ergebnisse zu sehen."
+      },
+      "unpublished": {
+        "title": "Keine Orte vorhanden",
+        "description": "Präge einen NAME oder werde Mitwirkender, um mehr Ergebnisse zu sehen."
+      },
+      "worlds": {
+        "title": "Noch keine Welten zum Verwalten",
+        "description": "Präge einen neuen Decentraland-<name>NAME</name> oder sichere dir eine <ens>ENS-Domain</ens>, um deine Welt zu erstellen und deine Szenen zu veröffentlichen.",
+        "info": "Decentraland-Welten sind dein persönlicher 3D-Raum zum Abhängen, Veranstalten von Events und Bauen. Du brauchst dafür nur einen Decentraland-NAME.",
+        "info_label": "Was ist eine Welt?"
+      },
+      "lands": {
+        "title": "Noch keine LANDs zum Verwalten",
+        "description": "Miete oder kaufe LAND, um deine Szenen zu veröffentlichen.",
+        "info": "LAND ist ein Non-Fungible Token (NFT), das seine Koordinaten, seinen Eigentümer und einen Verweis auf eine Inhaltsbeschreibungsdatei oder ein Parzellenmanifest enthält. Darin sind die Inhalte beschrieben und kodiert, die der Eigentümer auf seinem LAND bereitstellen möchte.",
+        "info_label": "Was ist LAND?"
+      }
+    },
+    "actions": {
+      "view_scenes": "Szenen ansehen",
+      "mint_name": "Neuen NAME prägen",
+      "rent_or_buy_land": "LAND mieten oder kaufen"
+    },
+    "worlds_storage": {
+      "used": "Belegter Speicher",
+      "description": "Der gesamte Speicher berechnet sich aus deinem Besitz an MANA, LAND und NAMEs.",
+      "link": "Details ansehen →",
+      "usage": "<b>{used}</b> / {max} MB",
+      "info_label": "Über belegten Speicher"
+    },
+    "cards": {
+      "roles": {
+        "collaborator": "Mitwirkender",
+        "tenant": "Mieter"
+      },
+      "menu": {
+        "jump_in": "Betreten",
+        "copy_url": "URL kopieren",
+        "view_storage": "Speicher ansehen",
+        "unpublish": "Offline nehmen",
+        "create_event": "Event erstellen",
+        "transfer": "Übertragen"
+      },
+      "no_scene": {
+        "title": "Keine Szene veröffentlicht",
+        "view_scenes": "Szenen ansehen"
+      },
+      "land": {
+        "lands_count": "{count, plural, one {# LAND} other {# LANDs}}",
+        "parcel_name": "Parzelle {coords}",
+        "estate_name": "Estate {id}"
+      },
+      "scenes_count": "{count, plural, one {# Szene} other {# Szenen}}"
+    },
+    "unpublish_world_confirmation": {
+      "title": "<b>{worldName}</b> offline nehmen?"
+    },
+    "view": "Ansehen",
+    "tabs": {
+      "worlds": "Welten",
+      "lands": "LANDs"
+    },
+    "read_more": "Mehr lesen →",
+    "errors": {
+      "fetch": {
+        "title": "Etwas ist schiefgelaufen.",
+        "description": "Bitte versuche es erneut.",
+        "retry": "Erneut versuchen"
+      }
+    }
+  },
+  "menu": {
+    "options_for": "Optionen für {name}"
+  },
+  "recipient": {
+    "label": "Wallet-Adresse oder NAME",
+    "placeholder": "0x… oder name.dcl.eth",
+    "errors": {
+      "invalid": "Gib eine Wallet-Adresse oder einen NAME ein.",
+      "not_found": "Dieser NAME existiert nicht.",
+      "self_transfer": "Du kannst nichts an dich selbst übertragen.",
+      "self_add": "Du kannst dich nicht selbst hinzufügen."
+    }
+  },
+  "tx": {
+    "waiting_signature": "Bestätige diese Transaktion in deinem Browser.",
+    "pending": "Transaktion gesendet. Warten auf Bestätigung…",
+    "view_explorer": "Auf Etherscan ansehen",
+    "not_confirmed": "Noch nicht bestätigt. Das kann ein paar Minuten dauern; sieh später noch einmal nach.",
+    "rejected": "Du hast die Anfrage in deinem Browser abgelehnt.",
+    "expired": "Die Anfrage ist abgelaufen, bevor sie signiert wurde.",
+    "failed": "Die Transaktion ist fehlgeschlagen.",
+    "try_again": "Erneut versuchen",
+    "continue": "Weiter",
+    "step": "Schritt {n} von {total}",
+    "done": {
+      "transfer": "LAND übertragen.",
+      "details": "Details gespeichert.",
+      "domain_set": "Domainname festgelegt.",
+      "domain_removed": "Domainname entfernt.",
+      "collaborator_added": "Mitwirkender hinzugefügt.",
+      "collaborator_replaced": "Mitwirkender ersetzt.",
+      "collaborator_removed": "Mitwirkender entfernt.",
+      "collaborators_removed": "Mitwirkende entfernt.",
+      "parcels_updated": "Parzellen aktualisiert.",
+      "manager_added": "Manager hinzugefügt.",
+      "manager_removed": "Manager entfernt."
+    }
+  },
+  "land_transfer": {
+    "title": "LAND übertragen",
+    "body": "Du bist dabei, <b>{name}</b> zu übertragen. Dieser Vorgang kann nicht rückgängig gemacht werden, prüfe die Adresse also bitte sorgfältig.",
+    "confirm": "LAND übertragen"
+  },
+  "unpublish_scene": {
+    "title": "Szene offline nehmen",
+    "title_many": "Szenen offline nehmen",
+    "body": "Möchtest du <b>{scene}</b> auf {land} wirklich offline nehmen?",
+    "body_many": "Möchtest du {count} Szenen auf {land} wirklich offline nehmen?",
+    "confirm": "Offline nehmen",
+    "confirm_many": "{count} Szenen offline nehmen",
+    "progress": "{done} von {count} offline genommen…",
+    "error": "{scene} konnte nicht offline genommen werden. Versuche es erneut.",
+    "done": "Szene offline genommen.",
+    "done_many": "{count} Szenen offline genommen."
+  },
+  "title": {
+    "back": "Zurück"
+  },
+  "land_detail": {
+    "title": "Verwalten - {name}",
+    "role": "Rolle",
+    "owner": "Eigentümer",
+    "tabs": {
+      "details": "Details",
+      "scenes": "Szenen",
+      "collaborators": "Mitwirkende",
+      "managers": "Manager"
+    },
+    "not_found": "Dieses LAND ist nicht mehr in deiner Liste.",
+    "back_to_manage": "Zurück zu „Verwalten“",
+    "save": "Speichern",
+    "details": {
+      "name": "Name des LAND",
+      "name_placeholder": "Hier schreiben",
+      "description": "Beschreibung",
+      "description_placeholder": "Schreib hier etwas über dein LAND",
+      "name_required": "Gib einen Namen ein.",
+      "counter": "{count}/{max}",
+      "too_long": "Verwende höchstens {max} Zeichen.",
+      "save_title": "Details speichern",
+      "save_body": "Den neuen Namen und die neue Beschreibung auf der Blockchain speichern?",
+      "domain": "Domainname",
+      "domain_help": "Mit einem Decentraland-NAME kannst du einen eigenen Link für dein LAND erstellen.",
+      "domain_placeholder": "NAME auswählen",
+      "claim_name": "NAME sichern",
+      "domain_used": "Verwendet von {target}",
+      "domain_change": "Domainnamen ändern",
+      "domain_remove": "Link entfernen",
+      "domain_set_title": "Domainnamen festlegen",
+      "domain_set_body": "<b>{name}</b> mit {land} verknüpfen?",
+      "domain_remove_title": "Domainnamen entfernen",
+      "domain_remove_body": "Verknüpfung von <b>{name}</b> mit {land} aufheben?",
+      "domain_step_resolver": "NAME einrichten",
+      "domain_step_link": "Mit LAND verknüpfen"
+    },
+    "scenes": {
+      "columns": {
+        "name": "Name",
+        "parcels": "Parzellen",
+        "location": "Position",
+        "last_updated": "Zuletzt aktualisiert",
+        "published_by": "Veröffentlicht von"
+      },
+      "select_all": "Alle Szenen auswählen",
+      "select": "{scene} auswählen",
+      "selected": "{count} ausgewählt",
+      "unpublish_selected": "Auswahl offline nehmen",
+      "download": "{scene} herunterladen",
+      "unpublish": "{scene} offline nehmen",
+      "empty": "Auf diesem LAND sind keine Szenen veröffentlicht."
+    },
+    "download": {
+      "title": "{scene} herunterladen?",
+      "body": "Du erhältst ein Projekt, das du in Creator Hub öffnen kannst. Eigener Code lässt sich nicht immer aus einer veröffentlichten Szene wiederherstellen; sieh in RECOVERY.md im Ordner nach.",
+      "confirm": "Herunterladen",
+      "progress": "Wird heruntergeladen… {done}/{total}",
+      "done_self_contained": "Szene heruntergeladen.",
+      "done_partial": "Szene heruntergeladen. Ein Teil des Codes konnte nicht wiederhergestellt werden; siehe RECOVERY.md.",
+      "done_none": "Szene ohne ihren Quellcode heruntergeladen; siehe RECOVERY.md.",
+      "error": "{scene} konnte nicht heruntergeladen werden. Versuche es erneut.",
+      "cancel": "Download von {scene} abbrechen"
+    },
+    "collaborators": {
+      "description": "Mitwirkende können Szenen auf diesem LAND veröffentlichen.",
+      "count": "Mitwirkende: {count}",
+      "add": "Hinzufügen",
+      "all_parcels": "Alle Parzellen",
+      "permissions_column": "Darf bereitstellen auf",
+      "n_parcels": "{count, plural, one {# Parzelle} other {# Parzellen}}",
+      "custom_parcels": "Eigene Auswahl…",
+      "select_all": "Alle Mitwirkenden auswählen",
+      "select": "{name} auswählen",
+      "remove_label": "{name} entfernen",
+      "parcels_label": "Parzellen für {name}",
+      "selected": "{count} ausgewählt",
+      "remove_selected": "Auswahl entfernen",
+      "add_title": "Mitwirkenden hinzufügen",
+      "add_body": "<b>{name}</b> kann dann Szenen auf {land} veröffentlichen.",
+      "replace_title": "Mitwirkenden ersetzen",
+      "replace_body": "<b>{new}</b> ersetzt <b>{current}</b> als Mitwirkenden dieses LAND.",
+      "replace_confirm": "Ersetzen",
+      "remove_title": "{name} entfernen?",
+      "remove_body": "Danach ist das Veröffentlichen auf diesem LAND nicht mehr möglich.",
+      "remove_confirm": "Entfernen",
+      "remove_many_title": "{count} Mitwirkende entfernen?",
+      "parcels_body": "<b>{name}</b> veröffentlicht dann auf {count, plural, one {# Parzelle} other {# Parzellen}}.",
+      "empty": "Noch keine Mitwirkenden"
+    },
+    "managers": {
+      "description": "Manager können auf deinem gesamten LAND Szenen veröffentlichen und Mitwirkende hinzufügen oder entfernen, nicht nur auf diesem.",
+      "count": "Manager: {count}",
+      "empty": "Noch keine Manager",
+      "add_title": "Manager hinzufügen",
+      "add_body": "<b>{name}</b> kann dann auf deinem gesamten LAND Szenen veröffentlichen und Mitwirkende verwalten.",
+      "remove_title": "{name} entfernen?",
+      "remove_body": "Danach ist das Verwalten deines LAND nicht mehr möglich.",
+      "step_land": "LAND",
+      "step_estates": "Estates",
+      "land_only": "Kann nur deine LANDs verwalten. Füge die Person erneut hinzu, um deine Estates einzuschließen.",
+      "estate_only": "Kann nur deine Estates verwalten. Füge die Person erneut hinzu, um deine LANDs einzuschließen."
+    }
+  },
+  "world_detail": {
+    "tabs": {
+      "details": "Details",
+      "scenes": "Szenen",
+      "settings": "Einstellungen",
+      "collaborators": "Mitwirkende"
+    },
+    "owner_you": "{name} (du)",
+    "not_found": "Diese Welt ist nicht mehr in deiner Liste.",
+    "details": {
+      "name": "Name der Welt",
+      "description_placeholder": "Schreib hier etwas über deine Welt",
+      "length": "Verwende {min} bis {max} Zeichen.",
+      "thumbnail_hint": "PNG oder JPG | 1920x1080 (16:9) | bis zu 1 MB",
+      "thumbnail_too_large": "Dieses Bild ist größer als 1 MB. Wähle ein kleineres.",
+      "change_thumbnail": "Vorschaubild ändern",
+      "saved": "Änderungen gespeichert",
+      "categories": "Kategorien",
+      "description": "Beschreibung",
+      "no_image": "Kein Bild festgelegt",
+      "thumbnail": "Vorschaubild",
+      "categories_options": {
+        "art": "🎨 Kunst",
+        "game": "🕹️ Spiel",
+        "casino": "🃏 Casino",
+        "social": "👥 Soziales",
+        "music": "🎶 Musik",
+        "fashion": "👠 Mode",
+        "crypto": "🪙 Krypto",
+        "education": "📚 Bildung",
+        "shop": "🛍️ Shop",
+        "business": "🏢 Business",
+        "sports": "🏅 Sport"
+      }
+    },
+    "scenes": {
+      "parcels_shape": "{w}×{h} Parzellen",
+      "used": "{size} belegt",
+      "manage_storage": "Speicher verwalten",
+      "last_scene": "Das ist die letzte Szene in {world}. Wenn du sie offline nimmst, geht auch die Welt offline, und ihre Spawn-Koordinate wird gelöscht. Titel, Beschreibung, Vorschaubild und die übrigen Einstellungen bleiben erhalten.",
+      "empty": "In dieser Welt sind keine Szenen veröffentlicht.",
+      "empty_filtered": "Noch keine Szenen auf deinen Parzellen.",
+      "multi_scene_info": "Über Welten mit mehreren Szenen",
+      "multi_scene_description": "Erlaube, dass deine Welt mehr als 1 Szene enthält.\nDie Gesamtgröße der Welt hängt von ihrem veröffentlichten Layout ab.",
+      "multi_scene_title": "Welt mit mehreren Szenen",
+      "world_map": "Karte der Welt"
+    },
+    "settings": {
+      "spawn": "Spawn-Koordinate",
+      "skybox": "Tageszeit (Skybox)",
+      "skybox_auto": "Automatisch (Decentraland-Zeit)",
+      "skybox_slider": "Tageszeit",
+      "discoverable": "In Places auffindbar",
+      "access": {
+        "invitation_only": "Nur mit Einladung",
+        "password_protected": "Passwortgeschützt",
+        "invitation_only_description": "Nutzer und Communitys auf der Whitelist können beitreten",
+        "password_protected_description": "Alle mit dem Passwort können beitreten",
+        "tab_user": "Nutzer-Wallet hinzufügen",
+        "tab_community": "Community hinzufügen",
+        "search": "Suchen",
+        "csv_browse": "durchsuche die Dateien auf deinem Gerät.",
+        "invited": "Eingeladen",
+        "invited_empty": "Du hast noch niemanden eingeladen.",
+        "select_all": "Alle Eingeladenen auswählen",
+        "select": "{name} auswählen",
+        "remove": "{name} entfernen",
+        "remove_body": "Danach ist der Beitritt zu dieser Welt nicht mehr möglich.",
+        "remove_many_title": "{count} Einladungen entfernen?",
+        "label": "Zugang",
+        "public": "Öffentlich",
+        "public_description": "Alle haben Zugang zu dieser Welt",
+        "change_type_title": "Zugangsart ändern?",
+        "change_type_warning": "Wenn du die Zugangsart der Welt wechselst, wird deine Liste zugelassener Adressen gelöscht.",
+        "continue": "Weiter",
+        "tab_csv": "CSV importieren",
+        "csv_drop_text": "Leg deine CSV-Datei hier ab oder",
+        "csv_invalid_count": "{count} ungültige {count, plural, one {Adresse} other {Adressen}}",
+        "csv_replace": "Ersetzen"
+      },
+      "password": {
+        "requirements": "Dein Passwort muss enthalten",
+        "min_length": "Mindestens 8 Zeichen",
+        "min_numbers": "Mindestens 2 Ziffern",
+        "mismatch": "Passwörter stimmen nicht überein",
+        "show": "Passwort anzeigen",
+        "hide": "Passwort ausblenden",
+        "change_password": "Passwort ändern",
+        "create_title": "Neues Passwort erstellen",
+        "change_title": "Passwort ändern",
+        "type_password": "Gib dein Passwort ein",
+        "repeat_password": "Wiederhole dein Passwort",
+        "info": "Schreib dir dein Passwort auf, damit du es nicht verlierst!"
+      },
+      "general": "Allgemein",
+      "single_player": "Einzelspieler",
+      "single_player_streaming_note": "Livestreaming wird im Einzelspielermodus nicht unterstützt."
+    },
+    "collaborators": {
+      "description": "Füge bis zu 100 Mitwirkende hinzu und verwalte ihre Berechtigung, in deiner Welt bereitzustellen oder zu streamen.",
+      "already_added": "Diese Wallet ist bereits als Mitwirkender eingetragen.",
+      "count": "Mitwirkende: {count}/100",
+      "stream": "Streamen",
+      "stream_label": "Streaming-Berechtigung für {name}",
+      "remove_one_title": "Möchtest du „{name}“ wirklich als Mitwirkenden entfernen?",
+      "remove_several_title": "Möchtest du all diese Mitwirkenden wirklich entfernen?",
+      "remove_all_title": "Möchtest du wirklich alle Mitwirkenden entfernen?",
+      "full": "Du hast 100 Mitwirkende erreicht.",
+      "none": "Keine",
+      "stream_open": "In dieser Welt dürfen alle streamen.",
+      "remove_body": "Danach ist das Bereitstellen und Streamen in dieser Welt nicht mehr möglich."
+    }
+  },
+  "detail_shell": {
+    "unsaved": "Du hast nicht gespeicherte Änderungen. Vor dem Verlassen speichern?",
+    "discard": "Verwerfen"
+  },
+  "parcel_picker": {
+    "title": "Parzellen aktualisieren",
+    "description": "Klicke auf einzelne Felder, um sie in das Layout aufzunehmen oder daraus zu entfernen.",
+    "count": "{count} {count, plural, one {Parzelle} other {Parzellen}} ausgewählt",
+    "map_label": "Parzellen für {name}",
+    "map_instructions": "Mit den Pfeiltasten wechselst du zwischen Parzellen, mit der Leertaste oder Enter wählst du eine aus oder ab.",
+    "map_role": "Parzellenkarte",
+    "cursor_selected": "Parzelle {x},{y}, ausgewählt",
+    "cursor_not_selected": "Parzelle {x},{y}, nicht ausgewählt"
+  },
+  "analytics": {
+    "header": {
+      "title": "Analysen"
+    },
+    "sign_in": {
+      "title": "Melde dich an, um die Analysen deiner Orte zu sehen"
+    },
+    "empty_list": {
+      "title": "Noch keine Orte zum Auswerten",
+      "description": "Veröffentliche eine Szene, um ihre Leistung zu verfolgen. Sobald sie live ist, findest du hier wichtige Erkenntnisse und Kennzahlen zu deinem Ort.",
+      "search": {
+        "title": "Keine Orte gefunden",
+        "description": "Kein Ort entspricht deiner Suche. Versuche es mit einem anderen Namen."
+      }
+    },
+    "error": {
+      "title": "Deine Orte konnten nicht geladen werden"
+    },
+    "actions": {
+      "export": "Analysen exportieren",
+      "export_unavailable": "Der Export ist verfügbar, sobald die Analysedaten live sind"
+    },
+    "detail": {
+      "title": "Analysen - {name}",
+      "tabs": {
+        "overview": "Übersicht",
+        "retention": "Retention",
+        "visits": "Besuche",
+        "engagement": "Interaktion"
+      },
+      "place": {
+        "access": "Zugang",
+        "private": "Privat",
+        "public": "Öffentlich",
+        "published_in": "Veröffentlicht in",
+        "last_published_by": "Zuletzt veröffentlicht von",
+        "last_update": "Letzte Aktualisierung",
+        "genesis_city": "Genesis City"
+      },
+      "actions": {
+        "create_event": "Event erstellen",
+        "edit_scene": "Szene bearbeiten",
+        "edit_scene_unavailable": "Das Öffnen der Szene von hier aus ist noch nicht verfügbar",
+        "copy_url": "URL kopieren",
+        "jump_in": "Betreten"
+      },
+      "overview": {
+        "title": "Übersicht",
+        "description": "Momentaufnahme von Wachstum, Interaktion und Nutzerbindung (Retention) deines Orts."
+      },
+      "retention": {
+        "title": "Retention",
+        "description": "Erfahre, wie viel Prozent der Nutzer nach ihrer ersten Sitzung zurückkehren.",
+        "platforms": {
+          "title": "Plattformen",
+          "description": "Dein gleitender Durchschnitt über {days} Tage, Mobil und Desktop im Vergleich.",
+          "tooltips": {
+            "all": "Tag-7-Retention aller neuen Nutzer, egal mit welchem Client.",
+            "desktop": "Tag-7-Retention neuer Nutzer, deren erster Besuch über einen Desktop-Client erfolgte.",
+            "mobile": "Tag-7-Retention neuer Nutzer, deren erster Besuch über einen mobilen Client erfolgte."
+          }
+        },
+        "day_3": {
+          "title": "Tag-3-Retention",
+          "description": "Prozentsatz der neuen Nutzer, die innerhalb von 3 Tagen nach ihrem ersten Besuch zurückgekehrt sind, Mobil und Desktop im Vergleich.",
+          "tooltips": {
+            "all": "Tag-3-Retention aller neuen Nutzer, egal mit welchem Client.",
+            "desktop": "Tag-3-Retention neuer Nutzer, deren erster Besuch über einen Desktop-Client erfolgte.",
+            "mobile": "Tag-3-Retention neuer Nutzer, deren erster Besuch über einen mobilen Client erfolgte."
+          }
+        },
+        "day_3_cohort": {
+          "title": "Tag-3-Retention nach Kohortenwoche",
+          "description": "Prozentsatz der neuen Nutzer, die in den 3 Tagen nach ihrem ersten Besuch mindestens einmal zurückgekehrt sind, gruppiert nach der Woche, in der sie deinen Ort erstmals betreten haben.",
+          "benchmark": "{value} % Tag-3-Ziel"
+        },
+        "day_7_cohort": {
+          "title": "Tag-7-Retention nach Kohortenwoche",
+          "description": "Prozentsatz der neuen Nutzer, die in den 7 Tagen nach ihrem ersten Besuch mindestens einmal zurückgekehrt sind, gruppiert nach der Woche, in der sie deinen Ort erstmals betreten haben.",
+          "benchmark": "{value} % Tag-7-Ziel",
+          "settling": {
+            "tooltip": "Noch vorläufig: Diese Kohorte hat vor weniger als 14 Tagen begonnen, ihre Rückkehrer werden also noch gezählt.",
+            "caption": "Gepunktete Linie: Kohorten der letzten 14 Tage, deren Rückkehrer noch gezählt werden."
+          }
+        },
+        "churn": {
+          "title": "Wöchentliche Abwanderungsrate",
+          "description": "Prozentsatz der aktiven Nutzer der Vorwoche, die diese Woche nicht zurückgekehrt sind."
+        }
+      },
+      "visits": {
+        "title": "Besuche",
+        "description": "Erfahre, wie viele Nutzer deinen Ort besucht haben und wie viele davon neu waren oder wiederkamen.",
+        "unique": {
+          "title": "Einzelbesucher der letzten 60 Tage",
+          "footnote": "Einzelne Nutzer, plattformübergreifend dedupliziert. Wer Desktop und Mobil nutzt, wird unter „Alle Plattformen“ einmal und in der Summe jeder Plattform einmal gezählt."
+        },
+        "weekly_active": {
+          "title": "Wöchentlich aktive Nutzer",
+          "description": "Einzelne aktive Nutzer in jeder Woche."
+        },
+        "flow": {
+          "title": "Wöchentlicher Nutzerfluss",
+          "description": "Verfolge, wie sich deine wöchentlichen Nutzer auf neue, wiederkehrende und reaktivierte verteilen.",
+          "returned": {
+            "label": "Wiedergekehrte Nutzer",
+            "tooltip": "Nutzer, die letzte Woche da waren und diese Woche wiedergekommen sind."
+          },
+          "reactivated": {
+            "label": "Reaktivierte Nutzer",
+            "tooltip": "Nutzer, die nicht mehr kamen und diese Woche zurückgekehrt sind."
+          }
+        }
+      },
+      "engagement": {
+        "title": "Interaktion",
+        "description": "Erfahre, wie Nutzer mit deinem Ort interagieren.",
+        "minutes": "Min.",
+        "vs_last_week": "{value} ggü. letzter Woche",
+        "daily": {
+          "title": "Ø tägliche Spielzeit",
+          "description": "Durchschnittliche Zeit, die jeder Nutzer pro Tag an deinem Ort verbringt.",
+          "chart_title": "Ø tägliche Spielzeit pro Woche"
+        },
+        "weekly": {
+          "title": "Ø wöchentliche Spielzeit",
+          "description": "Durchschnittliche Zeit, die jeder Nutzer pro Woche an deinem Ort verbringt.",
+          "chart_title": "Ø wöchentliche Spielzeit pro Nutzer"
+        },
+        "social": {
+          "title": "Soziale Interaktionen",
+          "description": "Anteil der Besucher jeder Woche, die mindestens einmal gechattet oder ein Emote genutzt haben.",
+          "totals_title": "Soziale Interaktionen: Wochensummen",
+          "rate_title": "Quote sozialer Interaktionen der Besucher",
+          "messages": {
+            "label": "Gesendete Nachrichten",
+            "tooltip": "Chatnachrichten, die Besucher an deinem Ort gesendet haben."
+          },
+          "emotes": {
+            "label": "Abgespielte Emotes",
+            "tooltip": "Emotes, die Besucher an deinem Ort abgespielt haben."
+          },
+          "friendships": {
+            "label": "Neue Freundschaften",
+            "tooltip": "Angenommene Freundschaftsanfragen zwischen Besuchern an deinem Ort."
+          },
+          "engaged": {
+            "label": "Sozial aktive Besucher",
+            "tooltip": "Anteil der Besucher jeder Woche, die mindestens einmal gechattet oder ein Emote genutzt haben."
+          }
+        },
+        "playtime": {
+          "title": "Spielzeit (Median)",
+          "description": "Median der Zeit, die jeder Nutzer pro Tag an deinem Ort verbringt: Die Hälfte der täglichen Besuche ist länger, die Hälfte kürzer."
+        },
+        "afk": {
+          "title": "Ø AFK-Zeit",
+          "description": "Durchschnittliche Zeit, die jeder Nutzer ohne Interaktion an deinem Ort verbringt."
+        }
+      },
+      "platforms": {
+        "all": "Alle Plattformen",
+        "desktop": "Desktop",
+        "mobile": "Mobil"
+      },
+      "charts": {
+        "no_data": "Noch keine Daten für diesen Zeitraum"
+      },
+      "error": {
+        "title": "Die Analysen dieses Orts konnten nicht geladen werden"
+      },
+      "window": {
+        "title": "Zeitraum",
+        "last_30_days": "Letzte 30 Tage",
+        "last_60_days": "Letzte 60 Tage"
+      },
+      "not_found": {
+        "title": "Szene nicht gefunden",
+        "description": "Diese Szene gehört nicht zu den von deinem Konto veröffentlichten."
+      }
+    },
+    "metrics": {
+      "total_visits": {
+        "label": "Besuche gesamt",
+        "tooltip": "Jeder Besuch an deinem Ort, auch wiederholte Besuche desselben Nutzers."
+      },
+      "unique_visits": {
+        "label": "Einzelbesucher",
+        "tooltip": "Verschiedene Nutzer, die deinen Ort besucht haben, jeweils einmal gezählt."
+      },
+      "new_players": {
+        "label": "Neue Decentraland-Spieler",
+        "tooltip": "In Decentraland neue Wallets, deren erster Tag überwiegend an deinem Ort verbracht wurde."
+      },
+      "new_users": {
+        "label": "Neue Nutzer",
+        "tooltip": "Nutzer, die deinen Ort zum ersten Mal besucht haben."
+      },
+      "concurrent_users": {
+        "label": "Gleichzeitige Nutzer",
+        "tooltip": "Durchschnittliche Anzahl an Nutzern, die gleichzeitig an deinem Ort sind."
+      },
+      "revenue": {
+        "label": "Einnahmen",
+        "tooltip": "MANA, die an deinem Ort verdient wurden."
+      },
+      "day_3_retention": {
+        "label": "Tag-3-Retention",
+        "tooltip": "Prozentsatz der neuen Nutzer, die innerhalb von 3 Tagen nach ihrem ersten Besuch an deinen Ort zurückgekehrt sind."
+      },
+      "day_7_retention": {
+        "label": "Tag-7-Retention",
+        "tooltip": "Prozentsatz der neuen Nutzer, die innerhalb von 7 Tagen nach ihrem ersten Besuch an deinen Ort zurückgekehrt sind."
+      },
+      "total_playtime": {
+        "label": "Spielzeit gesamt",
+        "tooltip": "Die gesamte Zeit, die Nutzer an deinem Ort verbracht haben, über alle Besuche summiert."
+      },
+      "median_playtime": {
+        "label": "Spielzeit (Median)",
+        "tooltip": "Median der Zeit, die jeder Nutzer pro Tag an deinem Ort verbringt: Die Hälfte der täglichen Besuche ist länger, die Hälfte kürzer."
+      },
+      "afk_time": {
+        "label": "AFK-Zeit",
+        "tooltip": "Durchschnittliche Zeit, die Nutzer ohne Interaktion an deinem Ort verbringen."
+      },
+      "desktop": {
+        "label": "Desktop",
+        "tooltip": "Nutzer, die deinen Ort über einen Desktop-Client besucht haben."
+      },
+      "mobile": {
+        "label": "Mobil",
+        "tooltip": "Nutzer, die deinen Ort über einen mobilen Client besucht haben."
+      },
+      "peak_concurrent_users": {
+        "label": "Max. gleichzeitige Nutzer",
+        "tooltip": "Die höchste Anzahl an Nutzern, die gleichzeitig an deinem Ort waren."
+      }
+    },
+    "list": {
+      "places": "{count} {count, plural, one {Ort} other {Orte}}",
+      "search": "Suchen",
+      "minutes": "{value} Min.",
+      "pinned": "In der Merkliste",
+      "sort": {
+        "title": "Sortieren nach",
+        "name_asc": "Name A-Z",
+        "name_desc": "Name Z-A",
+        "most_visits": "Meiste Besuche"
+      },
+      "columns": {
+        "place": "Ort",
+        "total_visits": "Besuche gesamt",
+        "new_users": "Neue Nutzer",
+        "day_7_retention": "T7-Retention",
+        "revenue": "Einnahmen",
+        "median_playtime": "Spielzeit (Median)",
+        "concurrent_users": "Gleichzeitige Nutzer"
+      },
+      "actions": {
+        "pin_to_watchlist": "Zur Merkliste hinzufügen",
+        "unpin_from_watchlist": "Aus Merkliste entfernen"
+      },
+      "genesis_city": "Genesis City ({coords})"
+    },
+    "no_data_yet": "Noch keine Daten",
+    "no_data_yet_description": "Für diese Szene enthält der letzte Export keine Zahlen. Falls sie erst kürzlich veröffentlicht wurde, sieh nach dem nächsten Export wieder nach.",
+    "exported_at": "Datenstand: {date}"
+  },
+  "connection": {
+    "offline": {
+      "tooltip": "Keine Internetverbindung",
+      "title": "Keine Verbindung",
+      "message": "Du bist derzeit offline. Einige Funktionen sind möglicherweise erst wieder verfügbar, wenn du mit dem Internet verbunden bist.",
+      "retry": "Erneut verbinden",
+      "checking": "Wird geprüft..."
+    },
+    "errors": {
+      "NO_INTERNET_CONNECTION": "Keine Internetverbindung verfügbar",
+      "REQUEST_TIMEOUT": "Zeitüberschreitung bei der Anfrage. Bitte prüfe deine Verbindung und versuche es erneut."
+    }
+  },
+  "earn": {
+    "close": "Schließen",
+    "loading": "Wird geladen",
+    "landing": {
+      "title_prefix": "Verdienen",
+      "title": "Decentraland Creator Fund",
+      "tagline_signed_in": "Erschaffe Erlebnisse. Bring Spieler zusammen. Verdiene USDC.",
+      "tagline_signed_out": "Erschaffe Erlebnisse. Bring Spieler zusammen. Verdiene Geld.",
+      "description": "<hl>30.000 USDC</hl> verteilt auf <hl>3 Zyklen</hl>, Zyklus 1 beginnt am <hl>15. November</hl>.",
+      "know_more": "Mehr erfahren",
+      "features": {
+        "enrolment": {
+          "title": "Automatische Teilnahme",
+          "body": "Berechtigte Szenen, die dir gehören, nehmen teil, sobald du beitrittst."
+        },
+        "cycles": {
+          "title": "Belohnungen alle 15 Tage",
+          "body": "Jeder Monat hat zwei Belohnungszyklen."
+        },
+        "activity": {
+          "title": "Belohnungen nach Aktivität",
+          "body": "Neue Spieler, die du bringst, Spielzeit und Tag-3-Retention bestimmen die Belohnungen."
+        },
+        "payout": {
+          "title": "Auszahlungen in USDC",
+          "body": "Auszahlungen werden innerhalb von 14 Tagen nach Ende jedes Zyklus an deine ausgewählte Wallet gesendet."
+        }
+      },
+      "join": "Creator Fund beitreten",
+      "sign_in_to_join": "Anmelden und Creator Fund beitreten",
+      "read_terms": "Bedingungen lesen",
+      "status": {
+        "suspended": "Deine Teilnahme am Creator Fund ist gesperrt."
+      }
+    },
+    "terms": {
+      "title": "Bedingungen des Creator Fund",
+      "updated_line": "Zuletzt aktualisiert: {date}",
+      "region": "Programmbedingungen",
+      "hint": "Scrolle ganz nach unten, um die vollständigen Bedingungen zu lesen.",
+      "accept_checkbox": "Ich habe die Programmbedingungen des Creator Fund gelesen und akzeptiere sie",
+      "gate_open": "Du kannst die Bedingungen jetzt akzeptieren",
+      "not_now": "Nicht jetzt",
+      "accept_and_join": "Akzeptieren & beitreten",
+      "close": "Schließen",
+      "load_error": "Die Bedingungen konnten nicht geladen werden."
+    },
+    "reaccept": {
+      "title": "Programmbedingungen aktualisiert",
+      "subtitle": "Prüfe die aktualisierten Bedingungen, um weiter zu verdienen.",
+      "accept": "Akzeptieren"
+    },
+    "checking": {
+      "title": "Decentraland Creator Fund",
+      "body_1": "Wir prüfen dein Konto beim Creator Fund.",
+      "body_2": "Das kann ein paar Sekunden dauern.",
+      "progress_label": "Berechtigung wird geprüft"
+    },
+    "check_failed": {
+      "title": "Beim Prüfen deines Kontos ist etwas schiefgelaufen",
+      "body": "Falls das Problem weiterhin besteht, kontaktiere unser Support-Team unter {email}"
+    },
+    "not_eligible": {
+      "title": "Du kannst noch nicht beitreten",
+      "got_it": "Verstanden",
+      "reasons": {
+        "internal": "Konten der Foundation und von Regenesis Labs können dem Creator Fund nicht beitreten.",
+        "suspended": "Dein Konto ist für den Creator Fund gesperrt.",
+        "excluded": "Dein Konto ist für den Creator Fund nicht berechtigt.",
+        "unknown": "Dein Konto kann dem Creator Fund derzeit nicht beitreten."
+      }
+    },
+    "contact": {
+      "title": "Kontaktdaten",
+      "body": "Wir brauchen diese Angaben, um dich als Begünstigten des Programms zu identifizieren und dich wegen deiner Teilnahme am Creator Fund und deiner Auszahlungen zu kontaktieren. Beachte, dass diese Angaben später nicht geändert werden können.",
+      "first_name": "Vorname",
+      "last_name": "Nachname",
+      "email": "E-Mail",
+      "first_name_placeholder": "Vorname",
+      "last_name_placeholder": "Nachname",
+      "email_placeholder": "name@email.com",
+      "invalid_email": "Ungültige E-Mail-Adresse",
+      "cancel": "Abbrechen",
+      "submit": "Absenden"
+    },
+    "welcome": {
+      "title": "Willkommen beim Creator Fund",
+      "body": "Bereite deine Szenen vor, hol Spieler herein und verdiene Belohnungen in USDC.",
+      "lets_go": "Los geht’s"
+    },
+    "joined": {
+      "sections": "Bereiche des Creator Fund",
+      "tabs": {
+        "my_places": "Meine Orte",
+        "leaderboard": "Rangliste",
+        "payouts": "Auszahlungen",
+        "home": "Start",
+        "payouts_pending": "AUSZAHLUNGEN, Einrichtung nicht abgeschlossen"
+      },
+      "title_prefix": "Verdienen",
+      "title": "Creator Fund",
+      "beta": "Beta",
+      "joined_on": "Beigetreten am {date}",
+      "more_options": "Weitere Optionen",
+      "program": "Programm",
+      "program_rules": "Programmregeln",
+      "read_terms": "Bedingungen lesen",
+      "contact_support": "Support kontaktieren",
+      "banner": {
+        "region": "Ankündigung"
+      },
+      "setup_banner": {
+        "wallet": {
+          "title": "Richte deine Auszahlungs-Wallet ein",
+          "description": "Füge eine Wallet hinzu, um deine Auszahlungen aus dem Creator Fund in USDC zu erhalten."
+        }
+      },
+      "filter": {
+        "cycle": "Zyklus",
+        "current_cycle": "Aktueller Zyklus"
+      },
+      "leaderboard": {
+        "sentence": "Die Top 20 der Orte mit den höchsten Auszahlungen in diesem Zyklus",
+        "rank": "Rang",
+        "place": "Ort",
+        "earned": "Verdient",
+        "amount": "{amount} USDC",
+        "rank_label": "Rang {rank}",
+        "jump_in": "Betreten",
+        "jump_in_label": "{place} betreten",
+        "empty": "Noch keine Auszahlungen für diesen Zyklus.",
+        "error": "Beim Laden der Rangliste ist etwas schiefgelaufen."
+      },
+      "get_ready": {
+        "title": "Mach dich bereit!",
+        "body": "Dein erster Belohnungszyklus beginnt am 15. November.",
+        "body_started": "Dein erster Belohnungszyklus hat am 15. November begonnen.",
+        "build": {
+          "title": "Baue deine Szenen",
+          "body": "Erstelle fesselnde Erlebnisse, die Spieler nach Decentraland bringen. Lass dich von der <docs>Creator-Doku</docs> und den <refs>Referenzen</refs> inspirieren."
+        },
+        "name": {
+          "title": "Hol dir einen NAME und veröffentliche deine Szenen",
+          "body": "Mach deine Welten zugänglich und deine Erlebnisse bereit für Spieler.",
+          "link": "NAME holen"
+        },
+        "cycle": {
+          "title": "Mach dich bereit für den ersten Zyklus",
+          "body": "Zyklus 1 beginnt am 15. November.",
+          "body_started": "Zyklus 1 hat am 15. November begonnen."
+        },
+        "community": {
+          "title": "Werde Teil der Community",
+          "body": "Vernetze dich mit anderen Creators, teile deine Arbeit und hol dir Feedback.",
+          "link": "Discord beitreten"
+        }
+      },
+      "news": {
+        "title": "Neuigkeiten"
+      },
+      "my_places": {
+        "sentence": "Leistung deiner Orte im Programm",
+        "last_update": "Zuletzt aktualisiert: {time}",
+        "status": {
+          "in_program": "Im Programm",
+          "not_eligible": "Nicht berechtigt",
+          "replaced": "Ersetzt"
+        },
+        "reasons": {
+          "content_policy": "Diese Szene entspricht nicht der Inhaltsrichtlinie.",
+          "excluded": "Diese Szene ist vom Creator Fund ausgeschlossen.",
+          "not_owner": "Nur der Eigentümer verdient an diesem Ort. Du bist Mitwirkender.",
+          "creator_not_eligible": "Dein Konto ist nicht berechtigt, daher kann dieser Ort nicht teilnehmen.",
+          "terms_outdated": "Akzeptiere die aktualisierten Programmbedingungen, um teilzunehmen.",
+          "unknown": "Diese Szene kann derzeit nicht teilnehmen."
+        },
+        "metrics": {
+          "new_players": "Zurechenbare neue Spieler",
+          "new_players_info": "In Decentraland neue Wallets, deren erster Tag überwiegend an deinem Ort verbracht wurde, bisher in diesem Zyklus.",
+          "new_players_info_closed": "In Decentraland neue Wallets, deren erster Tag in diesem Zyklus überwiegend an deinem Ort verbracht wurde.",
+          "new_players_info_label": "Über zurechenbare neue Spieler",
+          "d3_retention": "T3-Retention",
+          "d3_retention_info_label": "Über T3-Retention",
+          "playtime": "Aktive Spielzeit",
+          "playtime_info": "Zeit, die Spieler in diesem Zyklus bisher an deinem Ort verbracht haben, ohne AFK-Zeit.",
+          "playtime_info_closed": "Zeit, die Spieler in diesem Zyklus an deinem Ort verbracht haben, ohne AFK-Zeit.",
+          "playtime_info_label": "Über aktive Spielzeit",
+          "minutes": "{value} {minutes, plural, one {Minute} other {Minuten}}",
+          "no_data": "Keine Daten"
+        },
+        "empty_body": "Sobald du eine Szene veröffentlichst, erscheint sie hier mit ihrer Leistung im aktuellen Zyklus.",
+        "empty_closed_cycle": "Keine Orte in diesem Zyklus.",
+        "no_scenes": {
+          "title": "Erstelle deine erste Szene, um zu verdienen"
+        },
+        "unpublished": {
+          "title": "Veröffentliche eine Szene, um zu verdienen",
+          "heading": "Deine unveröffentlichten Szenen",
+          "parcels": "{parcels, plural, one {# Parzelle} other {# Parzellen}}"
+        },
+        "start_from_template": "Mit einer Vorlage beginnen",
+        "create_scene": "Szene erstellen",
+        "error": "Beim Laden deiner Orte ist etwas schiefgelaufen.",
+        "replaced_tooltip": "Dieser Ort wurde als neuer Ort erneut veröffentlicht. Seine früheren Zahlen bleiben erhalten."
+      },
+      "payouts": {
+        "wallet": {
+          "title": "Auszahlungs-Wallet",
+          "info_label": "Über Auszahlungs-Wallets",
+          "info": "In einer digitalen Wallet bewahrst und verwaltest du deine digitalen Vermögenswerte. Du kannst damit dein Guthaben sicher senden, empfangen und im Blick behalten, auch deine USDC-Belohnungen aus dem Creator Fund.",
+          "payout_info": "An deine Auszahlungs-Wallet sendet der Creator Fund deine Belohnungen, in USDC auf Ethereum (ERC-20), innerhalb von 14 Tagen nach Ende jedes Zyklus. Das kann jede Wallet und jedes Börsenkonto sein, über das du verfügst.",
+          "learn_more": "Mehr erfahren",
+          "copy": "Wallet-Adresse kopieren",
+          "edit": "Bearbeiten",
+          "add": "Wallet hinzufügen",
+          "unavailable": "Bestätige deine E-Mail-Adresse, um deine Wallet einzurichten.",
+          "no_active_place": "Du brauchst eine veröffentlichte Szene, um deine Wallet einzurichten.",
+          "notify_failed": "Wir konnten dir keine E-Mail zu dieser Änderung senden, daher wurde deine Wallet nicht gespeichert. Bitte versuche es erneut."
+        },
+        "contact": {
+          "title": "Kontaktdaten",
+          "full_name": "Voller Name",
+          "email": "E-Mail",
+          "unverified": "Nicht bestätigt",
+          "verify": "E-Mail bestätigen",
+          "unavailable": "Du brauchst eine veröffentlichte Szene, um deine E-Mail-Adresse zu bestätigen"
+        },
+        "table": {
+          "label": "Auszahlungen",
+          "cycle": "Zyklus",
+          "status": "Status",
+          "places": "Orte",
+          "amount": "Betrag",
+          "transaction": "Transaktion",
+          "paid": "Ausgezahlt",
+          "processing": "In Bearbeitung",
+          "not_eligible": "Nicht berechtigt",
+          "not_eligible_tooltip": "Nicht genug Aktivität im Zyklus, um für Belohnungen berechtigt zu sein.",
+          "included": "In Welt-Belohnung enthalten",
+          "included_tooltip": "Eine Welt erhält eine Belohnung. Die Aktivität dieser Szene wurde dabei angerechnet.",
+          "usdc": "{amount} USDC",
+          "view_transaction": "Transaktion ansehen",
+          "cycle_error": "Dieser Zyklus konnte nicht geladen werden."
+        },
+        "locked": "Auszahlungs-Wallet ab dem 25. November einrichtbar",
+        "empty": {
+          "title": "Hier beginnt deine Reise zu Belohnungen!",
+          "first_payout": "Deine erste Auszahlung erfolgt nach dem Ende deines ersten berechtigten Zyklus.",
+          "processing": "Die Auszahlungen werden bearbeitet; du erhältst sie bis zum {date}."
+        },
+        "add": {
+          "title": "Auszahlungs-Wallet hinzufügen",
+          "body": "Wir senden deine Auszahlungen aus dem Creator Fund in USDC hierher.",
+          "submit": "Wallet hinzufügen"
+        },
+        "change": {
+          "title": "Auszahlungs-Wallet ändern",
+          "body": "Sobald du speicherst, gehen kommende Auszahlungen an diese Wallet.",
+          "submit": "Speichern"
+        },
+        "wallet_field": {
+          "label": "Wallet-Adresse",
+          "placeholder": "0x…",
+          "invalid": "Ungültige Wallet-Adresse. Sie sollte mit 0x beginnen und 42 Zeichen lang sein."
+        },
+        "erc20": "Stelle sicher, dass diese Wallet USDC auf Ethereum (ERC-20) empfangen kann. Guthaben, das an eine Wallet ohne diese Unterstützung gesendet wird, kann nicht zurückgeholt werden.",
+        "verify": {
+          "confirm_title": "1. Bestätige deine E-Mail-Adresse",
+          "confirm_body": "Prüfe, ob deine E-Mail-Adresse stimmt. Wir senden einen Bestätigungscode an diese Adresse.",
+          "edit_email": "E-Mail bearbeiten",
+          "daily_limit": "Du hast heute zu viele Codes angefordert. Versuche es morgen erneut.",
+          "send_soon": "Du kannst gleich einen Code an diese Adresse senden.",
+          "continue": "Weiter",
+          "title": "2. Gib den Bestätigungscode ein",
+          "body_sent": "6-stelliger Code gesendet an <b>{email}</b>.",
+          "body_instruction": "Bitte gib den Code unten ein, um die Bestätigung abzuschließen.",
+          "digit": "Ziffer {n} von 6",
+          "resend": "Code erneut senden",
+          "incorrect": "Falscher Code. Sieh in der E-Mail nach und versuche es erneut.",
+          "expired": "Dieser Code ist abgelaufen. Fordere einen neuen an.",
+          "back": "Zurück",
+          "submit": "Bestätigen"
+        },
+        "snackbar": {
+          "wallet_added": "Auszahlungs-Wallet hinzugefügt",
+          "wallet_updated": "Auszahlungs-Wallet aktualisiert",
+          "email_verified": "E-Mail bestätigt"
+        },
+        "cancel": "Abbrechen",
+        "error": "Beim Laden deiner Auszahlungen ist etwas schiefgelaufen."
+      }
+    },
+    "errors": {
+      "generic": "Etwas ist schiefgelaufen. Bitte versuche es erneut.",
+      "load_status": "Beim Laden des Creator Fund ist etwas schiefgelaufen.",
+      "retry": "Wiederholen"
+    }
+  },
+  "world_atlas": {
+    "world_size": "Größe der Welt: {size}"
+  },
+  "error_boundary": {
+    "title": "Etwas ist schiefgelaufen",
+    "description": "Auf dieser Seite ist ein unerwarteter Fehler aufgetreten. Deine Szenen und Dateien sind sicher. Versuche es erneut oder geh zurück zum Start.",
+    "modal_description": "In diesem Fenster ist ein unerwarteter Fehler aufgetreten. Deine Szene und deine Dateien sind sicher. Versuche es erneut oder schließe es und beginne von vorn.",
+    "app_description": "In Creator Hub ist ein unerwarteter Fehler aufgetreten. Deine Szenen und Dateien sind sicher. Versuche es erneut oder lade das Fenster neu.",
+    "try_again": "Erneut versuchen",
+    "go_home": "Zum Start",
+    "close": "Schließen",
+    "reload": "Neu laden"
+  }
+}

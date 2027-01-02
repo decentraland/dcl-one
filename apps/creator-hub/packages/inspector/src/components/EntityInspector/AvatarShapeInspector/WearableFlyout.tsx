@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import type { WearableCategory } from '../../../lib/logic/wearables';
+import { inSentence, t } from '../../../lib/i18n';
 import {
   getCategoryLabel,
   getSceneWearableCategory,
@@ -95,7 +96,9 @@ export function WearableFlyout({
       icon={<CategoryIcon category={item.category} />}
       rarity={item.rarity}
       title={item.id}
-      meta={item.needsSlotName ? `Adds ${getSlotFileName(item.id, category)}` : undefined}
+      meta={
+        item.needsSlotName ? t('Adds {id}', { id: getSlotFileName(item.id, category) }) : undefined
+      }
       selected={isWorn(item.id)}
       onClick={() => onSelect({ id: item.id, category, needsSlotName: item.needsSlotName })}
     />
@@ -118,7 +121,7 @@ export function WearableFlyout({
       const slot = urnItem?.category;
       return (
         <FlyoutSection
-          title="From URN"
+          title={t('From URN')}
           loading={urnItem === undefined}
         >
           {urnItem !== undefined && (
@@ -130,9 +133,9 @@ export function WearableFlyout({
               title={pastedUrn}
               meta={
                 !slot
-                  ? 'Slot unknown: replaces nothing'
+                  ? t('Slot unknown: replaces nothing')
                   : slot !== category
-                    ? `Goes to ${getCategoryLabel(slot)}`
+                    ? t('Goes to {slot}', { slot: getCategoryLabel(slot) })
                     : undefined
               }
               selected={isWorn(pastedUrn)}
@@ -147,15 +150,21 @@ export function WearableFlyout({
       const slot = getSceneWearableCategory(pastedPath);
       return (
         <FlyoutSection
-          title="From path"
-          empty="Explorers don't read this path as a wearable. Use the path from the project folder (assets/…), of a file named name_category.glb."
+          title={t('From path')}
+          empty={t(
+            "Explorers don't read this path as a wearable. Use the path from the project folder (assets/…), of a file named name_category.glb.",
+          )}
         >
           {slot && (
             <ItemTile
               name={getSceneWearableName(pastedPath)}
               icon={<CategoryIcon category={slot} />}
               title={pastedPath}
-              meta={slot !== category ? `Goes to ${getCategoryLabel(slot)}` : undefined}
+              meta={
+                slot !== category
+                  ? t('Goes to {slot}', { slot: getCategoryLabel(slot) })
+                  : undefined
+              }
               selected={isWorn(pastedPath)}
               onClick={() => onSelect({ id: pastedPath, category: slot })}
             />
@@ -174,33 +183,36 @@ export function WearableFlyout({
       headerExtra={color}
       search={search}
       onSearch={setSearch}
-      placeholder="Search by name, or paste URN / .glb path"
+      placeholder={t('Search by name, or paste URN / .glb path')}
       onClose={onClose}
       noMatches={noMatches}
     >
       {pasted ?? (
         <>
           <FlyoutSection
-            title="In this scene"
+            title={t('In this scene')}
             empty={
               isSceneWearableCategory(category)
                 ? term
-                  ? 'No results'
-                  : `No ${label.toLowerCase()} models in the scene. A wearable is a GLB rigged to the avatar skeleton; import one into Local Assets.`
-                : `${label} is a texture, not a model, so a scene file can't fill it.`
+                  ? t('No results')
+                  : t(
+                      'No {label} models in the scene. A wearable is a GLB rigged to the avatar skeleton; import one into Local Assets.',
+                      { label: inSentence(label) },
+                    )
+                : t("{label} is a texture, not a model, so a scene file can't fill it.", { label })
             }
           >
             {results.scene.map(tile)}
           </FlyoutSection>
           <FlyoutSection
-            title="Base"
+            title={t('Base')}
             loading={results.base.loading}
             error={results.base.error}
           >
             {!term && (
               <NoneTile
                 key="none"
-                label={mandatory ? 'Default' : 'None'}
+                label={mandatory ? t('Default') : t('None')}
                 selected={!wornId}
                 onClick={onClear}
               />
@@ -209,7 +221,7 @@ export function WearableFlyout({
           </FlyoutSection>
           {term && (
             <FlyoutSection
-              title="Catalog"
+              title={t('Catalog')}
               loading={results.catalog.loading}
               error={results.catalog.error}
             >

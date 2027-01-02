@@ -1,5 +1,6 @@
 import { Name } from '@dcl/ecs';
 
+import { msg } from '../../i18n/msg';
 import { withAssetDir } from '../../data-layer/host/fs-utils';
 
 /** Every level has a folder of its own here, with this file in it. */
@@ -35,13 +36,13 @@ export function parseLevelFile(text: string): LevelFile {
   try {
     file = JSON.parse(text);
   } catch {
-    throw new LevelFormatError('The file is not valid JSON');
+    throw new LevelFormatError(msg('The file is not valid JSON'));
   }
   if (!isObject(file) || typeof file.format !== 'number') {
-    throw new LevelFormatError('The file is not a level');
+    throw new LevelFormatError(msg('The file is not a level'));
   }
   if (file.format > FORMAT) {
-    throw new NewerFormatError('The level was made with a newer Creator Hub');
+    throw new NewerFormatError(msg('The level was made with a newer Creator Hub'));
   }
   const { format, id, name, composite } = file;
   const isValid =
@@ -54,7 +55,7 @@ export function parseLevelFile(text: string): LevelFile {
       component =>
         isObject(component) && typeof component.name === 'string' && isObject(component.data),
     );
-  if (!isValid) throw new LevelFormatError('The level is missing some of its contents');
+  if (!isValid) throw new LevelFormatError(msg('The level is missing some of its contents'));
   return { format, id, name, composite: composite as CompositeJson };
 }
 

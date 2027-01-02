@@ -93,7 +93,7 @@ The Creator Hub's `EditorPage` component renders the Inspector in an `<iframe>`.
 - **StorageRPC** — File read/write operations bridged to the local filesystem via the preload layer
 - **SceneRpcClient** — UI control messages (scene metadata, entity operations)
 
-The Inspector receives its configuration through URL query parameters: `dataLayerRpcParentUrl`, `binIndexJsUrl`, `contentUrl`, and analytics identifiers.
+The Inspector receives its configuration through URL query parameters: `dataLayerRpcParentUrl`, `binIndexJsUrl`, `contentUrl`, `locale`, and analytics identifiers.
 
 ### Inspector transport modes
 

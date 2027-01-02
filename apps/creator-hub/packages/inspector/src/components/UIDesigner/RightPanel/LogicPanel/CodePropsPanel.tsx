@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 
+import { t, tRich } from '../../../../lib/i18n';
 import { Container } from '../../../Container';
 import { analytics, Event } from '../../../../lib/logic/analytics';
 import { isValidIdentifier } from '../../../../lib/sdk/operations/validators';
@@ -34,16 +35,19 @@ const CodePropsPanelComponent: React.FC = () => {
 
   return (
     <Container
-      label="Inputs"
+      label={t('Inputs')}
       initialOpen
     >
       <div className="ui-designer-code-variables ui-designer-code-props">
         <div className="ui-designer-code-variables-hint">
-          Values this component receives when nested. Bind a field to <code>props.name</code>.
+          {tRich(
+            'Values this component receives when nested. Bind a field to <code>props.name</code>.',
+            { code: text => <code>{text}</code> },
+          )}
         </div>
 
         {propVars.length === 0 ? (
-          <div className="ui-designer-code-variables-empty">No inputs yet.</div>
+          <div className="ui-designer-code-variables-empty">{t('No inputs yet.')}</div>
         ) : null}
 
         {propVars.map((v: BindVariable) => (
@@ -58,7 +62,7 @@ const CodePropsPanelComponent: React.FC = () => {
               {v.name}
             </span>
             <Dropdown
-              aria-label={`Type of ${v.name}`}
+              aria-label={t('Type of {name}', { name: v.name })}
               options={
                 TYPES.includes(v.type)
                   ? TYPE_OPTIONS
@@ -70,8 +74,8 @@ const CodePropsPanelComponent: React.FC = () => {
             <button
               type="button"
               className="ui-designer-code-variable-delete ui-designer-icon-btn ui-designer-compact"
-              title={`Delete ${v.name}`}
-              aria-label={`Delete ${v.name}`}
+              title={t('Delete {name}', { name: v.name })}
+              aria-label={t('Delete {name}', { name: v.name })}
               onClick={() => void removeProp(v.name)}
             >
               <TrashIcon />
@@ -81,16 +85,16 @@ const CodePropsPanelComponent: React.FC = () => {
 
         <div className="ui-designer-code-variables-add">
           <TextField
-            aria-label="New input name"
+            aria-label={t('New input name')}
             value={name}
-            placeholder="Name"
+            placeholder={t('Name')}
             onChange={e => setName(e.target.value)}
             onKeyDown={e => {
               if (e.key === 'Enter') add();
             }}
           />
           <Dropdown
-            aria-label="New input type"
+            aria-label={t('New input type')}
             options={TYPE_OPTIONS}
             value={type}
             onChange={e => setType(String(e.target.value))}
@@ -98,7 +102,7 @@ const CodePropsPanelComponent: React.FC = () => {
           <button
             type="button"
             className="ui-designer-code-add ui-designer-icon-btn"
-            aria-label="Add input"
+            aria-label={t('Add input')}
             disabled={!canAdd}
             onClick={add}
           >

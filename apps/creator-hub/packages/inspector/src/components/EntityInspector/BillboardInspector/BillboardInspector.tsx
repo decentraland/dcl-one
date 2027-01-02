@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import { BillboardMode } from '@dcl/ecs';
+import { t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { useAllEntitiesHaveComponent } from '../../../hooks/sdk/useHasComponent';
 import { useMultiComponentInput } from '../../../hooks/sdk/useComponentInput';
@@ -15,11 +16,11 @@ import { fromBillboard, toBillboard, isValidInput } from './utils';
 import type { Props } from './types';
 
 const BILLBOARD_MODE_OPTIONS = [
-  { value: BillboardMode.BM_NONE.toString(), label: 'None' },
-  { value: BillboardMode.BM_X.toString(), label: 'X Axis' },
-  { value: BillboardMode.BM_Y.toString(), label: 'Y Axis' },
-  { value: BillboardMode.BM_Z.toString(), label: 'Z Axis' },
-  { value: BillboardMode.BM_ALL.toString(), label: 'All' },
+  { value: BillboardMode.BM_NONE.toString(), label: t('None') },
+  { value: BillboardMode.BM_X.toString(), label: t('X Axis') },
+  { value: BillboardMode.BM_Y.toString(), label: t('Y Axis') },
+  { value: BillboardMode.BM_Z.toString(), label: t('Z Axis') },
+  { value: BillboardMode.BM_ALL.toString(), label: t('All') },
 ];
 
 export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
@@ -55,12 +56,14 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
 
   return (
     <Container
-      label="Billboard"
+      label={t('Billboard')}
       className="BillboardContainer"
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="Make an entity automatically reorient its rotation to always face the camera, as in retro 3D games that used 2D sprites."
+          text={t(
+            'Make an entity automatically reorient its rotation to always face the camera, as in retro 3D games that used 2D sprites.',
+          )}
           link="https://docs.decentraland.org/creator/scenes-sdk7/3d-content-essentials/entity-positioning#face-the-player"
           type="help"
         />
@@ -71,7 +74,7 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
     >
       <Block>
         <Dropdown
-          label="Billboard Mode"
+          label={t('Billboard Mode')}
           options={BILLBOARD_MODE_OPTIONS}
           {...billboardMode}
         />

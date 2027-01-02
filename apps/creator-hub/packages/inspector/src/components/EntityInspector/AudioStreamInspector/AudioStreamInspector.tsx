@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 
 import { withSdk } from '../../../hoc/withSdk';
@@ -49,12 +50,14 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
 
   return (
     <Container
-      label="AudioStream"
+      label={t('AudioStream')}
       className={cx('AudioStream')}
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="The audio in the source must be in one of the following formats: .mp3, ogg, or aac. The source must also be an https URL (http URLs aren't supported), and the source should have CORS policies (Cross Origin Resource Sharing) that permit externally accessing it."
+          text={t(
+            "The audio in the source must be in one of the following formats: .mp3, ogg, or aac. The source must also be an https URL (http URLs aren't supported), and the source should have CORS policies (Cross Origin Resource Sharing) that permit externally accessing it.",
+          )}
           link="https://docs.decentraland.org/creator/scenes-sdk7/media/audio-streaming"
           type="help"
         />
@@ -63,7 +66,7 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
       entity={entities}
       onRemoveContainer={handleRemove}
     >
-      <Block label="Url">
+      <Block label={t('Url')}>
         <TextField
           autoSelect
           type="text"
@@ -71,16 +74,16 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
           error={!isValid}
         />
       </Block>
-      <Block label="Playback">
+      <Block label={t('Playback')}>
         <CheckboxField
-          label="Start playing"
+          label={t('Start playing')}
           checked={!!playing.value}
           {...playing}
         />
       </Block>
       <Block
         className="volume"
-        label="Volume"
+        label={t('Volume')}
       >
         <RangeField
           {...volume}

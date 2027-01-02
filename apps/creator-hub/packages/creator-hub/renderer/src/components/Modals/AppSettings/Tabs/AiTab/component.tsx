@@ -334,27 +334,25 @@ const AiTab: React.FC<BaseTabProps & { children?: ReactNode }> = ({
 }) => {
   const handleAiAssistantChange = useCallback(
     (checked: boolean) => {
-      updateSettings({
-        ...settings,
-        aiAssistant: checked,
-        useApiKeyFromEnv: checked ? settings.useApiKeyFromEnv : false,
-      });
+      updateSettings(
+        checked ? { aiAssistant: true } : { aiAssistant: false, useApiKeyFromEnv: false },
+      );
     },
-    [settings, updateSettings],
+    [updateSettings],
   );
 
   const handleUseApiKeyFromEnvChange = useCallback(
     (checked: boolean) => {
-      updateSettings({ ...settings, useApiKeyFromEnv: checked });
+      updateSettings({ useApiKeyFromEnv: checked });
     },
-    [settings, updateSettings],
+    [updateSettings],
   );
 
   const handleExposeMcpChange = useCallback(
     (checked: boolean) => {
-      updateSettings({ ...settings, exposeMcpServer: checked });
+      updateSettings({ exposeMcpServer: checked });
     },
-    [settings, updateSettings],
+    [updateSettings],
   );
 
   const [providers, setProviders] = useState<AiProviderInfo[]>([]);

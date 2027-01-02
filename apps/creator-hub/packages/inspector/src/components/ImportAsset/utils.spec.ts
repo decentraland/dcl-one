@@ -22,7 +22,7 @@ describe('getRandomMnemonic', () => {
 describe('invalidFileMessage', () => {
   it('names the types a field takes when it takes a few', () => {
     expect(invalidFileMessage('model.glb', ['.png', '.jpg', '.jpeg'])).toBe(
-      "model.glb can't be used here. Use PNG, JPG or JPEG files.",
+      "model.glb can't be used here. Use PNG, JPG, or JPEG files.",
     );
     expect(invalidFileMessage('song.mp3', ['.mp4'])).toBe(
       "song.mp3 can't be used here. Use MP4 files.",

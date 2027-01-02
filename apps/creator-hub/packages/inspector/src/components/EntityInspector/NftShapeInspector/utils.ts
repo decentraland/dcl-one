@@ -1,6 +1,7 @@
 import type { PBNftShape } from '@dcl/ecs';
 import { NftFrameType } from '@dcl/ecs';
 
+import { t } from '../../../lib/i18n';
 import { toColor3, toHex } from '../../ui/ColorField/utils';
 import type { NftShapeInput } from './types';
 
@@ -35,30 +36,37 @@ export function isValidInput(urn: string): boolean {
 export const NETWORKS = [
   {
     value: 0,
+    // untranslated: the name of a network
     label: 'ethereum',
   },
   {
     value: 1,
+    // untranslated: the name of a network
     label: 'kovan',
   },
   {
     value: 2,
+    // untranslated: the name of a network
     label: 'rinkeby',
   },
   {
     value: 3,
+    // untranslated: the name of a network
     label: 'goerli',
   },
   {
     value: 4,
+    // untranslated: the name of a network
     label: 'sepolia',
   },
   {
     value: 5,
+    // untranslated: the name of a network
     label: 'matic',
   },
   {
     value: 6,
+    // untranslated: the name of a network
     label: 'mumbai',
   },
 ];
@@ -66,95 +74,95 @@ export const NETWORKS = [
 export const NFT_STYLES = [
   {
     value: 0,
-    label: 'Classic',
+    label: t('Classic'),
   },
   {
     value: 1,
-    label: 'Baroque Ornament',
+    label: t('Baroque Ornament'),
   },
   {
     value: 2,
-    label: 'Diamond Ornament',
+    label: t('Diamond Ornament'),
   },
   {
     value: 3,
-    label: 'Minimal Wide',
+    label: t('Minimal Wide'),
   },
   {
     value: 4,
-    label: 'Minimal Grey',
+    label: t('Minimal Grey'),
   },
   {
     value: 5,
-    label: 'Blocky',
+    label: t('Blocky'),
   },
   {
     value: 6,
-    label: 'Gold Edges',
+    label: t('Gold Edges'),
   },
   {
     value: 7,
-    label: 'Gold Carved',
+    label: t('Gold Carved'),
   },
   {
     value: 8,
-    label: 'Gold Wide',
+    label: t('Gold Wide'),
   },
   {
     value: 9,
-    label: 'Gold Rounded',
+    label: t('Gold Rounded'),
   },
   {
     value: 10,
-    label: 'Metal Medium',
+    label: t('Metal Medium'),
   },
   {
     value: 11,
-    label: 'Metal Wide',
+    label: t('Metal Wide'),
   },
   {
     value: 12,
-    label: 'Metal Slim',
+    label: t('Metal Slim'),
   },
   {
     value: 13,
-    label: 'Metal Rounded',
+    label: t('Metal Rounded'),
   },
   {
     value: 14,
-    label: 'Pins',
+    label: t('Pins'),
   },
   {
     value: 15,
-    label: 'Minimal Black',
+    label: t('Minimal Black'),
   },
   {
     value: 16,
-    label: 'Minimal White',
+    label: t('Minimal White'),
   },
   {
     value: 17,
-    label: 'Tape',
+    label: t('Tape'),
   },
   {
     value: 18,
-    label: 'Wood Slim',
+    label: t('Wood Slim'),
   },
   {
     value: 19,
-    label: 'Wood Wide',
+    label: t('Wood Wide'),
   },
   {
     value: 20,
-    label: 'Wood Twigs',
+    label: t('Wood Twigs'),
   },
   {
     value: 21,
-    label: 'Canvas',
+    label: t('Canvas'),
   },
   {
     value: 22,
-    label: 'None',
+    label: t('None'),
   },
 ];
 

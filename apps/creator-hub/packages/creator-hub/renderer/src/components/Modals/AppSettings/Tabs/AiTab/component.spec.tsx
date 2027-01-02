@@ -195,7 +195,7 @@ describe('AI settings access for outside agents', () => {
 
       fireEvent.click(accessSwitch());
 
-      expect(updateSettings).toHaveBeenCalledWith({ aiAssistant: false, exposeMcpServer: true });
+      expect(updateSettings).toHaveBeenCalledWith({ exposeMcpServer: true });
     });
   });
 

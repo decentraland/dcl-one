@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { EditorNodeTypeGuiroot } from '@dcl/one-ui';
 
+import { t } from '../../../lib/i18n';
 import { useAppSelector } from '../../../redux/hooks';
 import { getMobileHudSelected, getSelectedNode } from '../../../redux/ui-designer';
 import { Box } from '../../Box';
@@ -62,7 +63,7 @@ const RightPanel: React.FC = () => {
           className={`ui-designer-right-rail-tab${tab === 'properties' ? ' active' : ''}`}
           onClick={() => setTab('properties')}
         >
-          Properties
+          {t('Properties')}
         </button>
         <button
           type="button"
@@ -71,7 +72,7 @@ const RightPanel: React.FC = () => {
           className={`ui-designer-right-rail-tab${tab === 'logic' ? ' active' : ''}`}
           onClick={() => setTab('logic')}
         >
-          Logic
+          {t('Logic')}
         </button>
       </div>
       <div className="ui-designer-right-rail-tabpanel">
@@ -86,8 +87,9 @@ const RightPanel: React.FC = () => {
               />
             ))}
             <p className="ui-designer-logic-note">
-              You're setting the inputs this instance passes to its component. Variables and Events
-              belong to the GUI, not this component — open it to edit those.
+              {t(
+                "You're setting the inputs this instance passes to its component. Variables and Events belong to the GUI, not this component — open it to edit those.",
+              )}
             </p>
           </>
         ) : (

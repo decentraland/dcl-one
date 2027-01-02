@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 
 import type { Entity, PBAvatarModifierArea } from '@dcl/ecs';
@@ -54,12 +55,14 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
 
   return (
     <Container
-      label="Avatar Modifier Area"
+      label={t('Avatar Modifier Area')}
       className={cx('AvatarModifierAreaInspector')}
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="Changes how avatars behave or appear for players inside a region of the scene. The region is a 3D volume centered on the entity's position; the entity's scale sets its size and its rotation applies. Effects only apply to players inside the area, and revert when they walk out."
+          text={t(
+            "Changes how avatars behave or appear for players inside a region of the scene. The region is a 3D volume centered on the entity's position; the entity's scale sets its size and its rotation applies. Effects only apply to players inside the area, and revert when they walk out.",
+          )}
           link="https://docs.decentraland.org/creator/scenes-sdk7/interactivity/player-avatar#avatar-modifier-areas"
           type="help"
         />
@@ -68,7 +71,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       entity={entity}
       onRemoveContainer={handleRemove}
     >
-      <Block label="Modifiers">
+      <Block label={t('Modifiers')}>
         <Dropdown
           options={MODIFIER_OPTIONS}
           value={fromModifiers(componentValue.modifiers)}
@@ -76,19 +79,19 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           multiple
           info={
             <InfoTooltip
-              text={
-                '"Hide Avatars" makes avatars inside the area invisible: players inside can\'t see each other, but players outside still see them. "Disable Passports" prevents clicking on an avatar to open their profile.'
-              }
+              text={t(
+                '"Hide Avatars" makes avatars inside the area invisible: players inside can\'t see each other, but players outside still see them. "Disable Passports" prevents clicking on an avatar to open their profile.',
+              )}
               type="help"
             />
           }
         />
       </Block>
       <WalletList
-        label="Exclude Player IDs"
-        info="Player IDs (wallet addresses) that remain unaffected while inside the area."
-        addLabel="Add Player ID"
-        removeLabel="Remove Player ID"
+        label={t('Exclude Player IDs')}
+        info={t('Player IDs (wallet addresses) that remain unaffected while inside the area.')}
+        addLabel={t('Add Player ID')}
+        removeLabel={t('Remove Player ID')}
         value={componentValue.excludeIds ?? []}
         onChange={excludeIds => setComponentValue({ ...componentValue, excludeIds })}
       />

@@ -12,3 +12,8 @@
   background-color: var(--base-20);
   border-bottom: 1px solid var(--white-10);
 }
+
+/* Longer labels, such as "Configurações", need part of the gap. */
+:root:not(:lang(en)) .Tabs {
+  gap: var(--s-2);
+}

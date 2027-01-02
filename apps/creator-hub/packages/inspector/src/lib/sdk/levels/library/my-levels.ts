@@ -1,5 +1,6 @@
 import type { Entity, Vector3Type } from '@dcl/ecs';
 
+import { t } from '../../../i18n';
 import type { FileSystemInterface } from '../../../data-layer/types';
 import type { Documents } from '../documents';
 import { copyLevel } from '../level';
@@ -13,7 +14,7 @@ import { LevelFilesError, nameOf } from './find-files';
 import { findLost } from './find-lost';
 import { createSceneReader, prepareIncoming } from './incoming';
 import { gatherLevels, packLevel } from './package';
-import type { Records } from './records';
+import type { Note, Records } from './records';
 import { createRecords, NO_RECORDS } from './records';
 import type { BrokenLevel, LibraryFs, MyLevel } from './store';
 import { createStore, hasLibrary } from './store';
@@ -79,14 +80,28 @@ type Options = {
 
 export type MyLevels = ReturnType<typeof createMyLevels>;
 
-export const LOST_REFERENCES_NOTE =
-  'It pointed at an entity of the scene it was made in. Choose another one after you place it.';
+export const LOST_REFERENCES_NOTE = t(
+  'It pointed at an entity of the scene it was made in. Choose another one after you place it.',
+);
 
-const describeMissing = (missing: Iterable<string>) => {
+const getNote = (missing: Iterable<string>, lostReferences = false): Note | null => {
   const names = [...new Set([...missing].map(nameOf))];
-  if (!names.length) return '';
-  const verb = names.length === 1 ? 'was' : 'were';
-  return `${names.join(', ')} ${verb} missing when it was saved, so it may not look right.`;
+  if (!names.length && !lostReferences) return null;
+  return { ...(lostReferences && { lostReferences }), ...(names.length && { missing: names }) };
+};
+
+const describeMissing = (names: string[]) =>
+  t(
+    '{count, plural, one {{files} was missing when it was saved, so it may not look right.} other {{files} were missing when it was saved, so it may not look right.}}',
+    { count: names.length, files: names.join(', ') },
+  );
+
+const describeNote = (note: Note | string) => {
+  if (typeof note === 'string') return note;
+  const { lostReferences, missing } = note;
+  return [lostReferences && LOST_REFERENCES_NOTE, missing && describeMissing(missing)]
+    .filter(Boolean)
+    .join(' ');
 };
 
 /** Leaves the editor time to draw and to answer between two items. */
@@ -100,7 +115,7 @@ const isEqual = (one: MyLevel, other: MyLevel) => {
 };
 
 const describeProblem = (error: unknown) =>
-  error instanceof LevelFilesError ? error.message : 'It could not be read. Try again';
+  error instanceof LevelFilesError ? error.message : t('It could not be read. Try again');
 
 /** The levels that all scenes of the user share, and what goes from there to the scene and back. */
 export function createMyLevels({ fs, session, documents, drawThumbnail }: Options) {
@@ -122,7 +137,7 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
     known = next;
     const hasConverted = Object.values(next.items).some(({ isHidden }) => !isHidden);
     setState({
-      notes: new Map(Object.entries(next.notes)),
+      notes: new Map(Object.entries(next.notes).map(([id, note]) => [id, describeNote(note)])),
       hasNotice: !next.isNoticeRead && (hasConverted || state.failed.length > 0),
       savesNewLevels: next.savesNewLevels,
     });
@@ -163,7 +178,7 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
   };
 
   const checkFound = <T>(level: T | null | undefined): T => {
-    if (!level) throw new Error('This level is no longer in My levels');
+    if (!level) throw new Error(t('This level is no longer in My levels'));
     return level;
   };
 
@@ -232,7 +247,7 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
     setKnown(await records.change(({ items }) => ({ items: { ...items, [id]: { folder } } })));
   };
 
-  const setNote = (notes: Records['notes'], id: string, note: string) => {
+  const setNote = (notes: Records['notes'], id: string, note: Note | null) => {
     const { [id]: _, ...others } = notes;
     return note ? { ...others, [id]: note } : others;
   };
@@ -242,17 +257,12 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
     const { id, name, folder } = item;
     const thumbnail = await readThumbnail(fs, item).catch(() => null);
     const picture = thumbnail && (await drawThumbnail(thumbnail).catch(() => null));
-    let note = '';
+    let note: Note | null = null;
     let isThere = false;
     try {
       isThere = await store.has(id);
       const { content, hasLostReferences } = await convertCustomItem(fs, item);
-      note = [
-        hasLostReferences && LOST_REFERENCES_NOTE,
-        describeMissing(content.found.missing.keys()),
-      ]
-        .filter(Boolean)
-        .join(' ');
+      note = getNote(content.found.missing.keys(), hasLostReferences);
       if (!isThere) {
         const pictures = new Map(picture ? [[id, picture]] : []);
         const level = await store.write(content, pictures, { isNew: true });
@@ -310,7 +320,9 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
       );
       if (!isAffected) continue;
       if (await documents.isDirty(id)) {
-        throw new Error(`${name} has changes that are not saved. Save or discard them first`);
+        throw new Error(
+          t('{name} has changes that are not saved. Save or discard them first', { name }),
+        );
       }
     }
   };
@@ -397,7 +409,8 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
             const areThere = await Promise.all(
               files.map(file => store.hasFile(before.folder, file)),
             );
-            if (areThere.includes(true)) throw new LevelFilesError(`${path} is missing`);
+            if (areThere.includes(true))
+              throw new LevelFilesError(t('{path} is missing', { path }));
           }
         }
         if (before?.name) {
@@ -418,8 +431,8 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
         await setLevel(await store.write(content, pictures));
         // One that was damaged has a card of its own until now.
         setState({ broken: state.broken.filter(({ folder }) => folder !== before?.folder) });
-        const note = describeMissing(content.found.missing.keys());
-        if (note !== (known.notes[id] ?? '')) {
+        const note = getNote(content.found.missing.keys());
+        if (JSON.stringify(note) !== JSON.stringify(known.notes[id] ?? null)) {
           await records
             .change(({ notes }) => ({ notes: setNote(notes, id, note) }))
             .then(setKnown)

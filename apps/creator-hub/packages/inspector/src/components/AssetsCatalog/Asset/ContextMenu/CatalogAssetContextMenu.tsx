@@ -1,5 +1,6 @@
 import React from 'react';
 import { Item } from 'react-contexify';
+import { t } from '../../../../lib/i18n';
 import { getBuiltInEmote } from '../../../../lib/logic/catalog';
 import { copyBuiltInEmoteName } from '../../../../lib/logic/built-in-emotes';
 import { ContextMenu } from '../../../ContexMenu/ContextMenu';
@@ -20,7 +21,7 @@ export function CatalogAssetContextMenu() {
           onAddToFilesystem?.(asset);
         }}
       >
-        Add to filesystem
+        {t('Add to filesystem')}
       </Item>
       <Item
         hidden={args => !isBuiltIn(args)}
@@ -29,7 +30,7 @@ export function CatalogAssetContextMenu() {
           void copyBuiltInEmoteName(getBuiltInEmote(asset)!);
         }}
       >
-        Copy name
+        {t('Copy name')}
       </Item>
     </ContextMenu>
   );

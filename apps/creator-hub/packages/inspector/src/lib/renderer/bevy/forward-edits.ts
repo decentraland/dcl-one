@@ -783,6 +783,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     };
     try {
       // Not in turn with the others, which wait for it.
+      // untranslated: an entity name the engine keeps
       await send('new_entity', newEntityArgs(PARKED, { value: 'Out of view' }));
     } catch (error) {
       if (!isIdCollision(error)) onError(`new_entity ${PARKED}`, error);
@@ -1180,7 +1181,10 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
         ) {
           deletedInEngine.delete(entity);
           awaitingReload.set(entity, deletedAt);
-          options.requestReload?.(`entity ${entity} was restored after being deleted`);
+          options.requestReload?.(
+            // untranslated: a log
+            `entity ${entity} was restored after being deleted`,
+          );
         }
         return;
       }

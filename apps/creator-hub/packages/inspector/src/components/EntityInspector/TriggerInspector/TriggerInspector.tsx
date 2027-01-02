@@ -12,6 +12,7 @@ import {
   type TriggerCondition,
 } from '@dcl/asset-packs';
 
+import { t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { useArrayState } from '../../../hooks/useArrayState';
 import { getComponentValue, useComponentValue } from '../../../hooks/sdk/useComponentValue';
@@ -34,26 +35,26 @@ import type { Props } from './types';
 import './TriggerInspector.css';
 
 export const statesConditionTypeOptions = [
-  { value: TriggerConditionType.WHEN_STATE_IS, text: 'state is' },
-  { value: TriggerConditionType.WHEN_STATE_IS_NOT, text: 'state is not' },
-  { value: TriggerConditionType.WHEN_PREVIOUS_STATE_IS, text: 'previous state is' },
-  { value: TriggerConditionType.WHEN_PREVIOUS_STATE_IS_NOT, text: 'previous state is not' },
+  { value: TriggerConditionType.WHEN_STATE_IS, text: t('state is') },
+  { value: TriggerConditionType.WHEN_STATE_IS_NOT, text: t('state is not') },
+  { value: TriggerConditionType.WHEN_PREVIOUS_STATE_IS, text: t('previous state is') },
+  { value: TriggerConditionType.WHEN_PREVIOUS_STATE_IS_NOT, text: t('previous state is not') },
 ];
 
 export const counterConditionTypeOptions = [
-  { value: TriggerConditionType.WHEN_COUNTER_EQUALS, text: 'counter equals' },
-  { value: TriggerConditionType.WHEN_COUNTER_IS_GREATER_THAN, text: 'counter is greater than' },
-  { value: TriggerConditionType.WHEN_COUNTER_IS_LESS_THAN, text: 'counter is less than' },
+  { value: TriggerConditionType.WHEN_COUNTER_EQUALS, text: t('counter equals') },
+  { value: TriggerConditionType.WHEN_COUNTER_IS_GREATER_THAN, text: t('counter is greater than') },
+  { value: TriggerConditionType.WHEN_COUNTER_IS_LESS_THAN, text: t('counter is less than') },
 ];
 
 export const actionsConditionTypeOptions = [
   {
     value: TriggerConditionType.WHEN_DISTANCE_TO_PLAYER_LESS_THAN,
-    text: 'distance to player is less than',
+    text: t('distance to player is less than'),
   },
   {
     value: TriggerConditionType.WHEN_DISTANCE_TO_PLAYER_GREATER_THAN,
-    text: 'distance to player is greater than',
+    text: t('distance to player is greater than'),
   },
 ];
 
@@ -334,14 +335,14 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
 
   return (
     <Container
-      label="Triggers"
+      label={t('Triggers')}
       className="TriggerInspector"
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text={
-            'Triggers activate actions based on player interactions like clicks, entering/exiting areas, or global events like "on spawn".'
-          }
+          text={t(
+            'Triggers activate actions based on player interactions like clicks, entering/exiting areas, or global events like "on spawn".',
+          )}
           link="https://docs.decentraland.org/creator/scene-editor/interactivity/smart-items-advanced"
           type="help"
         />
@@ -384,7 +385,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
           </TriggerEvent>
         );
       })}
-      <AddButton onClick={handleAddNewTrigger}>Add New Trigger Event</AddButton>
+      <AddButton onClick={handleAddNewTrigger}>{t('Add New Trigger Event')}</AddButton>
     </Container>
   );
 });

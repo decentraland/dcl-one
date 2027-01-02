@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
 import { BiCog, BiCheckboxChecked, BiCheckbox } from 'react-icons/bi';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 
 import { withSdk } from '../../../hoc/withSdk';
@@ -48,20 +49,20 @@ export const Preferences = withSdk(({ sdk }) => {
       <ToolbarButton
         className="preferences"
         onClick={togglePanel}
-        title="Preferences"
+        title={t('Preferences')}
       >
         <BiCog />
       </ToolbarButton>
       <div className={cx('panel', { visible: showPanel })}>
         <div className="preference-row">
-          <label>Invert camera rotation</label>
+          <label>{t('Invert camera rotation')}</label>
           <FreeCameraInvertRotationIcon
             className="icon"
             onClick={toggleFreeCameraInvertRotation}
           />
         </div>
         <div className="preference-row">
-          <label>Enable autosave</label>
+          <label>{t('Enable autosave')}</label>
           <AutosaveEnabledIcon
             className="icon"
             onClick={toggleAutosaveEnabled}

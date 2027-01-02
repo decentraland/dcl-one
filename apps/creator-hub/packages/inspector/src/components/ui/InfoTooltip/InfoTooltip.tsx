@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { GeneralInfoButton } from '@dcl/one-ui';
 import { FiAlertTriangle as WarningIcon } from 'react-icons/fi';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 import { Tooltip } from '../Tooltip';
 
@@ -72,7 +73,7 @@ const InfoTooltip: React.FC<Props> = ({
             href={link}
             target="_blank"
           >
-            Learn more
+            {t('Learn more')}
           </a>
         ) : null}
       </>
@@ -92,7 +93,7 @@ const InfoTooltip: React.FC<Props> = ({
           : {
               role: 'button',
               tabIndex: 0,
-              'aria-label': label ?? (type === 'warning' ? 'Warning' : 'More information'),
+              'aria-label': label ?? (type === 'warning' ? t('Warning') : t('More information')),
             })}
       >
         {trigger ?? renderIconTrigger()}

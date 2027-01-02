@@ -233,3 +233,87 @@
 .AppSettingsModal .SettingsTextButton:hover {
   text-decoration: underline;
 }
+
+/* The select: a 48px field with a chevron, lighter while its list is open. */
+.AppSettingsModal .SettingsSelect[data-full-width] {
+  min-height: 48px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--palette-whiteTransparent-faint);
+  box-shadow: inset 0 0 0 1.5px var(--palette-whiteTransparent-blurry);
+  color: var(--palette-neutral-softWhite);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.AppSettingsModal .SettingsSelect[data-full-width]:hover {
+  box-shadow: inset 0 0 0 1.5px var(--palette-whiteTransparent-soft);
+}
+
+.AppSettingsModal .SettingsSelect[data-full-width][data-open],
+.AppSettingsModal .SettingsSelect[data-full-width]:focus-within {
+  background: var(--white-10);
+  box-shadow: inset 0 0 0 1.5px var(--palette-neutral-softWhite);
+}
+
+.SettingsSelect [role="combobox"] {
+  padding: 14px 44px 14px 12px;
+}
+
+.SettingsSelect [role="combobox"] [data-placeholder] {
+  color: var(--gray);
+}
+
+.SettingsSelect > span[aria-hidden="true"] {
+  right: 12px;
+  color: var(--palette-neutral-softWhite);
+}
+
+.SettingsSelect > span[aria-hidden="true"] svg {
+  font-size: 24px;
+}
+
+/* The list opens 8px under the select: the popover adds 4px. */
+.SettingsSelectMenu[role="listbox"] {
+  margin-top: 4px;
+  padding: 8px;
+  border: 1px solid var(--palette-whiteTransparent-faint);
+  border-radius: 12px;
+  background: var(--ai-input-bg);
+  box-shadow: var(--menu-shadow);
+  color: var(--palette-neutral-softWhite);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.SettingsSelectMenu[role="listbox"] .SettingsSelectOption[role="option"] {
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 8px;
+  border-radius: 8px;
+  background: none;
+}
+
+.SettingsSelectMenu[role="listbox"] .SettingsSelectOption[role="option"][data-active] {
+  background: var(--white-10);
+}
+
+/* The check marks the current choice; the slot keeps every name aligned. */
+.SettingsSelectOptionCheck {
+  display: inline-flex;
+  flex: 0 0 20px;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  color: var(--dcl-silver);
+}
+
+.SettingsSelectOptionCheck svg {
+  font-size: 20px;
+}
+
+.SettingsSelectOptionLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

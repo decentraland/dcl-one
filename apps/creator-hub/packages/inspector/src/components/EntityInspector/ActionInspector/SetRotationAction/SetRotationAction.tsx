@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import { type ActionPayload, type ActionType } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import { CheckboxField, TextField, InfoTooltip } from '../../../ui';
 import { Block } from '../../../Block';
@@ -71,7 +72,7 @@ const SetRotationAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
   return (
     <div className="SetRotationActionContainer">
       <div className="row">
-        <Block label="Rotation">
+        <Block label={t('Rotation')}>
           <TextField
             leftLabel="X"
             type="number"
@@ -99,9 +100,11 @@ const SetRotationAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
         <Block
           label={
             <>
-              Relative{' '}
+              {t('Relative')}{' '}
               <InfoTooltip
-                text="When enabled, the rotation is relative to the entity's current rotation. When disabled, the rotation is absolute."
+                text={t(
+                  "When enabled, the rotation is relative to the entity's current rotation. When disabled, the rotation is absolute.",
+                )}
                 position="top center"
               />
             </>

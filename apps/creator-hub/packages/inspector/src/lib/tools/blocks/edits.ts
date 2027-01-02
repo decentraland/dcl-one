@@ -1,5 +1,6 @@
 import type { Block, Shape } from './block';
 import type { Placement } from './place';
+import { t } from '../../i18n';
 import { toLocal, toScene } from './place';
 import type { Rise } from './shapes';
 import type { SolidFace, SolidProblem, Vec3 } from './solid';
@@ -9,19 +10,23 @@ import { DEFAULT_UV, materialName, movedUv } from './surface';
 
 /** What a refused move tells the creator. */
 export const PROBLEMS: Record<SolidProblem, string> = {
-  empty: 'Nothing would be left of this part.',
-  collides: 'That would run into another part of the block.',
-  touches: 'That would end flat against another part of the block. Stop a step short of it.',
-  unsupported: 'This can’t go that far. Try a shorter move.',
+  empty: t('Nothing would be left of this part.'),
+  collides: t('That would run into another part of the block.'),
+  touches: t('That would end flat against another part of the block. Stop a step short of it.'),
+  unsupported: t('This can’t go that far. Try a shorter move.'),
 };
 
 /** What a cut-out, a join or an overlap that can't be made tells the creator. */
 export const COMBINE_PROBLEMS: Record<SolidProblem | 'apart', string> = {
-  apart: 'These blocks don’t overlap, so nothing would change.',
-  empty: 'Nothing would be left of the first block.',
-  collides: 'The result would run into itself. Move one of the blocks a little and try again.',
-  touches: 'Parts of the result would only touch. Move one of the blocks a little and try again.',
-  unsupported: 'These blocks meet at a line or a point. Move one of them a little and try again.',
+  apart: t('These blocks don’t overlap, so nothing would change.'),
+  empty: t('Nothing would be left of the first block.'),
+  collides: t('The result would run into itself. Move one of the blocks a little and try again.'),
+  touches: t(
+    'Parts of the result would only touch. Move one of the blocks a little and try again.',
+  ),
+  unsupported: t(
+    'These blocks meet at a line or a point. Move one of them a little and try again.',
+  ),
 };
 
 /** The block with a change to one face, or to every face of every shape (`target` null). */

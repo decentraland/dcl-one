@@ -1,5 +1,6 @@
 import React, { useCallback, useImperativeHandle, useRef } from 'react';
 import { GeneralClose, GeneralSearch } from '@dcl/one-ui';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 import type { Props } from './types';
 import styles from './SearchField.module.css';
@@ -9,7 +10,7 @@ const SearchField = React.forwardRef<HTMLInputElement, Props>((props, ref) => {
   const {
     value,
     onChange,
-    placeholder = 'Search',
+    placeholder = t('Search'),
     autoFocus,
     className,
     inputProps,
@@ -59,7 +60,7 @@ const SearchField = React.forwardRef<HTMLInputElement, Props>((props, ref) => {
         <button
           type="button"
           className={styles.clear}
-          aria-label="Clear search"
+          aria-label={t('Clear search')}
           onClick={handleClear}
         >
           <GeneralClose

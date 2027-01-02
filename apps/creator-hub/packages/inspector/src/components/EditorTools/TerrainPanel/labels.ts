@@ -1,3 +1,4 @@
+import { t } from '../../../lib/i18n';
 import {
   DEFAULT_GRASS,
   DEFAULT_HOLE_WALL,
@@ -32,23 +33,26 @@ export const budgetLevel = (
 /** The one thing worth saying at the pointer right now, if anything. */
 export const cursorText = (state: TerrainState): string | null => {
   const { brush } = state;
-  if (state.adjusting === 'size') return `Size ${brush.radius.toFixed(1)} m`;
-  if (state.adjusting === 'strength') return `Strength ${Math.round(brush.strength * 100)}%`;
+  if (state.adjusting === 'size') return t('Size {radius} m', { radius: brush.radius.toFixed(1) });
+  if (state.adjusting === 'strength')
+    return t('Strength {percent}%', { percent: Math.round(brush.strength * 100) });
   if (state.mode === 'water') {
     if (state.waterHover === null) return null;
-    const level = `${state.waterHover.level.toFixed(2)} m · click`;
-    return state.waterHover.open ? `Fills to the scene’s edge at ${level}` : `Fills to ${level}`;
+    const level = state.waterHover.level.toFixed(2);
+    return state.waterHover.open
+      ? t('Fills to the scene’s edge at {level} m · click', { level })
+      : t('Fills to {level} m · click', { level });
   }
   if (state.mode === 'sculpt') {
     if (brush.kind === 'ramp')
-      return state.rampStart ? 'Click the ramp’s end · Esc' : 'Click the ramp’s start';
+      return state.rampStart ? t('Click the ramp’s end · Esc') : t('Click the ramp’s start');
     if (brush.kind === 'flatten' && state.flattenHeight !== null) {
-      return `Flatten to ${state.flattenHeight.toFixed(2)} m`;
+      return t('Flatten to {flattenHeight} m', { flattenHeight: state.flattenHeight.toFixed(2) });
     }
   }
   if (brush.axis !== 'free' && state.mode !== 'generate')
-    return `Along ${brush.axis.toUpperCase()}`;
-  if (brush.lockPaint) return 'Locking ground · Shift unlocks';
+    return t('Along {axis}', { axis: brush.axis.toUpperCase() });
+  if (brush.lockPaint) return t('Locking ground · Shift unlocks');
   return null;
 };
 

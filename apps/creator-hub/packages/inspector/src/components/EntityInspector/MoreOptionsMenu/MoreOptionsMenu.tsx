@@ -1,6 +1,7 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { GeneralMenu } from '@dcl/one-ui';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 import { Button } from '../../Button';
 import { Option } from '../../ui/Dropdown/Option';
@@ -64,7 +65,7 @@ export const MoreOptionsMenu = ({
         variant="secondary"
         size="sm"
         className="MoreOptionsButton"
-        aria-label="More options"
+        aria-label={t('More options')}
         onClick={handleShowMoreOptions}
       >
         {icon ?? (

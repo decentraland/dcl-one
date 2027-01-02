@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 
 import { MIXED_VALUE, isMixedValue } from '../utils';
@@ -139,7 +140,7 @@ const RangeField = React.forwardRef<HTMLInputElement, Props>((props, ref) => {
 
   const errorMessage = useMemo(() => {
     if (!isValid(inputValue)) {
-      return 'Invalid value';
+      return t('Invalid value');
     }
     return undefined;
   }, [inputValue, isValid]);

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { forwardRef } from 'react';
 
 import type { WearableCategory } from '../../../lib/logic/wearables';
+import { t } from '../../../lib/i18n';
 import { InfoTooltip } from '../../ui';
 import { CategoryIcon } from './CategoryIcon';
 import { Close, WarningError } from './designIcons';
@@ -10,7 +11,13 @@ import styles from './AvatarShapeInspector.module.css';
 
 /** Shown on a wearable or emote another creator published (a URN outside the base collections). */
 export const otherCreatorWarning = (kind: 'wearable' | 'emote') =>
-  `Make sure you have the creator's permission to use this ${kind} on your scene if it isn't your creation.`;
+  kind === 'wearable'
+    ? t(
+        "Make sure you have the creator's permission to use this wearable on your scene if it isn't your creation.",
+      )
+    : t(
+        "Make sure you have the creator's permission to use this emote on your scene if it isn't your creation.",
+      );
 
 type Props = {
   /** The slot, for the icon when there is no thumbnail. */
@@ -68,7 +75,7 @@ export const WearableSlotRow = forwardRef<HTMLDivElement, Props>(function Wearab
         type="button"
         className={styles.slotMain}
         onClick={onOpen}
-        aria-label={`${label}: ${name}.${warning ? ` ${warning}` : ''} Choose another`}
+        aria-label={[`${label}: ${name}.`, warning, t('Choose another')].filter(Boolean).join(' ')}
         aria-expanded={active}
       >
         <span className={styles.slotThumb}>
@@ -103,8 +110,8 @@ export const WearableSlotRow = forwardRef<HTMLDivElement, Props>(function Wearab
         <button
           type="button"
           className={styles.slotRemove}
-          aria-label={removeLabel ?? `Remove ${name}`}
-          title={removeLabel ?? 'Remove'}
+          aria-label={removeLabel ?? t('Remove {name}', { name })}
+          title={removeLabel ?? t('Remove')}
           onClick={onRemove}
         >
           <Close />

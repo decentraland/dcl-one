@@ -1,3 +1,5 @@
+import { t } from '../../i18n';
+
 /**
  * The keyboard grammar for numeric transform entry — Blender's modal transform,
  * adapted to the editor's persistent gizmo tools (#1087).
@@ -53,15 +55,9 @@ export const TRANSFORM_INPUT_MODE_KEYS: Readonly<Record<string, TransformInputMo
 const AXIS_KEYS: Readonly<Record<string, TransformInputAxis>> = { x: 'x', y: 'y', z: 'z' };
 
 const MODE_LABEL: Record<TransformInputMode, string> = {
-  position: 'Move',
-  rotation: 'Rotate',
-  scale: 'Scale',
-};
-
-const MODE_PAST_LABEL: Record<TransformInputMode, string> = {
-  position: 'Moved',
-  rotation: 'Rotated',
-  scale: 'Scaled',
+  position: t('Move'),
+  rotation: t('Rotate'),
+  scale: t('Scale'),
 };
 
 export function createTransformInputState(mode: TransformInputMode): TransformInputState {
@@ -155,15 +151,16 @@ export function formatTransformInputEntry(state: TransformInputState): string {
 /** The hint shown under the readout while the entry can't be applied yet. */
 export function formatTransformInputHint(state: TransformInputState): string | null {
   if (canCommitTransformInput(state)) {
-    const applies = state.mode === 'scale' && state.axis === null ? 'All axes · ' : '';
-    return `${applies}Enter to apply · Esc to cancel`;
+    return state.mode === 'scale' && state.axis === null
+      ? t('All axes · Enter to apply · Esc to cancel')
+      : t('Enter to apply · Esc to cancel');
   }
-  if (state.mode !== 'scale' && state.axis === null) return 'Pick an axis: X, Y or Z';
-  if (state.digits === '') return 'Type a value';
+  if (state.mode !== 'scale' && state.axis === null) return t('Pick an axis: X, Y or Z');
+  if (state.digits === '') return t('Type a value');
   if (state.mode === 'scale' && parseTransformInputAmount(state) === 0) {
-    return "Scale can't be zero";
+    return t("Scale can't be zero");
   }
-  return 'Type a value';
+  return t('Type a value');
 }
 
 /** The confirmation toast after applying, e.g. `Rotated X by 15°`. */
@@ -173,5 +170,8 @@ export function formatTransformInputResult(
   amount: number,
 ): string {
   const magnitude = mode === 'scale' ? `×${amount}` : `${amount}${UNIT[mode]}`;
-  return [MODE_PAST_LABEL[mode], axisLabel(axis), 'by', magnitude].filter(Boolean).join(' ');
+  const values = { axis: axisLabel(axis), amount: magnitude };
+  if (mode === 'position') return t('Moved {axis} by {amount}', values);
+  if (mode === 'rotation') return t('Rotated {axis} by {amount}', values);
+  return axis ? t('Scaled {axis} by {amount}', values) : t('Scaled by {amount}', values);
 }

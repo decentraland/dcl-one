@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo } from 'react';
 import type { Entity } from '@dcl/ecs';
 import type { Action, Trigger, TriggerAction, TriggerCondition } from '@dcl/asset-packs';
 import type { WithSdkProps } from '../../../../../hoc/withSdk';
+import { t } from '../../../../../lib/i18n';
 import { withSdk } from '../../../../../hoc/withSdk';
 import { getComponentValue, useComponentValue } from '../../../../../hooks/sdk/useComponentValue';
 import { useComponentsWith } from '../../../../../hooks/sdk/useComponentsWith';
@@ -205,7 +206,7 @@ export default React.memo(
                         onChange={e => handleChangeEntity(e, idx, trigger)}
                       />
                       <Dropdown
-                        placeholder="Action"
+                        placeholder={t('Action')}
                         disabled={
                           !action.id || !trigger.actions.find(_action => _action.id === action.id)
                         }
@@ -218,14 +219,14 @@ export default React.memo(
                     <div className="RightMenu">
                       <MoreOptionsMenu>
                         <RemoveButton onClick={e => handleRemoveAction(e, idx, trigger)}>
-                          Remove Action
+                          {t('Remove Action')}
                         </RemoveButton>
                       </MoreOptionsMenu>
                     </div>
                   </div>
                 );
               })}
-              <AddButton onClick={_e => handleAddAction(trigger)}>Assign Action</AddButton>
+              <AddButton onClick={_e => handleAddAction(trigger)}>{t('Assign Action')}</AddButton>
             </div>
           </Container>
         );

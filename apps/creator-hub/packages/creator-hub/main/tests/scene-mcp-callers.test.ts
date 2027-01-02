@@ -33,7 +33,6 @@ vi.mock('../src/modules/window', () => ({
     },
   }),
 }));
-vi.mock('../src/mainWindow', () => ({ MAIN_WINDOW_ID: 'main' }));
 const gatewayMock = vi.hoisted(() => ({
   callExplorerTool: vi.fn(async () => ({ content: [{ type: 'text', text: 'ok' }] })),
   launchPreview: vi.fn(),

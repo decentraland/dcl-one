@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 
 import { useSceneSdk } from '../../hooks/sdk/useSceneSdk';
 import type { SdkContextEvents } from '../../lib/sdk/context';
+import { t } from '../../lib/i18n';
 
 /** What the scene is called in its settings. */
 export function useSceneName(): string {
@@ -21,5 +22,5 @@ export function useSceneName(): string {
     return () => events.off('change', handleChange);
   }, [sdk]);
 
-  return name || 'Scene';
+  return name || t('Scene');
 }

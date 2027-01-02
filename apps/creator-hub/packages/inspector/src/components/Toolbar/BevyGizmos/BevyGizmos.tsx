@@ -8,6 +8,7 @@ import {
   EditorTranslation,
   GeneralDownArrow,
 } from '@dcl/one-ui';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 
 import { withSdk } from '../../../hoc/withSdk';
@@ -106,7 +107,7 @@ export const BevyGizmos = withSdk(({ sdk }) => {
     >
       <ToolGroup>
         <ToolButton
-          label="Free movement tool"
+          label={t('Free movement tool')}
           aria-pressed={activeGizmo === GizmoType.FREE && !isSpawnAreaSelected}
           disabled={disableGizmos}
           onClick={handleFreeGizmo}
@@ -114,7 +115,7 @@ export const BevyGizmos = withSdk(({ sdk }) => {
           <EditorMove size={24} />
         </ToolButton>
         <ToolButton
-          label="Translation tool"
+          label={t('Translation tool')}
           aria-pressed={activeGizmo === GizmoType.POSITION || isSpawnAreaSelected}
           disabled={disableGizmos}
           onClick={handlePositionGizmo}
@@ -122,7 +123,7 @@ export const BevyGizmos = withSdk(({ sdk }) => {
           <EditorTranslation size={24} />
         </ToolButton>
         <ToolButton
-          label="Rotation tool"
+          label={t('Rotation tool')}
           aria-pressed={activeGizmo === GizmoType.ROTATION && !isSpawnAreaSelected}
           disabled={disableGizmos}
           onClick={handleRotationGizmo}
@@ -130,7 +131,7 @@ export const BevyGizmos = withSdk(({ sdk }) => {
           <EditorRotate size={24} />
         </ToolButton>
         <ToolButton
-          label="Scaling tool"
+          label={t('Scaling tool')}
           aria-pressed={activeGizmo === GizmoType.SCALE && !isSpawnAreaSelected}
           disabled={disableGizmos}
           onClick={handleScaleGizmo}
@@ -141,7 +142,7 @@ export const BevyGizmos = withSdk(({ sdk }) => {
       <div className={styles.snapControl}>
         <ToolGroup className={cx(styles.snap, { [styles.enabled]: isEnabled })}>
           <ToolButton
-            label="Snap to grid"
+            label={t('Snap to grid')}
             aria-pressed={isEnabled}
             onClick={toggle}
           >
@@ -149,7 +150,7 @@ export const BevyGizmos = withSdk(({ sdk }) => {
           </ToolButton>
           <ToolButton
             className={styles.chevron}
-            label="Snap increments"
+            label={t('Snap increments')}
             aria-haspopup="dialog"
             aria-expanded={showPanel}
             hideHint={showPanel}
@@ -165,7 +166,7 @@ export const BevyGizmos = withSdk(({ sdk }) => {
             <Snap gizmo={GizmoType.SCALE} />
           </div>
           <div className="title">
-            <label>Align to world</label>
+            <label>{t('Align to world')}</label>
             <WorldAlignmentIcon
               className="icon"
               onClick={() => setGizmoWorldAligned(!isGizmoWorldAligned)}

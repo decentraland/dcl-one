@@ -7,6 +7,7 @@ import {
   type AssetComposite,
 } from '@dcl/asset-packs';
 
+import { t } from '../../../i18n';
 import { mapAnimationsToStates } from '../../../../components/EntityInspector/AnimatorInspector/utils';
 import { DIRECTORY } from '../../../data-layer/host/fs-utils';
 import { isOutside } from '../../../utils/path-utils';
@@ -47,7 +48,7 @@ export type ConvertedItem = {
 const DATA_NAME = 'data.json';
 const COMPOSITE_NAME = 'composite.json';
 const THUMBNAIL_NAME = 'thumbnail.png';
-const UNREADABLE = 'Its files can’t be read';
+const UNREADABLE = t('Its files can’t be read');
 
 const pathOf = (folder: string, name: string) => `${DIRECTORY.CUSTOM}/${folder}/${name}`;
 
@@ -121,7 +122,7 @@ async function readComposite(
     !Array.isArray(components) ||
     !components.some(({ data }) => Object.keys(data ?? {}).length)
   ) {
-    throw new LevelFilesError('There is nothing in it');
+    throw new LevelFilesError(t('There is nothing in it'));
   }
   return composite as AssetComposite;
 }
@@ -130,7 +131,9 @@ async function readComposite(
 function checkComponents(engine: IEngine, { components }: AssetComposite) {
   const check = (name: string | number) => {
     if (engine.getComponentOrNull(name as string)) return;
-    throw new LevelFilesError(`It uses “${name}”, which this version of the editor doesn’t know`);
+    throw new LevelFilesError(
+      t('It uses “{name}”, which this version of the editor doesn’t know', { name }),
+    );
   };
   for (const { name, data } of components) {
     check(name);
@@ -191,7 +194,7 @@ function checkValues(engine: IEngine, { components }: AssetComposite) {
   for (const { name, data } of components) {
     const count = [...engine.getEntitiesWith(engine.getComponent(name))].length;
     if (count < Object.keys(data).length) {
-      throw new LevelFilesError(`Its “${name}” has a value that the editor can’t read`);
+      throw new LevelFilesError(t('Its “{name}” has a value that the editor can’t read', { name }));
     }
   }
 }

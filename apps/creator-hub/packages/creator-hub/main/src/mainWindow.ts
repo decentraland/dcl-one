@@ -1,12 +1,25 @@
 import { fileURLToPath } from 'node:url';
 import { type BrowserWindow } from 'electron';
+import log from 'electron-log/main';
 
+import type { Locale } from '/shared/types/translation';
+
+import { MAIN_WINDOW_ID } from './main-window-id';
+import { getConfig } from './modules/config';
 import { createWindow, focusWindow, getWindow } from './modules/window';
-
-export const MAIN_WINDOW_ID = 'main';
 
 /** The narrowest the main window may get; the navbar fits from here up. */
 export const MAIN_WINDOW_MIN_WIDTH = 1080;
+
+/** The language the user picked in Settings, if any. The window opens in English when it can't be read. */
+async function getStoredLanguage(): Promise<Locale | undefined> {
+  try {
+    return (await getConfig()).settings.language;
+  } catch (error) {
+    log.warn('[BrowserWindow] Could not read the language setting', error);
+    return undefined;
+  }
+}
 
 async function createMainWindow(id: string) {
   const window = createWindow(id, { minWidth: MAIN_WINDOW_MIN_WIDTH });
@@ -29,6 +42,10 @@ async function createMainWindow(id: string) {
     }
   });
 
+  // Read after the window is registered: a second call made meanwhile must find it, not open another.
+  const language = await getStoredLanguage();
+  const search = language ? new URLSearchParams({ locale: language }).toString() : '';
+
   /**
    * Load the main page of the main window.
    */
@@ -36,7 +53,9 @@ async function createMainWindow(id: string) {
     /**
      * Load from the Vite dev server for development.
      */
-    await window.loadURL(import.meta.env.VITE_DEV_SERVER_URL);
+    const url = new URL(import.meta.env.VITE_DEV_SERVER_URL);
+    url.search = search;
+    await window.loadURL(url.href);
   } else {
     /**
      * Load from the local file system for production and test.
@@ -49,6 +68,7 @@ async function createMainWindow(id: string) {
      */
     await window.loadFile(
       fileURLToPath(new URL('./../../renderer/dist/index.html', import.meta.url)),
+      { search },
     );
   }
 

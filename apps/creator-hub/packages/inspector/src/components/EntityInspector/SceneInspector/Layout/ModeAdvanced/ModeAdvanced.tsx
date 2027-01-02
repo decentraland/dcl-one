@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 
+import { t } from '../../../../../lib/i18n';
 import { Button } from '../../../../Button';
 import { Block } from '../../../../Block';
 import { TextField } from '../../../../ui';
@@ -39,13 +40,13 @@ export function ModeAdvanced({ value, onSubmit, onGoBack }: Props) {
     <Block className="advanced">
       <TextField
         autoSelect
-        label="Custom Coordinates"
+        label={t('Custom Coordinates')}
         value={coords}
         onChange={handleCoordsChange}
       />
       <TextField
         autoSelect
-        label="Origin Point"
+        label={t('Origin Point')}
         value={base}
         onChange={handleBaseParcelChange}
       />
@@ -55,7 +56,7 @@ export function ModeAdvanced({ value, onSubmit, onGoBack }: Props) {
           size="sm"
           onClick={onGoBack}
         >
-          Back
+          {t('Back')}
         </Button>
         <Button
           variant="primary"
@@ -64,7 +65,7 @@ export function ModeAdvanced({ value, onSubmit, onGoBack }: Props) {
           onClick={handleSubmit}
           disabled={disabled}
         >
-          Confirm
+          {t('Confirm')}
         </Button>
       </Block>
     </Block>

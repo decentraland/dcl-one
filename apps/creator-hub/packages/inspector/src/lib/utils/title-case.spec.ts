@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import { titleCaseNode, toTitleCase } from './title-case';
@@ -26,6 +26,21 @@ describe('toTitleCase', () => {
   it('keeps hyphenated and possessive words whole', () => {
     expect(toTitleCase("tips recipient's wallet")).toBe("Tips Recipient's Wallet");
     expect(toTitleCase('left-click action')).toBe('Left-click Action');
+  });
+});
+
+describe('when the editor is not in English', () => {
+  afterEach(() => {
+    vi.doUnmock('../i18n');
+    vi.resetModules();
+  });
+
+  it('should leave a label as its translation has it', async () => {
+    vi.resetModules();
+    vi.doMock('../i18n', () => ({ locale: 'fr' }));
+    const { toTitleCase } = await import('./title-case');
+
+    expect(toTitleCase('Cible de la caméra')).toBe('Cible de la caméra');
   });
 });
 

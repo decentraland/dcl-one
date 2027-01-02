@@ -1,5 +1,6 @@
 import React from 'react';
 import type { Entity } from '@dcl/ecs';
+import { t } from '../../../../lib/i18n';
 import { withSdk, type WithSdkProps } from '../../../../hoc/withSdk';
 import { useEntitiesWith } from '../../../../hooks/sdk/useEntitiesWith';
 import type { Component, EditorComponentsTypes } from '../../../../lib/sdk/components';
@@ -49,16 +50,16 @@ const SmartItemControl: React.FC<WithSdkProps & Props> = ({ sdk, entity }) => {
           onRemove={() => setSmartItems(smartItems.toSpliced(idx, 1))}
         >
           <EntityField
-            label="Smart Item"
+            label={t('Smart Item')}
             components={[Actions] as Component[]}
             value={smartItem.entity}
-            error={isRemoved(smartItem.entity) && 'Smart item was removed'}
+            error={isRemoved(smartItem.entity) && t('Smart item was removed')}
             onChange={e =>
               setSmartItems(smartItems.with(idx, { ...smartItem, entity: Number(e.target.value) }))
             }
           />
           <TextField
-            label="Custom Name"
+            label={t('Custom Name')}
             value={smartItem.customName}
             onBlur={e => {
               if (e.target.value === (smartItem.customName ?? '')) return;
@@ -66,8 +67,8 @@ const SmartItemControl: React.FC<WithSdkProps & Props> = ({ sdk, entity }) => {
             }}
           />
           <Dropdown
-            label="Default Action"
-            placeholder="Default Action"
+            label={t('Default Action')}
+            placeholder={t('Default Action')}
             disabled={!smartItem.entity}
             options={actionOptions(smartItem.entity)}
             value={smartItem.defaultAction}
@@ -85,7 +86,7 @@ const SmartItemControl: React.FC<WithSdkProps & Props> = ({ sdk, entity }) => {
           entitiesWithAction.length === 0 || entitiesWithAction.length === smartItems.length
         }
       >
-        Add Smart Item
+        {t('Add Smart Item')}
       </AddButton>
     </div>
   );

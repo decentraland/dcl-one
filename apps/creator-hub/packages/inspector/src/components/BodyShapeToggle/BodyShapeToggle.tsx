@@ -1,3 +1,4 @@
+import { t } from '../../lib/i18n';
 import { BODY_SHAPE_A, BODY_SHAPE_B, canonicalBodyShape } from '../../lib/logic/wearables';
 import { cx } from '../../lib/utils/cx';
 
@@ -7,8 +8,8 @@ export type BodyShapeOption = { urn: string; label: string; title: string };
 
 /** Body A and Body B, as the Figma `toggle-tabs` label them. */
 export const BODY_SHAPE_OPTIONS: readonly BodyShapeOption[] = [
-  { urn: BODY_SHAPE_A, label: 'A', title: 'Body A' },
-  { urn: BODY_SHAPE_B, label: 'B', title: 'Body B' },
+  { urn: BODY_SHAPE_A, label: 'A', title: t('Body A') },
+  { urn: BODY_SHAPE_B, label: 'B', title: t('Body B') },
 ];
 
 type Props = {
@@ -33,7 +34,7 @@ export function BodyShapeToggle({
     <div
       className={cx(styles.root, className)}
       role="group"
-      aria-label="Body shape"
+      aria-label={t('Body shape')}
     >
       {options.map(option => (
         <button

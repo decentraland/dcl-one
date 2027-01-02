@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { IoListOutline } from 'react-icons/io5';
 
+import { t } from '../../../../lib/i18n';
 import { Container } from '../../../Container';
 import { analytics, Event } from '../../../../lib/logic/analytics';
 import { isValidIdentifier } from '../../../../lib/sdk/operations/validators';
@@ -43,7 +44,7 @@ const CodeVariableRow: React.FC<{ v: BindVariable }> = ({ v }) => {
         {v.name}
       </span>
       <Dropdown
-        aria-label={`Type of ${v.name}`}
+        aria-label={t('Type of {name}', { name: v.name })}
         options={TYPE_OPTIONS}
         value={v.type}
         onChange={e => void retypeStateVariable(v.name, String(e.target.value))}
@@ -51,7 +52,7 @@ const CodeVariableRow: React.FC<{ v: BindVariable }> = ({ v }) => {
       {v.type === 'boolean' ? (
         <CheckboxField
           color="tertiary"
-          aria-label={`Default of ${v.name}`}
+          aria-label={t('Default of {name}', { name: v.name })}
           checked={v.value === true || v.value === 'true'}
           onChange={e =>
             void setStateVariableValue(v.name, 'boolean', e.target.checked ? 'true' : 'false')
@@ -60,10 +61,10 @@ const CodeVariableRow: React.FC<{ v: BindVariable }> = ({ v }) => {
       ) : (
         <TextField
           className="ui-designer-code-variable-default"
-          aria-label={`Default of ${v.name}`}
+          aria-label={t('Default of {name}', { name: v.name })}
           type={v.type === 'number' ? 'number' : 'text'}
           value={local}
-          placeholder="Value"
+          placeholder={t('Value')}
           onChange={e => setLocal(e.target.value)}
           onFocus={() => setFocused(true)}
           onBlur={() => {
@@ -75,8 +76,8 @@ const CodeVariableRow: React.FC<{ v: BindVariable }> = ({ v }) => {
       <button
         type="button"
         className="ui-designer-code-variable-delete ui-designer-icon-btn ui-designer-compact"
-        title={`Delete ${v.name}`}
-        aria-label={`Delete ${v.name}`}
+        title={t('Delete {name}', { name: v.name })}
+        aria-label={t('Delete {name}', { name: v.name })}
         onClick={() => void removeStateVariable(v.name)}
       >
         <TrashIcon />
@@ -95,8 +96,8 @@ const CodeVariablesPanelComponent: React.FC = () => {
     return (
       <EmptyState
         icon={<IoListOutline />}
-        title="No GUI selected"
-        message="Create or select a GUI to declare variables you can bind fields to."
+        title={t('No GUI selected')}
+        message={t('Create or select a GUI to declare variables you can bind fields to.')}
       />
     );
   }
@@ -122,16 +123,16 @@ const CodeVariablesPanelComponent: React.FC = () => {
 
   return (
     <Container
-      label="Variables"
+      label={t('Variables')}
       initialOpen
     >
       <div className="ui-designer-code-variables">
         <div className="ui-designer-code-variables-hint">
-          GUI's data · <code>{filename.split('/').pop()}</code>
+          {t("GUI's data")} · <code>{filename.split('/').pop()}</code>
         </div>
 
         {stateVars.length === 0 && markerVars.length === 0 && importedVars.length === 0 ? (
-          <div className="ui-designer-code-variables-empty">No variables yet.</div>
+          <div className="ui-designer-code-variables-empty">{t('No variables yet.')}</div>
         ) : null}
 
         {stateVars.map(v => (
@@ -145,10 +146,12 @@ const CodeVariablesPanelComponent: React.FC = () => {
           <div
             key={v.name}
             className="ui-designer-code-variable-row is-readonly"
-            title="Declared with a /** @ui-bind */ marker — edit in code"
+            title={t('Declared with a /** @ui-bind */ marker — edit in code')}
           >
             <span className="ui-designer-code-variable-name">{v.name}</span>
-            <em className="ui-designer-code-variable-source">{v.type} · @ui-bind</em>
+            <em className="ui-designer-code-variable-source">
+              {t('{type} · @ui-bind', { type: v.type })}
+            </em>
           </div>
         ))}
 
@@ -156,36 +159,36 @@ const CodeVariablesPanelComponent: React.FC = () => {
           <div
             key={`import:${v.name}`}
             className="ui-designer-code-variable-row is-readonly"
-            title={`Imported from ${v.imported} — edit it there`}
+            title={t('Imported from {imported} — edit it there', { imported: v.imported })}
           >
             <span className="ui-designer-code-variable-name">{v.name}</span>
             <em className="ui-designer-code-variable-source">
-              {v.type} · from {v.imported?.split('/').pop()}
+              {t('{type} · from {file}', { type: v.type, file: v.imported?.split('/').pop() })}
             </em>
           </div>
         ))}
 
         <div className="ui-designer-code-variables-add">
           <TextField
-            aria-label="New variable name"
+            aria-label={t('New variable name')}
             value={name}
-            placeholder="Name"
+            placeholder={t('Name')}
             onChange={e => setName(e.target.value)}
             onKeyDown={e => {
               if (e.key === 'Enter') add();
             }}
           />
           <Dropdown
-            aria-label="New variable type"
+            aria-label={t('New variable type')}
             options={TYPE_OPTIONS}
             value={type}
             onChange={e => setType(String(e.target.value))}
           />
           <TextField
             className="ui-designer-code-variable-default"
-            aria-label="New variable default"
+            aria-label={t('New variable default')}
             value={def}
-            placeholder="Value"
+            placeholder={t('Value')}
             onChange={e => setDef(e.target.value)}
             onKeyDown={e => {
               if (e.key === 'Enter') add();
@@ -194,7 +197,7 @@ const CodeVariablesPanelComponent: React.FC = () => {
           <button
             type="button"
             className="ui-designer-code-add ui-designer-icon-btn"
-            aria-label="Add variable"
+            aria-label={t('Add variable')}
             disabled={!canAdd}
             onClick={add}
           >

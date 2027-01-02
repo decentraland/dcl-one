@@ -7,6 +7,7 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 
+import { t } from '../../lib/i18n';
 import { useSceneSdk } from '../../hooks/sdk/useSceneSdk';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { canOpenDocuments } from '../../lib/data-layer/host';
@@ -69,8 +70,8 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
       if (!missing.length) return;
       void pushNotification(
         'warning',
-        `${name} came without files that My levels lacks`,
-        `It may not look right without ${missing.join(', ')}`,
+        t('{name} came without files that My levels lacks', { name }),
+        t('It may not look right without {files}', { files: missing.join(', ') }),
       );
     },
     [pushNotification],
@@ -104,7 +105,7 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
       areItemsLeft.current = true;
       console.error('Failed to load My levels:', error);
       const description = error instanceof Error ? error.message : undefined;
-      void pushNotification('error', 'My levels could not all be loaded', description);
+      void pushNotification('error', t('My levels could not all be loaded'), description);
     });
   }, [mine, isLoaded, pushNotification]);
 
@@ -145,21 +146,24 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
       const { name, isUpdate, named, missing } = await mine.save(id);
       setCard({ fresh: getMyCard(id), isMineFolded: false });
       const [message, description] = isUpdate
-        ? [`${name} updated in My levels`, 'Other scenes keep theirs until you update them there']
-        : [`${name} saved to My levels`, 'You can place it in all your scenes'];
+        ? [
+            t('{name} updated in My levels', { name }),
+            t('Other scenes keep theirs until you update them there'),
+          ]
+        : [t('{name} saved to My levels', { name }), t('You can place it in all your scenes')];
       void pushNotification('success', message, description);
       if (named.length) {
         void pushNotification(
           'warning',
-          `The code of ${name} names files that stay in this scene`,
-          `It may not work elsewhere without ${named.join(', ')}`,
+          t('The code of {name} names files that stay in this scene', { name }),
+          t('It may not work elsewhere without {files}', { files: named.join(', ') }),
         );
       }
       if (missing.length) {
         void pushNotification(
           'warning',
-          `${name} was saved without files that are missing here`,
-          `It may not look right without ${missing.join(', ')}`,
+          t('{name} was saved without files that are missing here', { name }),
+          t('It may not look right without {files}', { files: missing.join(', ') }),
         );
       }
     };
@@ -171,12 +175,19 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
         run(async () => {
           const bad = findBad(id);
           if (bad) {
-            void pushNotification('warning', `${bad.name} can’t be placed`, bad.reason);
+            void pushNotification(
+              'warning',
+              t('{name} can’t be placed', { name: bad.name }),
+              bad.reason,
+            );
             return;
           }
           if (!scene) return;
           if (documents.getState().active !== null) {
-            void pushNotification('info', `Go back to ${sceneName} to place it`);
+            void pushNotification(
+              'info',
+              t('Go back to {scene} to place it', { scene: sceneName }),
+            );
             return;
           }
           const { isNew, isOther, missing } = await mine.place(id, () =>
@@ -186,14 +197,14 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
           if (isNew) {
             void pushNotification(
               'success',
-              `${getName(id)} is now in ${sceneName}`,
-              'Change it here without touching your other scenes',
+              t('{name} is now in {scene}', { name: getName(id), scene: sceneName }),
+              t('Change it here without touching your other scenes'),
             );
           } else if (isOther) {
             void pushNotification(
               'info',
-              `Placed this scene’s ${session?.getState().levels.get(id)?.name}`,
-              'It is different from the one in My levels',
+              t('Placed this scene’s {name}', { name: session?.getState().levels.get(id)?.name }),
+              t('It is different from the one in My levels'),
             );
           }
           warnOfMissing(getName(id), missing);
@@ -204,7 +215,7 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
           await mine.compare();
           const { isSame } = mine.getState();
           if (!isSame.get(id)) return save(id);
-          void pushNotification('info', `${getName(id)} is already in My levels`);
+          void pushNotification('info', t('{name} is already in My levels', { name: getName(id) }));
         }),
       get: id => setQuestion({ kind: 'get', id }),
       rename: (id, name) =>
@@ -218,13 +229,20 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
           const canUse = await mine.retry(id);
           const bad = findBad(id);
           if (bad) {
-            void pushNotification('warning', `${bad.name} still can’t be used`, bad.reason);
+            void pushNotification(
+              'warning',
+              t('{name} still can’t be used', { name: bad.name }),
+              bad.reason,
+            );
           } else if (canUse && mine.getState().levels.has(id)) {
             setCard({ selected: getMyCard(id), fresh: getMyCard(id) });
-            void pushNotification('success', `${getName(id)} is now in My levels`);
+            void pushNotification(
+              'success',
+              t('{name} is now in My levels', { name: getName(id) }),
+            );
           } else if (canUse && before) {
             setCard({ selected: null });
-            void pushNotification('success', `${before.name} can be used again`);
+            void pushNotification('success', t('{name} can be used again', { name: before.name }));
           }
         }),
       hide: id =>

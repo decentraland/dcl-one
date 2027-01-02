@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo } from 'react';
 import type { Entity } from '@dcl/ecs';
 import { type Action, type ActionType, getJson } from '@dcl/asset-packs';
+import { t } from '../../../../../lib/i18n';
 import { withSdk, type WithSdkProps } from '../../../../../hoc/withSdk';
 import { useComponentInput } from '../../../../../hooks/sdk/useComponentInput';
 import { useHasComponent } from '../../../../../hooks/sdk/useHasComponent';
@@ -116,13 +117,13 @@ export default React.memo(
             <>
               <Block>
                 <ColorField
-                  label="Primary Color"
+                  label={t('Primary Color')}
                   {...getCounterBarInputProps('primaryColor')}
                 />
               </Block>
               <Block>
                 <ColorField
-                  label="Secondary Color"
+                  label={t('Secondary Color')}
                   {...getCounterBarInputProps('secondaryColor')}
                 />
               </Block>

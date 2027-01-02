@@ -9,6 +9,7 @@ import type {
   WearableWithBlobs,
 } from '@dcl/schemas';
 
+import { t } from '../../lib/i18n';
 import { createController } from './controller';
 import { PREVIEW_URL, isPreviewMessage, postToPreview } from './protocol';
 
@@ -176,7 +177,7 @@ export function WearablePreview({
       id={id}
       className={styles.frame}
       src={url}
-      title="Avatar preview"
+      title={t('Avatar preview')}
       allow="autoplay"
     />
   );

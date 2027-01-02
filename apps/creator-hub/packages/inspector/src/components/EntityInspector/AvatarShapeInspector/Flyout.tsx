@@ -2,6 +2,7 @@ import { Children, useEffect, useId, useLayoutEffect, useRef, useState } from 'r
 import type { ReactElement, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
+import { t } from '../../../lib/i18n';
 import { usePopoverDismiss } from '../../ui/usePopoverPosition';
 import { Close, FillNone, Search } from './designIcons';
 
@@ -125,7 +126,7 @@ export function Flyout({
           <button
             type="button"
             className={styles.clear}
-            aria-label="Clear the search"
+            aria-label={t('Clear the search')}
             onClick={() => onSearch('')}
           >
             <Close />
@@ -140,7 +141,7 @@ export function Flyout({
           <span className={styles.noMatchesIcon}>
             <Search />
           </span>
-          No matches for your search
+          {t('No matches for your search')}
         </div>
       ) : (
         <div
@@ -169,7 +170,7 @@ export function FlyoutSection({
   title,
   loading,
   error,
-  empty = 'No results',
+  empty = t('No results'),
   children,
 }: SectionProps) {
   const hasItems = Children.toArray(children).length > 0;
@@ -183,13 +184,13 @@ export function FlyoutSection({
       {hasItems ? (
         <>
           <ul className={styles.tiles}>{children}</ul>
-          {loading && <p className={styles.note}>Loading…</p>}
-          {error && <p className={styles.error}>Could not load these: {error}</p>}
+          {loading && <p className={styles.note}>{t('Loading…')}</p>}
+          {error && <p className={styles.error}>{t('Could not load these: {error}', { error })}</p>}
         </>
       ) : loading ? (
-        <p className={styles.note}>Loading…</p>
+        <p className={styles.note}>{t('Loading…')}</p>
       ) : error ? (
-        <p className={styles.error}>Could not load these: {error}</p>
+        <p className={styles.error}>{t('Could not load these: {error}', { error })}</p>
       ) : (
         <p className={styles.note}>{empty}</p>
       )}
@@ -267,7 +268,7 @@ export function ItemTile({
 
 /** The first choice of a flyout: empty the slot, or bring back its base item. */
 export function NoneTile({
-  label = 'None',
+  label = t('None'),
   selected,
   onClick,
 }: {

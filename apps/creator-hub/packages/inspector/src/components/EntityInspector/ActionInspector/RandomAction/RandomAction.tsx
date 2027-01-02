@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { type ActionPayload, type ActionType } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import { Block } from '../../../Block';
 import { Dropdown, InfoTooltip } from '../../../ui';
@@ -42,7 +43,9 @@ const RandomAction: React.FC<Props> = ({ availableActions, value, onUpdate }: Pr
   const renderActionsInfo = useMemo(
     () => (
       <InfoTooltip
-        text="Lists all the actions that can be randomly selected. A single one of the provided actions will be played each time, each has equal probability."
+        text={t(
+          'Lists all the actions that can be randomly selected. A single one of the provided actions will be played each time, each has equal probability.',
+        )}
         position="top center"
       />
     ),
@@ -53,7 +56,11 @@ const RandomAction: React.FC<Props> = ({ availableActions, value, onUpdate }: Pr
     <div className="RandomActionContainer">
       <Block>
         <Dropdown
-          label={<>Action(s) {renderActionsInfo}</>}
+          label={
+            <>
+              {t('Action(s)')} {renderActionsInfo}
+            </>
+          }
           options={actions}
           value={payload.actions}
           multiple

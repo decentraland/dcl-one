@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState, type ChangeEvent } from 'react';
 import type { Entity } from '@dcl/ecs';
+import { t } from '../../../../../lib/i18n';
 import { withSdk, type WithSdkProps } from '../../../../../hoc/withSdk';
 import { Block } from '../../../../Block';
 import { TextField, Dropdown, ColorField } from '../../../../ui';
@@ -32,7 +33,7 @@ export default React.memo(
     const getFieldError = useCallback(
       (field: 'contract' | 'token') => {
         if (touchedFields[field] && !urnTokens[field]) {
-          return `${field.charAt(0).toUpperCase() + field.slice(1)} is required`;
+          return field === 'contract' ? t('Contract is required') : t('Token is required');
         }
         return undefined;
       },
@@ -58,13 +59,13 @@ export default React.memo(
       <>
         <Dropdown
           options={NETWORKS}
-          label="Network"
+          label={t('Network')}
           value={urnTokens.network}
           onChange={e => handleUrnTokenChange({ network: Number(e.target.value) })}
         />
         <TextField
           type="text"
-          label="NFT Collection Contract"
+          label={t('NFT Collection Contract')}
           value={urnTokens.contract}
           onChange={e => handleUrnTokenChange({ contract: e.target.value.toLowerCase() })}
           onBlur={() => handleFieldBlur('contract')}
@@ -73,20 +74,20 @@ export default React.memo(
         />
         <TextField
           type="text"
-          label="Token ID"
+          label={t('Token ID')}
           value={urnTokens.token}
           onChange={e => handleUrnTokenChange({ token: e.target.value })}
           onBlur={() => handleFieldBlur('token')}
           error={getFieldError('token')}
           autoSelect
         />
-        <Block label="Background Color">
+        <Block label={t('Background Color')}>
           <ColorField
             key={`nft-view-color-${color.value?.toString() ?? ''}`}
             {...color}
           />
         </Block>
-        <Block label="Frame Type">
+        <Block label={t('Frame Type')}>
           <Dropdown
             options={NFT_STYLES}
             {...style}

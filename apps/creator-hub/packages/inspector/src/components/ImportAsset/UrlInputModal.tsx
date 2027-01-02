@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useState } from 'react';
 
+import { t } from '../../lib/i18n';
 import { isValidHttpsUrl } from '../../lib/utils/url';
 import { TextField } from '../ui/TextField';
 import { Message, MessageType } from '../ui/Message';
@@ -35,12 +36,12 @@ export function UrlInputModal({
   const handleChange = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
     const url = event.target.value;
     setUrlValue(url);
-    setError(url && !isValidHttpsUrl(url) ? 'Please enter a valid HTTPS URL' : undefined);
+    setError(url && !isValidHttpsUrl(url) ? t('Please enter a valid HTTPS URL') : undefined);
   }, []);
 
   const handleAccept = useCallback(() => {
     if (!urlValue || !isValidHttpsUrl(urlValue)) {
-      setError('Please enter a valid HTTPS URL');
+      setError(t('Please enter a valid HTTPS URL'));
       return;
     }
     onAccept(urlValue);
@@ -59,7 +60,7 @@ export function UrlInputModal({
       className="Modal--glow"
     >
       <div className="ModalBody ModalBody--message UrlInputModalContent">
-        <h2 className="ModalTitle">Enter URL</h2>
+        <h2 className="ModalTitle">{t('Enter URL')}</h2>
         <TextField
           size="large"
           label="URL"
@@ -82,7 +83,7 @@ export function UrlInputModal({
             size="lg"
             onClick={handleClose}
           >
-            Cancel
+            {t('Cancel')}
           </Button>
           <Button
             variant="primary"
@@ -90,7 +91,7 @@ export function UrlInputModal({
             onClick={handleAccept}
             disabled={!urlValue || !!error}
           >
-            Accept
+            {t('Accept')}
           </Button>
         </div>
       </div>

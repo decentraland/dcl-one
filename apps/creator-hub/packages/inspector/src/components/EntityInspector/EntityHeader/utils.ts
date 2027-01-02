@@ -1,11 +1,13 @@
 import type { ComponentRules, TooltipConfig } from './types';
 
+import { allOf, anyOf, t } from '../../../lib/i18n';
+
 export const getComponentName = (
   componentId: number,
   availableComponents: Array<{ id: number; name: string }>,
 ): string => {
   const component = availableComponents.find(c => c.id === componentId);
-  return component?.name || 'Unknown Component';
+  return component?.name || t('Unknown Component');
 };
 
 export const isDisabled = (
@@ -50,22 +52,14 @@ const formatRequirementMessage = (
     if (Array.isArray(group)) {
       const names = group.map(id => getComponentName(id, availableComponents));
       if (names.length === 1) return names[0];
-      if (names.length === 2) return `either ${names[0]} or ${names[1]}`;
-      return `either ${names.slice(0, -1).join(', ')}, or ${names[names.length - 1]}`;
+      return t('either {components}', { components: anyOf.format(names) });
     }
     return getComponentName(group, availableComponents);
   });
 
-  let message = 'You must have ';
-  if (requirementParts.length === 1) {
-    message += requirementParts[0];
-  } else if (requirementParts.length === 2) {
-    message += `${requirementParts[0]} and ${requirementParts[1]}`;
-  } else {
-    message += `${requirementParts.slice(0, -1).join(', ')}, and ${requirementParts[requirementParts.length - 1]}`;
-  }
-  message += ' to use this component.';
-  return message;
+  return t('You must have {components} to use this component.', {
+    components: allOf.format(requirementParts),
+  });
 };
 
 const formatConflictMessage = (
@@ -79,15 +73,9 @@ const formatConflictMessage = (
     .filter((id: number) => attachedComponents.has(id))
     .map((id: number) => getComponentName(id, availableComponents));
 
-  let message = 'This component cannot be used with ';
-  if (conflictingNames.length === 1) {
-    message += `${conflictingNames[0]}.`;
-  } else if (conflictingNames.length === 2) {
-    message += `${conflictingNames[0]} or ${conflictingNames[1]}.`;
-  } else {
-    message += `${conflictingNames.slice(0, -1).join(', ')}, or ${conflictingNames[conflictingNames.length - 1]}.`;
-  }
-  return message;
+  return t('This component cannot be used with {components}.', {
+    components: anyOf.format(conflictingNames),
+  });
 };
 
 export const getTooltip = (
@@ -100,7 +88,9 @@ export const getTooltip = (
   // If already on entity
   if (attachedComponents.has(componentId)) {
     return {
-      text: 'This component is already added. An entity can only have one copy of each component.',
+      text: t(
+        'This component is already added. An entity can only have one copy of each component.',
+      ),
     };
   }
 

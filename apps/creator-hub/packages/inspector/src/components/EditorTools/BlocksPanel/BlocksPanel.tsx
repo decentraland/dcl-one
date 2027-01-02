@@ -8,6 +8,7 @@ import {
   TbX,
 } from 'react-icons/tb';
 
+import { inSentence, t } from '../../../lib/i18n';
 import { deactivateTool } from '../../../lib/tools/active';
 import type { BlocksMode, BlocksTask } from '../../../lib/tools/blocks/modes';
 import { TASKS, taskOf } from '../../../lib/tools/blocks/modes';
@@ -37,50 +38,51 @@ import styles from './BlocksPanel.module.css';
 const TOOLS: Array<{ task: BlocksTask; label: string; title: string; icon: React.ReactNode }> = [
   {
     task: 'draw',
-    label: 'Draw',
-    title: 'Draw: blocks, stairs, railings and trims',
+    label: t('Draw'),
+    title: t('Draw: blocks, stairs, railings and trims'),
     icon: <TbBox />,
   },
   {
     task: 'shape',
-    label: 'Shape',
-    title: 'Shape: push, pull, slant, cut and bevel a block',
+    label: t('Shape##change the shape of a block'),
+    title: t('Shape: push, pull, slant, cut and bevel a block'),
     icon: <TbArrowsMove />,
   },
   {
     task: 'copy',
-    label: 'Copy',
-    title: 'Copy: repeat and mirror a block',
+    label: t('Copy'),
+    title: t('Copy: repeat and mirror a block'),
     icon: <TbFlipVertical />,
   },
   {
     task: 'paint',
-    label: 'Paint',
-    title: 'Paint: colours and textures',
+    label: t('Paint'),
+    title: t('Paint: colours and textures'),
     icon: <TbBrush />,
   },
   {
     task: 'combine',
-    label: 'Combine',
-    title: 'Combine: cut doors and windows, join blocks',
+    label: t('Combine'),
+    title: t('Combine: cut doors and windows, join blocks'),
     icon: <TbLayersSubtract />,
   },
 ];
 
 /** What the tiles of a task with several modes choose. */
 const MODE_LABELS: Partial<Record<BlocksTask, string>> = {
-  draw: 'Shape to draw',
-  shape: 'Way to edit',
-  copy: 'Way to copy',
+  draw: t('Shape to draw'),
+  shape: t('Way to edit'),
+  copy: t('Way to copy'),
 };
 
 const SHORTCUTS: ShortcutRow[] = [
-  ['1 – 9', 'Pick a tile or a texture'],
-  ['[  ]', 'Smaller, bigger grid'],
-  ['G', 'Snap to the grid, or not'],
-  ['Shift click', 'Pick several'],
-  ['Delete', 'Delete the block'],
-  ['Esc', 'Cancel a shape or a drag'],
+  ['1 – 9', t('Pick a tile or a texture')],
+  ['[  ]', t('Smaller, bigger grid')],
+  ['G', t('Snap to the grid, or not')],
+  [t('Shift click'), t('Pick several')],
+  // untranslated: the name of a key
+  ['Delete', t('Delete the block')],
+  ['Esc', t('Cancel a shape or a drag')],
 ];
 
 /** What the scene uses, of what it may hold, and what each count means. */
@@ -88,11 +90,11 @@ const BudgetList: React.FC<{ counts: ReturnType<typeof budgetOf>['counts'] }> = 
   <div
     className={`${overlay.popover} ${overlay.budget} ${styles.budget}`}
     role="dialog"
-    aria-label="Scene budget"
+    aria-label={t('Scene budget')}
   >
-    <h3 className={overlay.popoverTitle}>Scene budget</h3>
+    <h3 className={overlay.popoverTitle}>{t('Scene budget')}</h3>
     <p className={overlay.status}>
-      What your blocks and scene use, of what a scene of this size may hold.
+      {t('What your blocks and scene use, of what a scene of this size may hold.')}
     </p>
     <dl className={styles.counts}>
       {counts.map(({ key, label, what, used, limit, level }) => (
@@ -153,7 +155,7 @@ export const BlocksPanel: React.FC<Props> = ({ state, perform }) => {
   return (
     <section
       className={overlay.root}
-      aria-label="Blocks"
+      aria-label={t('Blocks')}
       ref={hostRef}
     >
       <CursorLabel
@@ -165,7 +167,7 @@ export const BlocksPanel: React.FC<Props> = ({ state, perform }) => {
         <div
           className={overlay.strip}
           role="toolbar"
-          aria-label="Blocks tools"
+          aria-label={t('Blocks tools')}
           aria-orientation="vertical"
         >
           {TOOLS.map(t => (
@@ -187,8 +189,8 @@ export const BlocksPanel: React.FC<Props> = ({ state, perform }) => {
             aria-hidden="true"
           />
           <StripButton
-            hint="Close (Esc)"
-            label="Close Blocks"
+            hint={t('Close (Esc)')}
+            label={t('Close Blocks')}
             onClick={deactivateTool}
           >
             <TbX />
@@ -211,7 +213,7 @@ export const BlocksPanel: React.FC<Props> = ({ state, perform }) => {
                 className={overlay.saving}
                 role="status"
               >
-                {slow && 'Working…'}
+                {slow && t('Working…')}
               </span>
             </header>
             <previews.Provider value={previews.show}>
@@ -244,7 +246,7 @@ export const BlocksPanel: React.FC<Props> = ({ state, perform }) => {
                       void perform({ type: 'mode', mode: last.current.draw ?? TASKS.draw[0] })
                     }
                   >
-                    <TbBox aria-hidden="true" /> Draw a block
+                    <TbBox aria-hidden="true" /> {t('Draw a block')}
                   </button>
                 </div>
               )}
@@ -272,7 +274,7 @@ export const BlocksPanel: React.FC<Props> = ({ state, perform }) => {
                     : more(
                         !selected.collides,
                         <CheckboxField
-                          label="Players collide with it"
+                          label={t('Players collide with it')}
                           checked={selected.collides}
                           onChange={e => void perform({ type: 'collision', on: e.target.checked })}
                         />,
@@ -304,7 +306,9 @@ export const BlocksPanel: React.FC<Props> = ({ state, perform }) => {
         >
           {!state.supported && (
             <p className={overlay.toast}>
-              This viewport can’t draw live shapes. Switch to the Babylon viewport to edit blocks.
+              {t(
+                'This viewport can’t draw live shapes. Switch to the Babylon viewport to edit blocks.',
+              )}
             </p>
           )}
           {state.error && (
@@ -328,12 +332,14 @@ export const BlocksPanel: React.FC<Props> = ({ state, perform }) => {
         <div className={overlay.bottomRow}>
           {budget && (
             <BudgetGauge
-              hint={`Scene budget: ${budget.worst.label.toLowerCase()} are nearest their limit`}
+              hint={t('Scene budget: {label} are nearest their limit', {
+                label: inSentence(budget.worst.label),
+              })}
               level={budget.worst.level}
               share={budget.worst.share}
               used={budget.worst.used}
               limit={budget.worst.limit}
-              what={budget.worst.label.toLowerCase()}
+              what={inSentence(budget.worst.label)}
               open={budgetOpen}
               onToggle={() => setBudgetOpen(!budgetOpen)}
             />

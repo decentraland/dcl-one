@@ -1,5 +1,6 @@
 import React, { useCallback } from 'react';
 
+import { t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { useAllEntitiesHaveComponent } from '../../../hooks/sdk/useHasComponent';
 import { useMultiComponentInput } from '../../../hooks/sdk/useComponentInput';
@@ -171,12 +172,12 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
 
   return (
     <Container
-      label="Particle System"
+      label={t('Particle System')}
       className="ParticleSystem"
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="Create dynamic visual effects by emitting and animating particles."
+          text={t('Create dynamic visual effects by emitting and animating particles.')}
           type="help"
         />
       }
@@ -185,9 +186,9 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
       <Block
         label={
           <>
-            Active{' '}
+            {t('Active')}{' '}
             <InfoTooltip
-              text="Whether the system is actively emitting new particles."
+              text={t('Whether the system is actively emitting new particles.')}
               type="help"
             />
           </>
@@ -202,9 +203,11 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
         <Dropdown
           label={
             <>
-              Playback{' '}
+              {t('Playback')}{' '}
               <InfoTooltip
-                text="Playing: emitting and simulating. Paused: freeze in place. Stopped: stop and clear all particles."
+                text={t(
+                  'Playing: emitting and simulating. Paused: freeze in place. Stopped: stop and clear all particles.',
+                )}
                 type="help"
               />
             </>
@@ -216,7 +219,7 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
 
       {/* Emitter Shape */}
       <Container
-        label="Emitter Shape"
+        label={t('Emitter Shape')}
         border
         initialOpen
       >
@@ -224,9 +227,11 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
           <Dropdown
             label={
               <>
-                Shape{' '}
+                {t('Shape')}{' '}
                 <InfoTooltip
-                  text="Where particles spawn from. Point: a single position. Sphere/Box: random points inside the volume. Cone: from the base, projected outward along the entity's forward axis."
+                  text={t(
+                    "Where particles spawn from. Point: a single position. Sphere/Box: random points inside the volume. Cone: from the base, projected outward along the entity's forward axis.",
+                  )}
                   type="help"
                 />
               </>
@@ -239,9 +244,9 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
           <Block
             label={
               <>
-                Radius{' '}
+                {t('Radius')}{' '}
                 <InfoTooltip
-                  text="Sphere radius in meters."
+                  text={t('Sphere radius in meters.')}
                   type="help"
                 />
               </>
@@ -259,9 +264,11 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
             <Block
               label={
                 <>
-                  Angle{' '}
+                  {t('Angle')}{' '}
                   <InfoTooltip
-                    text="Half-angle of the cone in degrees. Wider angles spread particles outward."
+                    text={t(
+                      'Half-angle of the cone in degrees. Wider angles spread particles outward.',
+                    )}
                     type="help"
                   />
                 </>
@@ -277,9 +284,9 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
             <Block
               label={
                 <>
-                  Radius{' '}
+                  {t('Radius')}{' '}
                   <InfoTooltip
-                    text="Cone base radius in meters."
+                    text={t('Cone base radius in meters.')}
                     type="help"
                   />
                 </>
@@ -297,9 +304,9 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
           <Block
             label={
               <>
-                Size{' '}
+                {t('Size')}{' '}
                 <InfoTooltip
-                  text="Box dimensions in meters; particles spawn anywhere inside the volume."
+                  text={t('Box dimensions in meters; particles spawn anywhere inside the volume.')}
                   type="help"
                 />
               </>
@@ -329,16 +336,18 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
 
       {/* Emission */}
       <Container
-        label="Emission"
+        label={t('Emission')}
         border
         initialOpen={false}
       >
         <Block
           label={
             <>
-              Rate (particles/sec){' '}
+              {t('Rate (particles/sec)')}{' '}
               <InfoTooltip
-                text="Continuous particles emitted per second. Set 0 to disable continuous emission and rely only on Bursts."
+                text={t(
+                  'Continuous particles emitted per second. Set 0 to disable continuous emission and rely only on Bursts.',
+                )}
                 type="help"
               />
             </>
@@ -353,9 +362,11 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
         <Block
           label={
             <>
-              Max Particles{' '}
+              {t('Max Particles')}{' '}
               <InfoTooltip
-                text="Hard cap on simultaneous live particles. The engine also enforces a per-scene budget of 1000."
+                text={t(
+                  'Hard cap on simultaneous live particles. The engine also enforces a per-scene budget of 1000.',
+                )}
                 type="help"
               />
             </>
@@ -370,9 +381,9 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
         <Block
           label={
             <>
-              Lifetime (sec){' '}
+              {t('Lifetime (sec)')}{' '}
               <InfoTooltip
-                text="How long each particle lives before disappearing."
+                text={t('How long each particle lives before disappearing.')}
                 type="help"
               />
             </>
@@ -387,9 +398,11 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
         <Block
           label={
             <>
-              Loop{' '}
+              {t('Loop')}{' '}
               <InfoTooltip
-                text="When off, the system runs once and stops automatically after all particles have died."
+                text={t(
+                  'When off, the system runs once and stops automatically after all particles have died.',
+                )}
                 type="help"
               />
             </>
@@ -403,9 +416,11 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
         <Block
           label={
             <>
-              Prewarm{' '}
+              {t('Prewarm')}{' '}
               <InfoTooltip
-                text="Simulate one full loop cycle on start, so particles already fill the scene when first seen. Requires Loop = true."
+                text={t(
+                  'Simulate one full loop cycle on start, so particles already fill the scene when first seen. Requires Loop = true.',
+                )}
                 type="help"
               />
             </>
@@ -420,12 +435,14 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
 
       {/* Bursts */}
       <Container
-        label="Bursts"
+        label={t('Bursts')}
         border
         initialOpen={false}
         rightContent={
           <InfoTooltip
-            text="Emit a batch of particles at specific moments instead of (or in addition to) a constant Rate. Useful for explosions, fireworks, or staggered effects."
+            text={t(
+              'Emit a batch of particles at specific moments instead of (or in addition to) a constant Rate. Useful for explosions, fireworks, or staggered effects.',
+            )}
             type="help"
           />
         }
@@ -435,23 +452,25 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
             <Block
               label={
                 <>
-                  {`Burst ${idx + 1}`}{' '}
+                  {t('Burst {number}', { number: idx + 1 })}{' '}
                   <InfoTooltip
-                    text="Time: seconds after playback starts. Count: particles to emit per burst."
+                    text={t(
+                      'Time: seconds after playback starts. Count: particles to emit per burst.',
+                    )}
                     type="help"
                   />
                 </>
               }
             >
               <TextField
-                leftLabel="Time"
+                leftLabel={t('Time')}
                 type="number"
                 value={String(burst.time ?? 0)}
                 onChange={e => handleBurstFieldChange(idx, 'time', e.target.value)}
                 autoSelect
               />
               <TextField
-                leftLabel="Count"
+                leftLabel={t('Count')}
                 type="number"
                 value={String(burst.count ?? 0)}
                 onChange={e => handleBurstFieldChange(idx, 'count', e.target.value)}
@@ -461,23 +480,25 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
             <Block
               label={
                 <>
-                  Cycles &amp; Interval{' '}
+                  {t('Cycles & Interval')}{' '}
                   <InfoTooltip
-                    text="Cycles: number of repeats (0 = infinite). Interval: seconds between cycles."
+                    text={t(
+                      'Cycles: number of repeats (0 = infinite). Interval: seconds between cycles.',
+                    )}
                     type="help"
                   />
                 </>
               }
             >
               <TextField
-                leftLabel="Cycles"
+                leftLabel={t('Cycles')}
                 type="number"
                 value={String(burst.cycles ?? 1)}
                 onChange={e => handleBurstFieldChange(idx, 'cycles', e.target.value)}
                 autoSelect
               />
               <TextField
-                leftLabel="Interval"
+                leftLabel={t('Interval')}
                 type="number"
                 value={String(burst.interval ?? 0.01)}
                 onChange={e => handleBurstFieldChange(idx, 'interval', e.target.value)}
@@ -487,9 +508,11 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
             <Block
               label={
                 <>
-                  Probability{' '}
+                  {t('Probability')}{' '}
                   <InfoTooltip
-                    text="Chance the burst fires each cycle (0–1). Use lower values for randomized, natural-feeling effects."
+                    text={t(
+                      'Chance the burst fires each cycle (0–1). Use lower values for randomized, natural-feeling effects.',
+                    )}
                     type="help"
                   />
                 </>
@@ -505,24 +528,26 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
                 }
               />
             </Block>
-            <AddButton onClick={() => handleRemoveBurst(idx)}>Remove Burst</AddButton>
+            <AddButton onClick={() => handleRemoveBurst(idx)}>{t('Remove Burst')}</AddButton>
           </React.Fragment>
         ))}
-        <AddButton onClick={handleAddBurst}>Add Burst</AddButton>
+        <AddButton onClick={handleAddBurst}>{t('Add Burst')}</AddButton>
       </Container>
 
       {/* Motion */}
       <Container
-        label="Motion"
+        label={t('Motion')}
         border
         initialOpen={false}
       >
         <Block
           label={
             <>
-              Gravity{' '}
+              {t('Gravity')}{' '}
               <InfoTooltip
-                text="Multiplier on scene gravity (-9.81 m/s²). 0 = float in place, negative = rise upward, positive = fall faster."
+                text={t(
+                  'Multiplier on scene gravity (-9.81 m/s²). 0 = float in place, negative = rise upward, positive = fall faster.',
+                )}
                 type="help"
               />
             </>
@@ -537,9 +562,11 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
         <Block
           label={
             <>
-              Additional Force{' '}
+              {t('Additional Force')}{' '}
               <InfoTooltip
-                text="Constant force vector applied to every particle each frame, on top of gravity. Useful for wind or magnetic effects."
+                text={t(
+                  'Constant force vector applied to every particle each frame, on top of gravity. Useful for wind or magnetic effects.',
+                )}
                 type="help"
               />
             </>
@@ -567,22 +594,24 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
         <Block
           label={
             <>
-              Initial Speed{' '}
+              {t('Initial Speed')}{' '}
               <InfoTooltip
-                text="Random launch speed range in m/s. Each particle picks a value between Min and Max at birth."
+                text={t(
+                  'Random launch speed range in m/s. Each particle picks a value between Min and Max at birth.',
+                )}
                 type="help"
               />
             </>
           }
         >
           <TextField
-            leftLabel="Min"
+            leftLabel={t('Min')}
             type="number"
             {...getInputProps('initialVelocitySpeed.start')}
             autoSelect
           />
           <TextField
-            leftLabel="Max"
+            leftLabel={t('Max')}
             type="number"
             {...getInputProps('initialVelocitySpeed.end')}
             autoSelect
@@ -592,9 +621,11 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
           <Dropdown
             label={
               <>
-                Simulation Space{' '}
+                {t('Simulation Space')}{' '}
                 <InfoTooltip
-                  text="Local: particles follow the emitter when it moves. World: particles stay at their spawn position, leaving a trail behind a moving emitter."
+                  text={t(
+                    'Local: particles follow the emitter when it moves. World: particles stay at their spawn position, leaving a trail behind a moving emitter.',
+                  )}
                   type="help"
                 />
               </>
@@ -604,16 +635,18 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
           />
         </Block>
         <Container
-          label="Limit Velocity"
+          label={t('Limit Velocity')}
           border
           initialOpen={false}
         >
           <Block
             label={
               <>
-                Enabled{' '}
+                {t('Enabled')}{' '}
                 <InfoTooltip
-                  text="Caps each particle's max speed. When off, particles aren't speed-limited."
+                  text={t(
+                    "Caps each particle's max speed. When off, particles aren't speed-limited.",
+                  )}
                   type="help"
                 />
               </>
@@ -629,9 +662,9 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
               <Block
                 label={
                   <>
-                    Max Speed{' '}
+                    {t('Max Speed')}{' '}
                     <InfoTooltip
-                      text="Maximum allowed particle speed in m/s."
+                      text={t('Maximum allowed particle speed in m/s.')}
                       type="help"
                     />
                   </>
@@ -646,9 +679,11 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
               <Block
                 label={
                   <>
-                    Dampen{' '}
+                    {t('Dampen')}{' '}
                     <InfoTooltip
-                      text="Fraction of excess velocity removed per frame (0–1). 1 = hard clamp."
+                      text={t(
+                        'Fraction of excess velocity removed per frame (0–1). 1 = hard clamp.',
+                      )}
                       type="help"
                     />
                   </>
@@ -668,12 +703,14 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
 
       {/* Size */}
       <Container
-        label="Size"
+        label={t('Size')}
         border
         initialOpen={false}
         rightContent={
           <InfoTooltip
-            text="Scale relative to the texture's native size (1 = original). The entity Transform's scale does NOT affect particle size."
+            text={t(
+              "Scale relative to the texture's native size (1 = original). The entity Transform's scale does NOT affect particle size.",
+            )}
             type="help"
           />
         }
@@ -681,22 +718,22 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
         <Block
           label={
             <>
-              Initial Size{' '}
+              {t('Initial Size')}{' '}
               <InfoTooltip
-                text="Random size at birth. Each particle picks a value between Min and Max."
+                text={t('Random size at birth. Each particle picks a value between Min and Max.')}
                 type="help"
               />
             </>
           }
         >
           <TextField
-            leftLabel="Min"
+            leftLabel={t('Min')}
             type="number"
             {...getInputProps('initialSize.start')}
             autoSelect
           />
           <TextField
-            leftLabel="Max"
+            leftLabel={t('Max')}
             type="number"
             {...getInputProps('initialSize.end')}
             autoSelect
@@ -705,22 +742,24 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
         <Block
           label={
             <>
-              Size Over Time{' '}
+              {t('Size Over Time')}{' '}
               <InfoTooltip
-                text="Random size at the end of the particle's lifetime. Each particle picks a value between Min and Max, then lerps from its Initial Size to this value."
+                text={t(
+                  "Random size at the end of the particle's lifetime. Each particle picks a value between Min and Max, then lerps from its Initial Size to this value.",
+                )}
                 type="help"
               />
             </>
           }
         >
           <TextField
-            leftLabel="Min"
+            leftLabel={t('Min')}
             type="number"
             {...getInputProps('sizeOverTime.start')}
             autoSelect
           />
           <TextField
-            leftLabel="Max"
+            leftLabel={t('Max')}
             type="number"
             {...getInputProps('sizeOverTime.end')}
             autoSelect
@@ -730,12 +769,12 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
 
       {/* Rotation */}
       <Container
-        label="Rotation"
+        label={t('Rotation')}
         border
         initialOpen={false}
         rightContent={
           <InfoTooltip
-            text="How particles are oriented and how they spin around their own axes."
+            text={t('How particles are oriented and how they spin around their own axes.')}
             type="help"
           />
         }
@@ -743,9 +782,11 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
         <Block
           label={
             <>
-              Billboard{' '}
+              {t('Billboard')}{' '}
               <InfoTooltip
-                text="When on, each particle always faces the camera: Z rotation spins it in place and X/Y tilt it. Turn off for particles that should tumble freely in 3D."
+                text={t(
+                  'When on, each particle always faces the camera: Z rotation spins it in place and X/Y tilt it. Turn off for particles that should tumble freely in 3D.',
+                )}
                 type="help"
               />
             </>
@@ -759,9 +800,11 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
         <Block
           label={
             <>
-              Face Travel Direction{' '}
+              {t('Face Travel Direction')}{' '}
               <InfoTooltip
-                text="Each particle starts out pointing along its direction of movement, like an arrow or asteroid. Initial Rotation and Rotation Over Time still apply on top of that alignment."
+                text={t(
+                  'Each particle starts out pointing along its direction of movement, like an arrow or asteroid. Initial Rotation and Rotation Over Time still apply on top of that alignment.',
+                )}
                 type="help"
               />
             </>
@@ -775,9 +818,9 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
         <Block
           label={
             <>
-              Initial Rotation (deg){' '}
+              {t('Initial Rotation (deg)')}{' '}
               <InfoTooltip
-                text="Rotation of each particle at birth, in degrees per axis."
+                text={t('Rotation of each particle at birth, in degrees per axis.')}
                 type="help"
               />
             </>
@@ -805,9 +848,11 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
         <Block
           label={
             <>
-              Rotation Over Time (deg/sec){' '}
+              {t('Rotation Over Time (deg/sec)')}{' '}
               <InfoTooltip
-                text="Angular velocity per axis in degrees per second. Values are limited to ±180 per axis by the underlying rotation encoding."
+                text={t(
+                  'Angular velocity per axis in degrees per second. Values are limited to ±180 per axis by the underlying rotation encoding.',
+                )}
                 type="help"
               />
             </>
@@ -836,20 +881,22 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
 
       {/* Color */}
       <Container
-        label="Color"
+        label={t('Color')}
         border
         initialOpen={false}
         rightContent={
           <InfoTooltip
-            text="Each particle picks a random Initial Color (between Start and End) at birth and a random Final Color (between Start and End) at death, then lerps between them over its lifetime. Set the Final Color alpha to 0 to fade out."
+            text={t(
+              'Each particle picks a random Initial Color (between Start and End) at birth and a random Final Color (between Start and End) at death, then lerps between them over its lifetime. Set the Final Color alpha to 0 to fade out.',
+            )}
             type="help"
           />
         }
       >
-        <Block label="Initial Color Start">
+        <Block label={t('Initial Color Start')}>
           <ColorField {...getInputProps('initialColor.startColor')} />
         </Block>
-        <Block label="Alpha">
+        <Block label={t('Alpha')}>
           <RangeField
             min={0}
             max={1}
@@ -857,10 +904,10 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
             {...getInputProps('initialColor.startAlpha')}
           />
         </Block>
-        <Block label="Initial Color End">
+        <Block label={t('Initial Color End')}>
           <ColorField {...getInputProps('initialColor.endColor')} />
         </Block>
-        <Block label="Alpha">
+        <Block label={t('Alpha')}>
           <RangeField
             min={0}
             max={1}
@@ -868,10 +915,10 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
             {...getInputProps('initialColor.endAlpha')}
           />
         </Block>
-        <Block label="Final Color Start">
+        <Block label={t('Final Color Start')}>
           <ColorField {...getInputProps('colorOverTime.startColor')} />
         </Block>
-        <Block label="Alpha">
+        <Block label={t('Alpha')}>
           <RangeField
             min={0}
             max={1}
@@ -879,10 +926,10 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
             {...getInputProps('colorOverTime.startAlpha')}
           />
         </Block>
-        <Block label="Final Color End">
+        <Block label={t('Final Color End')}>
           <ColorField {...getInputProps('colorOverTime.endColor')} />
         </Block>
-        <Block label="Alpha">
+        <Block label={t('Alpha')}>
           <RangeField
             min={0}
             max={1}
@@ -894,16 +941,16 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
 
       {/* Rendering */}
       <Container
-        label="Rendering"
+        label={t('Rendering')}
         border
         initialOpen={false}
       >
         <Block
           label={
             <>
-              Use Texture{' '}
+              {t('Use Texture')}{' '}
               <InfoTooltip
-                text="Particles render as plain white squares unless a texture is supplied."
+                text={t('Particles render as plain white squares unless a texture is supplied.')}
                 type="help"
               />
             </>
@@ -916,10 +963,10 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
         </Block>
         {!!textureEnabled.value && (
           <>
-            <Block label="Texture Path">
+            <Block label={t('Texture Path')}>
               <FileUploadField
                 {...textureSrc}
-                label="Path"
+                label={t('Path')}
                 accept={ACCEPTED_FILE_TYPES['image']}
                 options={imageOptions}
                 onDrop={handleTextureDrop}
@@ -933,9 +980,11 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
               <Dropdown
                 label={
                   <>
-                    Wrap Mode{' '}
+                    {t('Wrap Mode')}{' '}
                     <InfoTooltip
-                      text="How the texture behaves outside the 0–1 UV range. Clamp (default): stretch edge pixels. Repeat: tile. Mirror: tile with alternating flips."
+                      text={t(
+                        'How the texture behaves outside the 0–1 UV range. Clamp (default): stretch edge pixels. Repeat: tile. Mirror: tile with alternating flips.',
+                      )}
                       type="help"
                     />
                   </>
@@ -947,9 +996,11 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
               <Dropdown
                 label={
                   <>
-                    Filter Mode{' '}
+                    {t('Filter Mode')}{' '}
                     <InfoTooltip
-                      text="Texture sampling. Bilinear (default): smooth. Point: pixelated (good for pixel art). Trilinear: smooth across mipmap levels."
+                      text={t(
+                        'Texture sampling. Bilinear (default): smooth. Point: pixelated (good for pixel art). Trilinear: smooth across mipmap levels.',
+                      )}
                       type="help"
                     />
                   </>
@@ -965,9 +1016,11 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
           <Dropdown
             label={
               <>
-                Blend Mode{' '}
+                {t('Blend Mode')}{' '}
                 <InfoTooltip
-                  text="Alpha: standard transparency. Additive: brightens what's behind (good for fire, glows). Multiply: darkens what's behind."
+                  text={t(
+                    "Alpha: standard transparency. Additive: brightens what's behind (good for fire, glows). Multiply: darkens what's behind.",
+                  )}
                   type="help"
                 />
               </>
@@ -980,12 +1033,14 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
 
       {/* Sprite Sheet */}
       <Container
-        label="Sprite Sheet"
+        label={t('Sprite Sheet')}
         border
         initialOpen={false}
         rightContent={
           <InfoTooltip
-            text="Animate particles by treating the texture as a grid of frames played back in sequence."
+            text={t(
+              'Animate particles by treating the texture as a grid of frames played back in sequence.',
+            )}
             type="help"
           />
         }
@@ -993,9 +1048,9 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
         <Block
           label={
             <>
-              Enabled{' '}
+              {t('Enabled')}{' '}
               <InfoTooltip
-                text="When off, the texture renders as a single static image."
+                text={t('When off, the texture renders as a single static image.')}
                 type="help"
               />
             </>
@@ -1008,21 +1063,21 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
         </Block>
         {!!spriteSheetEnabled.value && (
           <>
-            <Block label="Tiles X">
+            <Block label={t('Tiles X')}>
               <TextField
                 type="number"
                 {...getInputProps('spriteSheet.tilesX')}
                 autoSelect
               />
             </Block>
-            <Block label="Tiles Y">
+            <Block label={t('Tiles Y')}>
               <TextField
                 type="number"
                 {...getInputProps('spriteSheet.tilesY')}
                 autoSelect
               />
             </Block>
-            <Block label="Frames Per Second">
+            <Block label={t('Frames Per Second')}>
               <TextField
                 type="number"
                 {...getInputProps('spriteSheet.framesPerSecond')}

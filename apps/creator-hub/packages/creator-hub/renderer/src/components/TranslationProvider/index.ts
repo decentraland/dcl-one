@@ -1,2 +1,1 @@
-import { TranslationProvider } from './component';
-export { TranslationProvider };
+export { RemountOnLocaleChange, TranslationProvider } from './component';

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useState } from 'react';
 import { VscCode as CodeIcon } from 'react-icons/vsc';
 
+import { t } from '../../../../lib/i18n';
 import { Modal } from '../../../Modal';
 import { TextField } from '../../../ui';
 import { Button } from '../../../Button';
@@ -53,15 +54,17 @@ export const CreateScriptModal: React.FC<Props> = ({ isOpen, onClose, onCreate, 
       overlayClassName="CreateScriptModalOverlay"
     >
       <div className="CreateScriptModalContent">
-        <h2 className="title">Create New Script</h2>
-        <p className="subtitle">A new Script will be placed inside your Scene Assets folder.</p>
+        <h2 className="title">{t('Create New Script')}</h2>
+        <p className="subtitle">
+          {t('A new Script will be placed inside your Scene Assets folder.')}
+        </p>
 
         <div className="script-preview">
           <label
             className="label"
             htmlFor={inputId}
           >
-            Script File
+            {t('Script File')}
           </label>
           <div className="icon-container">
             <CodeIcon size={64} />
@@ -91,7 +94,7 @@ export const CreateScriptModal: React.FC<Props> = ({ isOpen, onClose, onCreate, 
             className="cancel-button"
             onClick={handleClose}
           >
-            CANCEL
+            {t('CANCEL')}
           </Button>
           <Button
             variant="secondary"
@@ -100,7 +103,7 @@ export const CreateScriptModal: React.FC<Props> = ({ isOpen, onClose, onCreate, 
             onClick={handleCreate}
             disabled={!scriptName.trim() || !!error}
           >
-            CREATE
+            {t('CREATE')}
           </Button>
         </div>
       </div>

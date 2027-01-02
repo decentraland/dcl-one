@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 
+import { t } from '../lib/i18n';
 import { transformBase64ResourceToBinary, withAssetDir } from '../lib/data-layer/host/fs-utils';
 import { importAsset, saveThumbnail } from '../redux/data-layer';
 import { useAppDispatch, useAppSelector } from '../redux/hooks';
@@ -57,8 +58,14 @@ async function withFittingTextures(
 function resizeFailedMessage(names: string[]) {
   const list = names.join(', ');
   return names.length === 1
-    ? `Could not resize the textures of ${list}, so it was imported with its textures as they were.`
-    : `Could not resize the textures of ${list}, so they were imported with their textures as they were.`;
+    ? t(
+        'Could not resize the textures of {list}, so it was imported with its textures as they were.',
+        { list },
+      )
+    : t(
+        'Could not resize the textures of {list}, so they were imported with their textures as they were.',
+        { list },
+      );
 }
 
 export interface UseAssetImportOptions {
@@ -230,7 +237,7 @@ export function useAssetImport(options: UseAssetImportOptions = {}): UseAssetImp
 
         onImportComplete?.(importedPaths);
       } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : 'Failed to import assets';
+        const errorMessage = error instanceof Error ? error.message : t('Failed to import assets');
         setImportError(errorMessage);
         onImportError?.(error instanceof Error ? error : new Error(errorMessage));
       } finally {

@@ -1,3 +1,5 @@
+import { getFormatLocale } from '/@/modules/store/translation/utils';
+
 /**
  * Shared chart palette and chrome.
  *
@@ -38,13 +40,15 @@ export const SETTLING_SERIES_ID = 'settling';
 export const seriesPaint = (gradientId?: string) =>
   gradientId ? `url(#${gradientId})` : SERIES_COLOR;
 
-/** Axis ticks read "Mar 16"; tooltips spell the year out. */
-export const tickDateFormat = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
-export const tooltipDateFormat = new Intl.DateTimeFormat('en-US', {
-  month: 'short',
-  day: 'numeric',
-  year: 'numeric',
-});
+/** Axis ticks read "Mar 16" in English; tooltips spell the year out. */
+export const formatTickDate = (date: Date | number) =>
+  new Intl.DateTimeFormat(getFormatLocale(), { month: 'short', day: 'numeric' }).format(date);
+export const formatTooltipDate = (date: Date | number) =>
+  new Intl.DateTimeFormat(getFormatLocale(), {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(date);
 
 /** One tick per fortnight, as explicit dates. */
 export const fortnightlyTicks = (dates: number[]) =>

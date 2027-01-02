@@ -1,5 +1,6 @@
 import React, { useCallback } from 'react';
 import type { Color3 } from '@dcl/ecs-math';
+import { t } from '../../../../lib/i18n';
 import { Block } from '../../../Block';
 import { CheckboxField, ColorField, TextField, InfoTooltip } from '../../../ui';
 import { toHex, toColor3 } from '../../../ui/ColorField/utils';
@@ -36,7 +37,7 @@ const LightsModifyAction: React.FC<Props> = ({ value, onUpdate }) => {
       <div className="row">
         <div className="field inline">
           <CheckboxField
-            label="Active"
+            label={t('Active')}
             checked={value.active ?? true}
             onChange={handleChangeActive}
           />
@@ -45,7 +46,7 @@ const LightsModifyAction: React.FC<Props> = ({ value, onUpdate }) => {
       <div className="row">
         <div className="field">
           <ColorField
-            label="Color"
+            label={t('Color')}
             value={toHex(value.color as Color3)}
             onChange={handleChangeColor}
           />
@@ -56,9 +57,11 @@ const LightsModifyAction: React.FC<Props> = ({ value, onUpdate }) => {
           <TextField
             label={
               <>
-                Intensity{' '}
+                {t('Intensity')}{' '}
                 <InfoTooltip
-                  text="The brightness of the light. Higher values produce brighter light. Typical range: 1000-50000. Default: 16000."
+                  text={t(
+                    'The brightness of the light. Higher values produce brighter light. Typical range: 1000-50000. Default: 16000.',
+                  )}
                   position="top center"
                 />
               </>

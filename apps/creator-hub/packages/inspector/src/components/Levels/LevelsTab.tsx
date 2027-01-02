@@ -3,6 +3,7 @@ import { useDrop } from 'react-dnd';
 import type { Entity } from '@dcl/ecs';
 import { GeneralAdd } from '@dcl/one-ui';
 
+import { t } from '../../lib/i18n';
 import { useSdk } from '../../hooks/sdk/useSdk';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { canRearrange, countCopies, findCreateProblem } from '../../lib/sdk/levels';
@@ -55,8 +56,8 @@ function DropTile({ isSmall }: { isSmall?: boolean }) {
         if (selection) return levels?.startCreating(selection);
         void pushNotification(
           'info',
-          'Select entities in the scene first',
-          'Then drop them here, or right-click them',
+          t('Select entities in the scene first'),
+          t('Then drop them here, or right-click them'),
         );
       }}
     >
@@ -64,7 +65,7 @@ function DropTile({ isSmall }: { isSmall?: boolean }) {
         size={isSmall ? 12 : 20}
         aria-hidden
       />
-      Drop entities here to create one
+      {t('Drop entities here to create one')}
     </button>
   );
 }
@@ -99,22 +100,25 @@ export function LevelsTab() {
   if (!state?.isLoaded) return null;
 
   const problems = [
-    ...state.problems.map(({ path, message }) => `${path} can’t be used: ${message}.`),
+    ...state.problems.map(({ path, message }) =>
+      t('{path} can’t be used: {message}.', { path, message: t(message) }),
+    ),
     ...sorted
       .filter(({ id }) => state.loops.has(id))
-      .map(({ name }) => `“${name}” contains itself, so its copies don’t follow it.`),
+      .map(({ name }) => t('“{name}” contains itself, so its copies don’t follow it.', { name })),
     ...sorted
       .filter(({ id }) => state.skipped.has(id))
-      .map(
-        ({ name }) =>
-          `“${name}” has copies that would get too many parts at once. Update them one by one.`,
+      .map(({ name }) =>
+        t('“{name}” has copies that would get too many parts at once. Update them one by one.', {
+          name,
+        }),
       ),
   ];
 
   const cards = (
     <ul
       className={styles.cards}
-      aria-label="This scene"
+      aria-label={t('This scene')}
     >
       {visible.map(({ id, name }) => {
         const count = countCopies(overview, id);
@@ -123,7 +127,7 @@ export function LevelsTab() {
             key={id}
             id={id}
             name={name}
-            usage={count ? `${count} in scene` : 'Not placed yet'}
+            usage={count ? t('{count} in scene', { count }) : t('Not placed yet')}
           />
         );
       })}
@@ -134,8 +138,9 @@ export function LevelsTab() {
       )}
       {sorted.length === 0 && !term && (
         <li className={styles.intro}>
-          Group a gate, an enemy or a whole room once and place it many times. Edit the original,
-          and every copy follows.
+          {t(
+            'Group a gate, an enemy or a whole room once and place it many times. Edit the original, and every copy follows.',
+          )}
         </li>
       )}
     </ul>
@@ -146,19 +151,19 @@ export function LevelsTab() {
       <div className={cx('Assets-toolbar', styles.toolbar)}>
         <AssetSearchField
           value={search}
-          placeholder="Search levels"
+          placeholder={t('Search levels')}
           onChange={setSearch}
         />
         <SmallButton
           disabled={!selection}
-          title={selection ? undefined : 'Select the entities to make one of'}
+          title={selection ? undefined : t('Select the entities to make one of')}
           onClick={() => selection && levels?.startCreating(selection)}
         >
           <GeneralAdd
             size={12}
             aria-hidden
           />
-          New from selection
+          {t('New from selection')}
         </SmallButton>
         {hasOnlyShared && <DropTile isSmall />}
       </div>
@@ -171,7 +176,7 @@ export function LevelsTab() {
         </Alert>
       ))}
       {term && !hasMatch ? (
-        <p className={styles.empty}>No levels match your search.</p>
+        <p className={styles.empty}>{t('No levels match your search.')}</p>
       ) : (
         <div
           className={styles.sections}
@@ -185,7 +190,7 @@ export function LevelsTab() {
             <>
               {!hasOnlyShared && (
                 <Section
-                  title="This scene"
+                  title={t('This scene')}
                   count={visible.length}
                   isFolded={levels.card.isSceneFolded}
                   onFold={isSceneFolded => levels.setCard({ isSceneFolded })}

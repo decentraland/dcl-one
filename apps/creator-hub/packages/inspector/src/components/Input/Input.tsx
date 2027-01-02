@@ -4,7 +4,9 @@ import type { PropTypes } from './types';
 
 import './Input.css';
 
+// untranslated: names of keyboard events
 const submittingKeys = new Set(['Enter']);
+// untranslated: names of keyboard events
 const cancelingKeys = new Set(['Escape', 'Tab']);
 const dismissableTargets = new Set(['menu', 'menuitem']);
 

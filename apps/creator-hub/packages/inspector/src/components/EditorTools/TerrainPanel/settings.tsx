@@ -1,5 +1,6 @@
 import React from 'react';
 
+import { t } from '../../../lib/i18n';
 import { Button } from '../../Button';
 import { CheckboxField } from '../../ui';
 import type { MeshDetail } from '../../../lib/tools/terrain/codec';
@@ -9,16 +10,16 @@ import type { Props } from './controls';
 import styles from './TerrainPanel.module.css';
 
 const DETAILS: { value: MeshDetail; label: string; hint: string }[] = [
-  { value: 'exact', label: 'Exact', hint: 'Every grid point: most triangles' },
+  { value: 'exact', label: t('Exact'), hint: t('Every grid point: most triangles') },
   {
     value: 'balanced',
-    label: 'Balanced',
-    hint: 'Within 2 cm of the heights; soft paint borders in 0.5 m steps',
+    label: t('Balanced'),
+    hint: t('Within 2 cm of the heights; soft paint borders in 0.5 m steps'),
   },
   {
     value: 'light',
-    label: 'Light',
-    hint: 'Within 6 cm; soft paint borders in 1 m steps: fewest triangles',
+    label: t('Light'),
+    hint: t('Within 6 cm; soft paint borders in 1 m steps: fewest triangles'),
   },
 ];
 
@@ -26,7 +27,7 @@ const DETAILS: { value: MeshDetail; label: string; hint: string }[] = [
 export const Settings: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
   <section className={`${styles.section} ${styles.settings}`}>
     <CheckboxField
-      label="Keep the scene's outer edge at ground level"
+      label={t("Keep the scene's outer edge at ground level")}
       checked={state.edges.lock}
       disabled={busy}
       onChange={e =>
@@ -35,7 +36,7 @@ export const Settings: React.FC<Props & { busy: boolean }> = ({ state, perform, 
     />
     {state.edges.lock && (
       <CommitRange
-        label="Edge slope width (m)"
+        label={t('Edge slope width (m)')}
         min={0}
         max={8}
         step={0.5}
@@ -44,27 +45,27 @@ export const Settings: React.FC<Props & { busy: boolean }> = ({ state, perform, 
         onCommit={falloff => void perform({ type: 'setEdges', edges: { ...state.edges, falloff } })}
       />
     )}
-    <span className={styles.label}>Mesh detail</span>
+    <span className={styles.label}>{t('Mesh detail')}</span>
     <Segmented
-      label="Mesh detail"
+      label={t('Mesh detail')}
       value={state.meshDetail}
       options={DETAILS}
       disabled={busy}
       onChange={detail => void perform({ type: 'setMeshDetail', detail })}
     />
-    <span className={styles.label}>Grid</span>
+    <span className={styles.label}>{t('Grid')}</span>
     <Segmented
-      label="Grid size"
+      label={t('Grid size')}
       value={String(state.cellSize) as '0.5' | '0.25'}
       options={[
-        { value: '0.5', label: '0.5 m', hint: 'Coarser: smaller files' },
-        { value: '0.25', label: '0.25 m', hint: 'Finer detail for sculpting and paint' },
+        { value: '0.5', label: '0.5 m', hint: t('Coarser: smaller files') },
+        { value: '0.25', label: '0.25 m', hint: t('Finer detail for sculpting and paint') },
       ]}
       disabled={busy}
       onChange={size => void perform({ type: 'setCellSize', cellSize: Number(size) as 0.5 | 0.25 })}
     />
     <CheckboxField
-      label="Texture cliffs from the side"
+      label={t('Texture cliffs from the side')}
       checked={state.cliffProjection}
       disabled={busy}
       onChange={e =>
@@ -72,20 +73,24 @@ export const Settings: React.FC<Props & { busy: boolean }> = ({ state, perform, 
       }
     />
     <p className={styles.hint}>
-      Steep faces take their texture from the side instead of stretching it from above.
+      {t('Steep faces take their texture from the side instead of stretching it from above.')}
     </p>
     <CheckboxField
-      label="Break up texture repeats"
+      label={t('Break up texture repeats')}
       checked={state.breakUpRepeats}
       disabled={busy}
       onChange={e => void perform({ type: 'setLook', patch: { breakUpRepeats: e.target.checked } })}
     />
     <p className={styles.hint}>
-      Turns and shifts the texture in large patches so the same tile doesn't line up across a slope.
+      {t(
+        "Turns and shifts the texture in large patches so the same tile doesn't line up across a slope.",
+      )}
     </p>
     <p className={styles.hint}>
-      Highest point allowed: {state.maxHeight.toFixed(1)} m. Changing the grid resamples the ground
-      (one undo step).
+      {t(
+        'Highest point allowed: {maxHeight} m. Changing the grid resamples the ground (one undo step).',
+        { maxHeight: state.maxHeight.toFixed(1) },
+      )}
     </p>
     <Button
       variant="outline"
@@ -93,7 +98,7 @@ export const Settings: React.FC<Props & { busy: boolean }> = ({ state, perform, 
       disabled={busy}
       onClick={() => void perform({ type: 'remove' })}
     >
-      Remove terrain
+      {t('Remove terrain')}
     </Button>
   </section>
 );

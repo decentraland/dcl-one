@@ -45,7 +45,7 @@ const EMPTY_IMAGE = { texture: { tex: { $case: 'texture', texture: { src: '' } }
 // The field reads `.dclignore` from the store to flag a file left out of the published scene.
 const store = configureStore({ reducer: { app: appReducer, ui: uiReducer } });
 
-const REFUSED = "model.glb can't be used here. Use PNG, JPG or JPEG files.";
+const REFUSED = "model.glb can't be used here. Use PNG, JPG, or JPEG files.";
 
 function Row({ entity }: { entity: number }) {
   return (

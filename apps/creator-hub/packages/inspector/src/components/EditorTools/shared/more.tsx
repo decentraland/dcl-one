@@ -3,9 +3,11 @@ import { TbChevronDown } from 'react-icons/tb';
 
 import styles from './Overlay.module.css';
 
+import { t } from '../../../lib/i18n';
+
 /** The accessible name of a tool's "More settings" row: it says when a closed one hides a change. */
 export const moreSettingsName = (changedOutOfSight: boolean) =>
-  changedOutOfSight ? 'More settings, some changed' : 'More settings';
+  changedOutOfSight ? t('More settings, some changed') : t('More settings');
 
 /** Which tools' further settings are open, kept while the inspector runs. */
 export const openSections = new Set<string>();
@@ -39,7 +41,7 @@ export const MoreSection: React.FC<{
           if (!e.repeat) onToggle();
         }}
       >
-        <span>More settings</span>
+        <span>{t('More settings')}</span>
         {changed && !open && (
           <span
             className={styles.changedDot}
@@ -56,7 +58,7 @@ export const MoreSection: React.FC<{
           id={id}
           className={styles.moreBody}
           role="group"
-          aria-label="More settings"
+          aria-label={t('More settings')}
         >
           {children}
         </div>

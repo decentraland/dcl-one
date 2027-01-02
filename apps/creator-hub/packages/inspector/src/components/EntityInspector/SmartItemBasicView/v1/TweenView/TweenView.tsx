@@ -1,6 +1,7 @@
 import React, { useEffect, useCallback, useMemo } from 'react';
 import { type Entity, type PBTween, TweenLoop } from '@dcl/ecs';
 import { type Action, type ActionPayload, type ActionType, getJson } from '@dcl/asset-packs';
+import { t } from '../../../../../lib/i18n';
 import { type WithSdkProps, withSdk } from '../../../../../hoc/withSdk';
 import { useArrayState } from '../../../../../hooks/useArrayState';
 import { useComponentValue } from '../../../../../hooks/sdk/useComponentValue';
@@ -189,7 +190,7 @@ export default React.memo(
         <Block>
           <RangeField
             step="0.1"
-            label={isHorizontal ? 'Distance' : 'Height'}
+            label={isHorizontal ? t('Distance') : t('Height')}
             value={distance}
             onChange={handleTweenChangeDistance}
           />
@@ -197,19 +198,19 @@ export default React.memo(
         <Block>
           <RangeField
             step="1"
-            label="Duration"
+            label={t('Duration')}
             value={duration / 1000}
             onChange={handleTweenChangeDuration}
           />
         </Block>
         <Block>
           <CheckboxField
-            label="Auto Start"
+            label={t('Auto Start')}
             checked={isPlaying}
             onChange={handleTweenChangeAutoStart}
           />
           <CheckboxField
-            label="Loop"
+            label={t('Loop')}
             checked={isLooping}
             onChange={handleTweenChangeLoop}
           />

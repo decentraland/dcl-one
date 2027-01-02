@@ -2,10 +2,11 @@ import React from 'react';
 import type { Entity } from '@dcl/ecs';
 import { EditorNodeTypePrefab } from '@dcl/one-ui';
 
+import { t } from '../../lib/i18n';
 import { useSceneSdk } from '../../hooks/sdk/useSceneSdk';
 import { countCopies } from '../../lib/sdk/levels';
 import { useLevels } from './context';
-import { countOf } from './labels';
+
 import { LevelPicture } from './LevelPicture';
 import { useSceneOverview } from './useOverview';
 import { useSceneName } from './useSceneName';
@@ -52,7 +53,7 @@ export function OriginalNote() {
   return (
     <section
       className={styles.original}
-      aria-label="Level"
+      aria-label={t('Level')}
     >
       <h2 className={styles.name}>
         <EditorNodeTypePrefab
@@ -65,12 +66,15 @@ export function OriginalNote() {
         id={id}
         className={styles.picture}
       />
-      <p>This is the original. Pick a part to change it, then save to update every copy.</p>
+      <p>{t('This is the original. Pick a part to change it, then save to update every copy.')}</p>
       <h3 className={styles.title}>
-        Copies in {sceneName} ({countCopies(overview, id)})
+        {t('Copies in {sceneName} ({overview})', {
+          sceneName,
+          overview: countCopies(overview, id),
+        })}
       </h3>
       {copies.length + inside.length === 0 ? (
-        <p>None yet. Drag its card into the scene to place one.</p>
+        <p>{t('None yet. Drag its card into the scene to place one.')}</p>
       ) : (
         <ul className={styles.copies}>
           {copies.slice(0, MAX_ROWS).map(({ top, link }) => (
@@ -79,7 +83,9 @@ export function OriginalNote() {
               label={getName(top)}
               note={
                 link.overrides.length
-                  ? `keeps ${countOf(link.overrides.length, 'change')}`
+                  ? t('keeps {count, plural, one {# change} other {# changes}}', {
+                      count: link.overrides.length,
+                    })
                   : undefined
               }
               onClick={() => void levels.actions.goTo(top)}
@@ -87,14 +93,18 @@ export function OriginalNote() {
           ))}
           {copies.length > MAX_ROWS && (
             <Row
-              label={`${copies.length - MAX_ROWS} more`}
+              label={t('{count} more', { count: copies.length - MAX_ROWS })}
               onClick={() => void levels.actions.selectAll(id, { inScene: true })}
             />
           )}
           {inside.map(([other, count]) => (
             <Row
               key={other}
-              label={`Inside ${levels.state.levels.get(other)?.name ?? 'another'}`}
+              label={
+                levels.state.levels.has(other)
+                  ? t('Inside {name}', { name: levels.state.levels.get(other)?.name })
+                  : t('Inside another')
+              }
               note={`×${count}`}
               onClick={() => void levels.actions.selectAll(other, { inScene: true })}
             />

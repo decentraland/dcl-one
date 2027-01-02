@@ -6,7 +6,7 @@ export { findCopy, getPart } from './copies';
 export type { DocumentEvent, Documents, DocumentsState, Motion, Move, Tab } from './documents';
 export { createDocuments, NO_DOCUMENTS } from './documents';
 export type { OpenDocument } from './open-document';
-export { isLevelPath } from './format';
+export { isLevelPath, LevelFormatError } from './format';
 export type { Override } from './overrides';
 export type { CopyRow, Overview } from './overview';
 export { countCopies, EMPTY_OVERVIEW, getPartNames, readOverview } from './overview';

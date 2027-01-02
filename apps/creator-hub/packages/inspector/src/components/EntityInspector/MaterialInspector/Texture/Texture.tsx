@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { t } from '../../../../lib/i18n';
 import { withSdk } from '../../../../hoc/withSdk';
 import { useVideoPlayerOptions } from '../../../../hooks/sdk/useVideoPlayerOptions';
 import { useAssetOptions } from '../../../../hooks/useAssetOptions';
@@ -17,7 +18,7 @@ import {
 } from './types';
 
 // What a read-only mode selector shows for a mode that the value does not set.
-const UNSET_MODE = 'Unset';
+const UNSET_MODE = t('Unset');
 
 const TextureInspector = withSdk<Props>(({ label, texture, files, getInputProps }) => {
   const videoPlayerOptions = useVideoPlayerOptions();
@@ -57,13 +58,12 @@ const TextureInspector = withSdk<Props>(({ label, texture, files, getInputProps 
   return (
     <Container
       label={label}
-      className={label}
       initialOpen={false}
       border
     >
       <Block>
         <Dropdown
-          label="Type"
+          label={t('Type')}
           options={isUiTexture ? [...TEXTURE_TYPES, UI_TEXTURE_TYPE] : TEXTURE_TYPES}
           {...type}
           disabled={isUiTexture}
@@ -80,7 +80,7 @@ const TextureInspector = withSdk<Props>(({ label, texture, files, getInputProps 
       {isUiTexture && (
         <Block>
           <TextField
-            label="UI canvas entity"
+            label={t('UI canvas entity')}
             disabled
             {...getTextureProps('uiCanvasEntity')}
           />
@@ -89,14 +89,14 @@ const TextureInspector = withSdk<Props>(({ label, texture, files, getInputProps 
       {!isNone && (
         <Block>
           <Dropdown
-            label="Wrap mode"
+            label={t('Wrap mode')}
             options={WRAP_MODES}
             {...getTextureProps('wrapMode')}
             disabled={isUiTexture}
             placeholder={isUiTexture ? UNSET_MODE : undefined}
           />
           <Dropdown
-            label="Filter mode"
+            label={t('Filter mode')}
             options={FILTER_MODES}
             {...getTextureProps('filterMode')}
             disabled={isUiTexture}
@@ -106,8 +106,8 @@ const TextureInspector = withSdk<Props>(({ label, texture, files, getInputProps 
       )}
       {type.value === Texture.TT_VIDEO_TEXTURE && videoPlayerOptions.length > 0 ? (
         <Dropdown
-          label="Video Source Entity"
-          placeholder="Select an entity"
+          label={t('Video Source Entity')}
+          placeholder={t('Select an entity')}
           options={videoPlayerOptions}
           value={getTextureProps('videoPlayerEntity').value}
           searchable
@@ -148,7 +148,7 @@ function NormalTexture({
       <Block>
         <FileUploadField
           {...src}
-          label="Path"
+          label={t('Path')}
           accept={ACCEPTED_FILE_TYPES['image']}
           options={imageOptions}
           onDrop={handleDrop}
@@ -158,7 +158,7 @@ function NormalTexture({
           acceptURLs
         />
       </Block>
-      <Block label="Offset">
+      <Block label={t('Offset')}>
         <TextField
           leftLabel="X"
           type="number"
@@ -172,7 +172,7 @@ function NormalTexture({
           autoSelect
         />
       </Block>
-      <Block label="Tiling">
+      <Block label={t('Tiling')}>
         <TextField
           leftLabel="X"
           type="number"

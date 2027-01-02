@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { useDrop } from 'react-dnd';
+import { t } from '../../../../lib/i18n';
 import { cx } from '../../../../lib/utils/cx';
 import { type ActionPayload, type ActionType } from '@dcl/asset-packs';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
@@ -27,11 +28,11 @@ enum PLAY_MODE {
 
 const playModeOptions = [
   {
-    label: 'Play Once',
+    label: t('Play Once'),
     value: PLAY_MODE.PLAY_ONCE,
   },
   {
-    label: 'Loop',
+    label: t('Loop'),
     value: PLAY_MODE.LOOP,
   },
 ];
@@ -81,7 +82,7 @@ const PlayVideoStreamAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
   const renderUrlInfo = useMemo(
     () => (
       <InfoTooltip
-        text="Video URL to display in the Player."
+        text={t('Video URL to display in the Player.')}
         position="right center"
         link="https://docs.decentraland.org/creator/scenes-sdk7/media/video-playing#about-external-streaming"
       />
@@ -123,7 +124,11 @@ const PlayVideoStreamAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
         <TextField
           type="text"
           className="FileUploadInput"
-          label={<>Video {renderUrlInfo}</>}
+          label={
+            <>
+              {t('Video')} {renderUrlInfo}
+            </>
+          }
           value={removeBasePath(files?.basePath ?? '', payload.src ?? '')}
           onChange={handleChangeSrc}
           autoSelect
@@ -131,7 +136,7 @@ const PlayVideoStreamAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
       </Block>
       <Block>
         <Dropdown
-          label="Play Mode"
+          label={t('Play Mode')}
           value={payload.loop ? PLAY_MODE.LOOP : PLAY_MODE.PLAY_ONCE}
           options={playModeOptions}
           onChange={handleChangePlayMode}
@@ -139,7 +144,7 @@ const PlayVideoStreamAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
       </Block>
       <Block>
         <RangeField
-          label="Volume"
+          label={t('Volume')}
           value={volumeFromMediaSource(value.volume)}
           onChange={handleChangeVolume}
           isValidValue={isValidVolume}

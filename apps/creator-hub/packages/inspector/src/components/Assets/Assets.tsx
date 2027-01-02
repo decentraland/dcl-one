@@ -9,6 +9,7 @@ import { HiOutlinePlus } from 'react-icons/hi';
 import { HiOutlineRefresh as RefreshIcon } from 'react-icons/hi';
 import { IoIosFolderOpen, IoIosUndo } from 'react-icons/io';
 import { VscTerminal } from 'react-icons/vsc';
+import { t } from '../../lib/i18n';
 import { cx } from '../../lib/utils/cx';
 import {
   type AssetPack,
@@ -169,7 +170,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
         console.error('Failed to load asset catalog:', err);
         void pushNotification(
           'error',
-          'Could not load the asset catalog. Please check your connection and try again.',
+          t('Could not load the asset catalog. Please check your connection and try again.'),
         );
       });
   }, []);
@@ -269,7 +270,9 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
     if (successCount > 0) {
       pushNotification(
         'success',
-        `${successCount} ${successCount === 1 ? 'file has' : 'files have'} been successfully recovered.`,
+        t('{count, plural, one {# file has} other {# files have}} been successfully recovered.', {
+          count: successCount,
+        }),
       );
       dispatch(getAssetCatalog());
     }
@@ -293,10 +296,10 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
       (tab === AssetsTab.FileSystem || tab === AssetsTab.CustomAssets)
     );
   }, [tab, config.dataLayerRpcParentUrl]);
-  const openInExplorerTooltipText = useMemo(() => {
-    const text = tab === AssetsTab.CustomAssets ? 'custom items' : 'scene';
-    return `Open ${text} folder in Explorer`;
-  }, [tab]);
+  const openInExplorerTooltipText =
+    tab === AssetsTab.CustomAssets
+      ? t('Open custom items folder in Explorer')
+      : t('Open scene folder in Explorer');
 
   const isBrowsing =
     tab === AssetsTab.FileSystem || tab === AssetsTab.CustomAssets || tab === AssetsTab.AssetsPack;
@@ -316,10 +319,10 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
                 onClick={handleImportClick}
               >
                 <HiOutlinePlus />
-                IMPORT ASSETS
+                {t('IMPORT ASSETS')}
               </Button>
               <InfoTooltip
-                text="Refresh assets"
+                text={t('Refresh assets')}
                 trigger={
                   <RefreshIcon
                     className="icon-item"
@@ -346,7 +349,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
               )}
               {showCleanAssetsButton && (
                 <InfoTooltip
-                  text="Clean unused assets"
+                  text={t('Clean unused assets')}
                   trigger={
                     <button
                       className="icon-item"
@@ -362,7 +365,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
               )}
               {showOptimizeButton && (
                 <InfoTooltip
-                  text="Optimize"
+                  text={t('Optimize')}
                   trigger={
                     <button
                       className="icon-item"
@@ -378,7 +381,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
               )}
               {showRecoverAssetsButton && (
                 <InfoTooltip
-                  text="Recover assets removed"
+                  text={t('Recover assets removed')}
                   trigger={
                     <IoIosUndo
                       className="icon-item"
@@ -401,7 +404,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
           >
             <div className={cx({ underlined: tab === AssetsTab.FileSystem })}>
               <LocalAssetsIcon />
-              <span>LOCAL ASSETS</span>
+              <span>{t('LOCAL ASSETS')}</span>
             </div>
           </div>
           {!areCustomItemsLevels && (
@@ -412,7 +415,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
             >
               <div className={cx({ underlined: tab === AssetsTab.CustomAssets })}>
                 <CustomItemsIcon />
-                <span>CUSTOM ITEMS</span>
+                <span>{t('CUSTOM ITEMS')}</span>
               </div>
             </div>
           )}
@@ -423,7 +426,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
           >
             <div className={cx({ underlined: tab === AssetsTab.AssetsPack })}>
               <AssetPacksIcon />
-              <span>ASSET PACKS</span>
+              <span>{t('ASSET PACKS')}</span>
             </div>
           </div>
           {levels && (
@@ -438,7 +441,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
                   size={24}
                   aria-hidden
                 />
-                <span>LEVELS</span>
+                <span>{t('LEVELS')}</span>
               </div>
             </div>
           )}
@@ -450,7 +453,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
             >
               <div className={cx({ underlined: tab === AssetsTab.DebugConsole })}>
                 <VscTerminal />
-                <span>CONSOLE</span>
+                <span>{t('CONSOLE')}</span>
               </div>
             </div>
           )}
@@ -462,7 +465,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
             >
               <div className={cx({ underlined: tab === AssetsTab.MobileDebugSession })}>
                 <VscTerminal />
-                <span>MOBILE DEBUG SESSION</span>
+                <span>{t('MOBILE DEBUG SESSION')}</span>
               </div>
             </div>
           )}
@@ -470,27 +473,27 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
         <div className="Assets-buttons-right">
           {hasPreviewPane && !isAssetsPanelCollapsed && (
             <label className="Assets-size">
-              <span className="visually-hidden">Thumbnail size</span>
+              <span className="visually-hidden">{t('Thumbnail size')}</span>
               <input
                 type="range"
                 min={MIN_TILE_SIZE}
                 max={MAX_TILE_SIZE}
                 value={tileSize}
                 onChange={event => setTileSize(Number(event.target.value))}
-                aria-label="Thumbnail size"
-                title="Thumbnail size"
+                aria-label={t('Thumbnail size')}
+                title={t('Thumbnail size')}
                 data-test-id="assets-tile-size"
               />
             </label>
           )}
           {hasPreviewPane && !isAssetsPanelCollapsed && (
             <InfoTooltip
-              text={showPreview ? 'Hide preview' : 'Show preview'}
+              text={showPreview ? t('Hide preview') : t('Show preview')}
               trigger={
                 <button
                   className={cx('Assets-toggle', { active: showPreview })}
                   onClick={() => setShowPreview(value => !value)}
-                  aria-label={showPreview ? 'Hide preview panel' : 'Show preview panel'}
+                  aria-label={showPreview ? t('Hide preview panel') : t('Show preview panel')}
                   aria-pressed={showPreview}
                   data-test-id="assets-preview-toggle"
                 >
@@ -503,13 +506,13 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
             />
           )}
           <InfoTooltip
-            text={isAssetsPanelCollapsed ? 'Expand panel' : 'Collapse panel'}
+            text={isAssetsPanelCollapsed ? t('Expand panel') : t('Collapse panel')}
             trigger={
               <button
                 className="collapse-toggle"
                 onClick={onToggleCollapse}
                 aria-label={
-                  isAssetsPanelCollapsed ? 'Expand assets panel' : 'Collapse assets panel'
+                  isAssetsPanelCollapsed ? t('Expand assets panel') : t('Collapse assets panel')
                 }
                 aria-expanded={!isAssetsPanelCollapsed}
                 data-test-id="assets-collapse-toggle"
@@ -548,18 +551,19 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
                 resetKeys={[tab]}
                 fallback={
                   <div className="AssetsCatalogUnavailable">
-                    <p>This panel ran into a problem.</p>
-                    <p>Switch to another tab and back to reload it.</p>
+                    <p>{t('This panel ran into a problem.')}</p>
+                    <p>{t('Switch to another tab and back to reload it.')}</p>
                   </div>
                 }
               >
                 {tab === AssetsTab.AssetsPack &&
                   (catalogUnavailable ? (
                     <div className="AssetsCatalogUnavailable">
-                      <p>Asset Packs are unavailable.</p>
+                      <p>{t('Asset Packs are unavailable.')}</p>
                       <p>
-                        The content server could not be reached. Check your connection and try
-                        again.
+                        {t(
+                          'The content server could not be reached. Check your connection and try again.',
+                        )}
                       </p>
                     </div>
                   ) : (

@@ -4,6 +4,7 @@ import { VscClose as ClearIcon } from 'react-icons/vsc';
 import type { Entity } from '@dcl/ecs';
 import { EditorNodeTypePrefab } from '@dcl/one-ui';
 
+import { t } from '../../lib/i18n';
 import { CAMERA, PLAYER, ROOT, findParent } from '../../lib/sdk/tree';
 import { useEntitiesWith } from '../../hooks/sdk/useEntitiesWith';
 import { useTree } from '../../hooks/sdk/useTree';
@@ -382,7 +383,7 @@ const Hierarchy = withSdk(({ sdk }) => {
         onContextMenu={e => e.stopPropagation()}
       >
         <TextField
-          placeholder="Search entities"
+          placeholder={t('Search entities')}
           value={search}
           onChange={handleSearchChange}
           onKeyDown={handleSearchKeyDown}

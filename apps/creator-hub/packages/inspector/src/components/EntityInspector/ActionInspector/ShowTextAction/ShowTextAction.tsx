@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import { type ActionPayload, type ActionType } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import { Block } from '../../../Block';
 import { Dropdown, RangeField, TextField, InfoTooltip } from '../../../ui';
@@ -70,7 +71,7 @@ const ShowTextAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
       <Block>
         <TextField
           autoSelect
-          label="Text"
+          label={t('Text')}
           type="text"
           value={payload.text}
           onChange={handleChangeText}
@@ -80,9 +81,11 @@ const ShowTextAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
         <RangeField
           label={
             <>
-              Hide After Seconds{' '}
+              {t('Hide After Seconds')}{' '}
               <InfoTooltip
-                text="The text will automatically disappear after the specified number of seconds. Enter a value greater than 0."
+                text={t(
+                  'The text will automatically disappear after the specified number of seconds. Enter a value greater than 0.',
+                )}
                 type="info"
                 position="top center"
               />
@@ -94,15 +97,15 @@ const ShowTextAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
           step={0.01}
         />
       </Block>
-      <Block label="Font">
+      <Block label={t('Font')}>
         <Dropdown
-          placeholder="Select a Font"
+          placeholder={t('Select a Font')}
           options={FONTS}
           value={payload.font}
           onChange={handleChangeFont}
         />
       </Block>
-      <Block label="Font Size">
+      <Block label={t('Font Size')}>
         <TextField
           autoSelect
           type="number"
@@ -110,9 +113,9 @@ const ShowTextAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
           onChange={handleChangeFontSize}
         />
       </Block>
-      <Block label="Text Align">
+      <Block label={t('Text Align')}>
         <Dropdown
-          placeholder="Select a Text Align Mode"
+          placeholder={t('Select a Text Align Mode')}
           options={TEXT_ALIGN_MODES}
           value={payload.textAlign}
           onChange={handleChangeTextAlign}

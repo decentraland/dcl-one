@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { EditorDetails, GeneralLayout, GeneralSecondaryBarSettingsOutline } from '@dcl/one-ui';
 
+import { t } from '../../../lib/i18n';
 import { useComponentInput } from '../../../hooks/sdk/useComponentInput';
 import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
 import { withSdk } from '../../../hoc/withSdk';
@@ -52,47 +53,47 @@ import './SceneInspector.css';
 const CATEGORIES_OPTIONS = [
   {
     value: SceneCategory.ART,
-    label: '🎨 Art',
+    label: t('🎨 Art'),
   },
   {
     value: SceneCategory.GAME,
-    label: '🕹️ Game',
+    label: t('🕹️ Game'),
   },
   {
     value: SceneCategory.CASINO,
-    label: '🃏 Casino',
+    label: t('🃏 Casino'),
   },
   {
     value: SceneCategory.SOCIAL,
-    label: '👥 Social',
+    label: t('👥 Social'),
   },
   {
     value: SceneCategory.MUSIC,
-    label: '🎶 Music',
+    label: t('🎶 Music'),
   },
   {
     value: SceneCategory.FASHION,
-    label: '👠 Fashion',
+    label: t('👠 Fashion'),
   },
   {
     value: SceneCategory.CRYPTO,
-    label: '🪙 Crypto',
+    label: t('🪙 Crypto'),
   },
   {
     value: SceneCategory.EDUCATION,
-    label: '📚 Education',
+    label: t('📚 Education'),
   },
   {
     value: SceneCategory.SHOP,
-    label: '🛍️ Shop',
+    label: t('🛍️ Shop'),
   },
   {
     value: SceneCategory.BUSINESS,
-    label: '🏢 Business',
+    label: t('🏢 Business'),
   },
   {
     value: SceneCategory.SPORTS,
-    label: '🏅 Sports',
+    label: t('🏅 Sports'),
   },
 ];
 
@@ -233,7 +234,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
               viewBox="6.5 6.5 11 11"
               aria-hidden
             />
-            Details
+            {t('Details')}
           </Tab>
         )}
         {hiddenSceneInspectorTabs[SceneInspectorTab.LAYOUT] ? null : (
@@ -246,7 +247,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
               size={14}
               aria-hidden
             />
-            Layout
+            {t('Layout')}
           </Tab>
         )}
         {hiddenSceneInspectorTabs[SceneInspectorTab.SETTINGS] ? null : (
@@ -259,7 +260,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
               size={14}
               aria-hidden
             />
-            Settings
+            {t('Settings')}
           </Tab>
         )}
       </Tabs>
@@ -267,11 +268,11 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
         <>
           <TextField
             autoSelect
-            label="Name"
+            label={t('Name')}
             {...nameProps}
           />
           <TextArea
-            label="Description"
+            label={t('Description')}
             {...descriptionProps}
           />
           <div className="ThumbnailRow">
@@ -280,7 +281,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
               onChange={undefined}
               label={
                 <>
-                  Thumbnail <ThumbnailInfo dimensions={thumbnailDimensions} />
+                  {t('Thumbnail')} <ThumbnailInfo dimensions={thumbnailDimensions} />
                 </>
               }
               accept={ACCEPTED_FILE_TYPES['image']}
@@ -302,13 +303,13 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           >
             <ImportError
               assets={[]}
-              errorMessage="Thumbnail not supported"
+              errorMessage={t('Thumbnail not supported')}
               description={rejectedThumbnail}
               primaryAction={{ name: 'OK', onClick: dismissRejectedThumbnail }}
             />
           </Modal>
           <Dropdown
-            label="Categories"
+            label={t('Categories')}
             options={CATEGORIES_OPTIONS}
             multiple
             {...categoriesProps}
@@ -321,21 +322,23 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           />
           <TextField
             autoSelect
-            label="Creator name"
-            placeholder="Decentraland user"
+            label={t('Creator name')}
+            placeholder={t('Decentraland user')}
             {...authorProps}
           />
           <TextField
             autoSelect
-            label="Creator contact email (optional)"
+            label={t('Creator contact email (optional)')}
             placeholder="your@email.com"
             {...emailProps}
           />
           <Block className="CreatorAddrressContainer">
-            <Label text="Creator wallet address (optional)" />
+            <Label text={t('Creator wallet address (optional)')} />
             <Label
               className="CreatorAddrressLabel"
-              text="Enter the wallet address that will act as the beneficiary for transactions."
+              text={t(
+                'Enter the wallet address that will act as the beneficiary for transactions.',
+              )}
             />
             <WalletField
               value={componentValue?.creator ?? ''}
@@ -356,44 +359,48 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       {selectedSceneInspectorTab === SceneInspectorTab.SETTINGS ? (
         <>
           <Block
-            label="Scene Restrictions"
+            label={t('Scene Restrictions')}
             className="underlined"
           ></Block>
           <CheckboxField
-            label="Silence Voice Chat"
+            label={t('Silence Voice Chat')}
             checked={componentValue.silenceVoiceChat}
             {...silenceVoiceChatProps}
           />
           <CheckboxField
-            label="Disable Smart Wearables & Portable Experiences"
+            label={t('Disable Smart Wearables & Portable Experiences')}
             checked={componentValue.disablePortableExperiences}
             {...disablePortableExperiencesProps}
           />
           <CheckboxField
-            label="Disable Nearby Voice Chat"
+            label={t('Disable Nearby Voice Chat')}
             checked={componentValue.disableNearbyVoiceChat}
             {...disableNearbyVoiceChatProps}
           />
           <Block
-            label="Terrain"
+            label={t('Terrain')}
             className="underlined"
           ></Block>
           <CheckboxField
             label={
               <>
-                Hide Landscape Terrain
-                <InfoTooltip text="Hides the auto-generated landscape (grassland, trees, and sea) around your scene, for example for scenes surrounded by open water or a void. Only applies to Worlds and local preview; Genesis City always shows terrain." />
+                {t('Hide Landscape Terrain')}
+                <InfoTooltip
+                  text={t(
+                    'Hides the auto-generated landscape (grassland, trees, and sea) around your scene, for example for scenes surrounded by open water or a void. Only applies to Worlds and local preview; Genesis City always shows terrain.',
+                  )}
+                />
               </>
             }
             checked={componentValue.hideLandscapeTerrain}
             {...hideLandscapeTerrainProps}
           />
           <Block
-            label="Skybox"
+            label={t('Skybox')}
             className="underlined"
           ></Block>
           <CheckboxField
-            label="Auto (decentraland time)"
+            label={t('Auto (decentraland time)')}
             checked={componentValue.skyboxConfig?.fixedTime === undefined}
             onChange={handleSkyboxAutoChange}
           />
@@ -403,10 +410,10 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
             disabled={componentValue.skyboxConfig?.fixedTime === undefined}
           />
           <Dropdown
-            label="Transition Mode"
+            label={t('Transition Mode')}
             options={[
-              { label: 'Forward', value: TransitionMode.TM_FORWARD },
-              { label: 'Backward', value: TransitionMode.TM_BACKWARD },
+              { label: t('Forward'), value: TransitionMode.TM_FORWARD },
+              { label: t('Backward'), value: TransitionMode.TM_BACKWARD },
             ]}
             {...transitionModeProps}
             disabled={componentValue.skyboxConfig?.fixedTime === undefined}

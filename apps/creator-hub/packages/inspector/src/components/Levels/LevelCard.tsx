@@ -1,5 +1,6 @@
 import React from 'react';
 
+import { t } from '../../lib/i18n';
 import { CardShell } from './CardShell';
 import { useLevels } from './context';
 import { openLevelMenu } from './LevelMenu';
@@ -26,7 +27,11 @@ export function LevelCard({ id, name, usage }: Props) {
       id={id}
       name={name}
       usage={usage}
-      title={`Drag “${name}” into the scene${tabs ? ', or double-click to open it' : ''}`}
+      title={
+        tabs
+          ? t('Drag “{name}” into the scene, or double-click to open it', { name })
+          : t('Drag “{name}” into the scene', { name })
+      }
       picture={
         <LevelPicture
           id={id}
@@ -40,10 +45,10 @@ export function LevelCard({ id, name, usage }: Props) {
       {tabs && (
         <SmallButton
           className={styles.open}
-          aria-label={`Open the ${name} level`}
+          aria-label={t('Open the {name} level', { name })}
           onClick={() => tabs.open(id)}
         >
-          Open
+          {t('Open')}
         </SmallButton>
       )}
     </CardShell>

@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from 'react';
 import { useDrop } from 'react-dnd';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 import { LIVEKIT_STREAM_SRC } from '@dcl/asset-packs';
 import { withSdk } from '../../../hoc/withSdk';
@@ -102,12 +103,14 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
 
   return (
     <Container
-      label="VideoPlayer"
+      label={t('VideoPlayer')}
       className={cx('VideoPlayer', { hover: isHover, droppeable: canDrop })}
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="In case of using an URL, it must be an https URL (http URLs aren't supported), and the source should have CORS policies (Cross Origin Resource Sharing) that permit externally accessing it"
+          text={t(
+            "In case of using an URL, it must be an https URL (http URLs aren't supported), and the source should have CORS policies (Cross Origin Resource Sharing) that permit externally accessing it",
+          )}
           link="https://docs.decentraland.org/creator/scenes-sdk7/media/video-playing"
           type="help"
         />
@@ -117,7 +120,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       onRemoveContainer={handleRemove}
     >
       <Block
-        label="Path/URL"
+        label={t('Path/URL')}
         ref={drop}
       >
         <TextField
@@ -129,14 +132,14 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           disabled={isVideoURLDisabled}
         />
       </Block>
-      <Block label="Playback">
+      <Block label={t('Playback')}>
         <CheckboxField
-          label="Start playing"
+          label={t('Start playing')}
           checked={!!playing.value}
           {...playing}
         />
         <CheckboxField
-          label="Loop"
+          label={t('Loop')}
           checked={!!loop.value}
           {...loop}
         />
@@ -144,9 +147,11 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       <Block
         label={
           <>
-            Playback Rate{' '}
+            {t('Playback Rate')}{' '}
             <InfoTooltip
-              text="Playback speed multiplier: 1 is normal speed, 2 is twice as fast, 0.5 is half speed. Leave empty for the default (1)."
+              text={t(
+                'Playback speed multiplier: 1 is normal speed, 2 is twice as fast, 0.5 is half speed. Leave empty for the default (1).',
+              )}
               type="help"
             />
           </>
@@ -163,9 +168,11 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       <Block
         label={
           <>
-            Start Position (seconds){' '}
+            {t('Start Position (seconds)')}{' '}
             <InfoTooltip
-              text="Time in seconds at which playback starts when the video begins. Leave empty to start from the beginning (0)."
+              text={t(
+                'Time in seconds at which playback starts when the video begins. Leave empty to start from the beginning (0).',
+              )}
               type="help"
             />
           </>
@@ -181,20 +188,22 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       </Block>
       <Block
         className="volume"
-        label="Volume"
+        label={t('Volume')}
       >
         <RangeField
           {...volume}
           isValidValue={isValidVolume}
         />
       </Block>
-      <Block label="Spatial Audio">
+      <Block label={t('Spatial Audio')}>
         <CheckboxField
           label={
             <>
-              Spatial{' '}
+              {t('Spatial')}{' '}
               <InfoTooltip
-                text="Makes the video's audio positional: the volume fades as the player moves away from this entity. When off, the audio plays at the same volume everywhere in the scene."
+                text={t(
+                  "Makes the video's audio positional: the volume fades as the player moves away from this entity. When off, the audio plays at the same volume everywhere in the scene.",
+                )}
                 type="help"
               />
             </>
@@ -206,16 +215,18 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       <Block
         label={
           <>
-            Spatial Distance{' '}
+            {t('Spatial Distance')}{' '}
             <InfoTooltip
-              text="Only applies when Spatial is on. Within Min meters of the entity the audio plays at full volume; from there it fades out until Max meters, where it becomes inaudible. Leave empty for the defaults (0 and 60)."
+              text={t(
+                'Only applies when Spatial is on. Within Min meters of the entity the audio plays at full volume; from there it fades out until Max meters, where it becomes inaudible. Leave empty for the defaults (0 and 60).',
+              )}
               type="help"
             />
           </>
         }
       >
         <TextField
-          leftLabel="Min"
+          leftLabel={t('Min')}
           autoSelect
           type="number"
           placeholder="0"
@@ -223,7 +234,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           error={!isValidSpatialDistance(spatialMinDistance.value as string)}
         />
         <TextField
-          leftLabel="Max"
+          leftLabel={t('Max')}
           autoSelect
           type="number"
           placeholder="60"

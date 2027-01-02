@@ -23,7 +23,7 @@ import { app } from 'electron';
 import log from 'electron-log/main';
 
 import { AI_EXTERNAL_ACCESS_CHANGED, AI_EXTERNAL_ACCESS_REQUESTED } from '/shared/types/ipc';
-import { MAIN_WINDOW_ID } from '../mainWindow';
+import { MAIN_WINDOW_ID } from '../main-window-id';
 import { getProjectId, track } from './analytics';
 import { getConfig } from './config';
 import { getUserDataPath } from './electron';

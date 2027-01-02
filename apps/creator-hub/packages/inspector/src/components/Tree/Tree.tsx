@@ -3,6 +3,7 @@ import type { XYCoord } from 'react-dnd';
 import { useDrag, useDrop } from 'react-dnd';
 import { IoIosArrowDown, IoIosArrowForward } from 'react-icons/io';
 import { FiAlertTriangle as WarningIcon } from 'react-icons/fi';
+import { t } from '../../lib/i18n';
 import { cx } from '../../lib/utils/cx';
 import type { Entity } from '@dcl/ecs';
 
@@ -388,7 +389,9 @@ export function Tree<T>() {
                   : isEntity && <ActionArea entity={value as Entity} />}
                 {!isRoot?.(value as T) && isEntityOutOfBoundaries && (
                   <InfoTooltip
-                    text="This entity is out of bounds and might not display correctly in-world."
+                    text={t(
+                      'This entity is out of bounds and might not display correctly in-world.',
+                    )}
                     trigger={<WarningIcon className="WarningIcon" />}
                     position="right center"
                   />

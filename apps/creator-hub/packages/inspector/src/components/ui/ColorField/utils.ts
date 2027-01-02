@@ -1,5 +1,7 @@
 import { Color4, Color3 } from '@dcl/ecs-math';
 
+import { t } from '../../../lib/i18n';
+
 export enum Options {
   BASICS,
   CUSTOM,
@@ -8,42 +10,42 @@ export enum Options {
 export const OPTIONS = [
   {
     value: Options.BASICS,
-    label: 'Basics',
+    label: t('Basics'),
   },
   {
     value: Options.CUSTOM,
-    label: 'Custom',
+    label: t('Custom'),
   },
 ];
 
 export const COLORS = [
   {
     value: '#FFFFFF',
-    label: 'White',
+    label: t('White'),
   },
   {
     value: '#000000',
-    label: 'Black',
+    label: t('Black'),
   },
   {
     value: '#FFA500',
-    label: 'Orange',
+    label: t('Orange'),
   },
   {
     value: '#0000FF',
-    label: 'Blue',
+    label: t('Blue'),
   },
   {
     value: '#FF0000',
-    label: 'Red',
+    label: t('Red'),
   },
   {
     value: '#FFFF00',
-    label: 'Yellow',
+    label: t('Yellow'),
   },
   {
     value: '#00FF00',
-    label: 'Green',
+    label: t('Green'),
   },
 ];
 

@@ -7,8 +7,8 @@ import {
   CATEGORICAL_COLORS,
   CHART_HEIGHT,
   CHART_MARGIN,
-  tickDateFormat,
-  tooltipDateFormat,
+  formatTickDate,
+  formatTooltipDate,
 } from './theme';
 
 import './styles.css';
@@ -58,8 +58,8 @@ export function StackedBarChart({ dates, series, formatValue }: Props) {
       radius={4}
       // A label per weekly bar crowds the axis; label every other one.
       xTickFilter={(_date, index) => index % 2 === 0}
-      formatX={date => tickDateFormat.format(date)}
-      formatDate={date => tooltipDateFormat.format(date)}
+      formatX={formatTickDate}
+      formatDate={formatTooltipDate}
       formatY={formatValue}
       series={series.map((entry, index) => ({
         id: entry.key,

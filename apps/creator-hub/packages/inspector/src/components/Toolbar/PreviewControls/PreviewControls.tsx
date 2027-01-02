@@ -2,6 +2,7 @@ import React from 'react';
 import { EditorPause, EditorPlay, EditorStop, GeneralReload } from '@dcl/one-ui';
 
 import type { ScenePreviewState } from '../../../hooks/useScenePreview';
+import { t } from '../../../lib/i18n';
 import { ToolButton, ToolFrame } from '../ToolButton';
 
 import styles from './PreviewControls.module.css';
@@ -28,22 +29,22 @@ interface Control {
 const PreviewControls: React.FC<Props> = ({ state, onRun, onPause, onStop, onReload }) => {
   const primary: Control =
     state === 'running'
-      ? { icon: <EditorPause size={24} />, label: 'Pause scene', onClick: onPause }
+      ? { icon: <EditorPause size={24} />, label: t('Pause scene'), onClick: onPause }
       : {
           icon: <EditorPlay size={24} />,
-          label: state === 'paused' ? 'Resume scene' : 'Run scene',
+          label: state === 'paused' ? t('Resume scene') : t('Run scene'),
           onClick: onRun,
         };
   const secondary: Control =
     state === 'stopped'
-      ? { icon: <GeneralReload size={14} />, label: 'Reload scene', onClick: onReload }
-      : { icon: <EditorStop size={24} />, label: 'Stop scene', onClick: onStop };
+      ? { icon: <GeneralReload size={14} />, label: t('Reload scene'), onClick: onReload }
+      : { icon: <EditorStop size={24} />, label: t('Stop scene'), onClick: onStop };
 
   return (
     <div
       className={styles.root}
       role="group"
-      aria-label="Scene preview"
+      aria-label={t('Scene preview')}
     >
       {[primary, secondary].map((control, slot) => (
         <ToolFrame key={slot}>

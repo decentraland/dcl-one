@@ -1,6 +1,7 @@
 import { useCallback, useId } from 'react';
 import { IoIosArrowBack, IoIosArrowForward } from 'react-icons/io';
 import { FiAlertTriangle, FiInfo } from 'react-icons/fi';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 
 import { AssetPreview } from '../../AssetPreview';
@@ -57,7 +58,7 @@ export function AssetSlides({
           <button
             type="button"
             className="nav-arrow"
-            aria-label="Previous asset"
+            aria-label={t('Previous asset')}
             onClick={handlePrevClick}
             disabled={currentSlide <= 0}
           >
@@ -84,7 +85,7 @@ export function AssetSlides({
           <button
             type="button"
             className="nav-arrow"
-            aria-label="Next asset"
+            aria-label={t('Next asset')}
             onClick={handleNextClick}
             disabled={currentSlide >= uploadedAssets.length - 1}
           >
@@ -94,12 +95,12 @@ export function AssetSlides({
       </div>
       {manyAssets && (
         <p className="counter">
-          {currentSlide + 1} of {uploadedAssets.length}
+          {t('{number} of {total}', { number: currentSlide + 1, total: uploadedAssets.length })}
         </p>
       )}
       {current && (
         <div className="name-field">
-          <label htmlFor={nameId}>Asset name</label>
+          <label htmlFor={nameId}>{t('Asset name')}</label>
           {/* Keyed by slide: the field keeps its own text, and each asset has its own name. */}
           <Input
             key={currentSlide}
@@ -107,7 +108,9 @@ export function AssetSlides({
             value={current.name}
             onChange={onNameChange(currentSlide)}
           />
-          {!isNameUnique(current) && <span className="name-error">Filename already exists</span>}
+          {!isNameUnique(current) && (
+            <span className="name-error">{t('Filename already exists')}</span>
+          )}
           <span className="hint">
             <FiInfo aria-hidden />
             {getAssetSize(current)}
@@ -115,7 +118,10 @@ export function AssetSlides({
           {manyAssets && resized > 0 && (
             <span className="hint texture-hint">
               <FiAlertTriangle aria-hidden />
-              {resized === 1 ? '1 texture' : `${resized} textures`} of this model will be resized
+              {t(
+                '{count, plural, one {# texture} other {# textures}} of this model will be resized',
+                { count: resized },
+              )}
             </span>
           )}
         </div>

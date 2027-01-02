@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { useAllEntitiesHaveComponent } from '../../../hooks/sdk/useHasComponent';
 import { useMultiComponentInput } from '../../../hooks/sdk/useComponentInput';
@@ -35,12 +36,14 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
 
   return (
     <Container
-      label="Material"
+      label={t('Material')}
       className="Material"
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="Material determines the visual appearance of an object. It defines properties such as color, texture, and transparency"
+          text={t(
+            'Material determines the visual appearance of an object. It defines properties such as color, texture, and transparency',
+          )}
           link="https://docs.decentraland.org/creator/scenes-sdk7/3d-content-essentials/materials"
           type="help"
         />
@@ -51,7 +54,7 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
     >
       <Block>
         <Dropdown
-          label="Material"
+          label={t('Material')}
           options={MATERIAL_TYPES}
           {...materialType}
         />

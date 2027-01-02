@@ -51,23 +51,16 @@ const EditorTab: React.FC<EditorTabProps> = ({
 
   const handlePreviewOptionChange = useCallback(
     (option: keyof typeof settings.previewOptions, checked: boolean) => {
-      const newSettings = {
-        ...settings,
-        previewOptions: {
-          ...settings.previewOptions,
-          [option]: checked,
-        },
-      };
-      updateSettings(newSettings);
+      updateSettings({ previewOptions: { [option]: checked } });
     },
-    [settings, updateSettings],
+    [updateSettings],
   );
 
   const handleRendererChange = useCallback(
     (bevy: boolean) => {
-      updateSettings({ ...settings, renderer: bevy ? RENDERER.BEVY : RENDERER.BABYLON });
+      updateSettings({ renderer: bevy ? RENDERER.BEVY : RENDERER.BABYLON });
     },
-    [settings, updateSettings],
+    [updateSettings],
   );
 
   return (
@@ -91,8 +84,8 @@ const EditorTab: React.FC<EditorTabProps> = ({
           <>
             <Select
               fullWidth
-              className="CodeEditorSelect"
-              menuClassName="CodeEditorMenu"
+              className="SettingsSelect"
+              menuClassName="SettingsSelectMenu"
               aria-labelledby={editorLabelId}
               placeholder={placeholder}
               icon={<KeyboardArrowDownIcon />}
@@ -107,15 +100,15 @@ const EditorTab: React.FC<EditorTabProps> = ({
                   key={editor.path}
                   value={editor.path}
                   label={editor.name}
-                  className="CodeEditorOption"
+                  className="SettingsSelectOption"
                 >
                   <span
-                    className="CodeEditorOptionCheck"
+                    className="SettingsSelectOptionCheck"
                     aria-hidden="true"
                   >
                     {editor.isDefault && <CheckIcon />}
                   </span>
-                  <span className="CodeEditorOptionLabel">{editor.name}</span>
+                  <span className="SettingsSelectOptionLabel">{editor.name}</span>
                 </SelectOption>
               ))}
               {editors && editors.length > 0 && (
@@ -127,13 +120,13 @@ const EditorTab: React.FC<EditorTabProps> = ({
               <SelectOption
                 value={ADD_EDITOR}
                 label={t('modal.app_settings.fields.code_editor.choose_device')}
-                className="CodeEditorOption"
+                className="SettingsSelectOption"
               >
                 <span
-                  className="CodeEditorOptionCheck"
+                  className="SettingsSelectOptionCheck"
                   aria-hidden="true"
                 />
-                <span className="CodeEditorOptionLabel">
+                <span className="SettingsSelectOptionLabel">
                   {t('modal.app_settings.fields.code_editor.choose_device')}
                 </span>
               </SelectOption>

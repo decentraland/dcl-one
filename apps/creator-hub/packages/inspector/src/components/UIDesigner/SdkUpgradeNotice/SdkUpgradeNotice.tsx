@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
 
+import { t, tRich } from '../../../lib/i18n';
 import { getSceneClient } from '../../../lib/rpc/scene';
 import { useAppDispatch } from '../../../redux/hooks';
 import { togglePanel } from '../../../redux/ui';
@@ -42,15 +43,19 @@ const SdkUpgradeNoticeComponent: React.FC = () => {
     <div className="ui-designer-sdk-notice">
       <div className="ui-designer-sdk-notice-card">
         <div className="ui-designer-sdk-notice-body">
-          <h2 className="ui-designer-sdk-notice-title">UI Editor Unavailable</h2>
+          <h2 className="ui-designer-sdk-notice-title">{t('UI Editor Unavailable')}</h2>
           <p className="ui-designer-sdk-notice-description">
-            Update your SDK to <strong>version {MIN_SDK_VERSION}</strong> or later to use the UI
-            Editor.
+            {tRich(
+              'Update your SDK to <strong>version {version}</strong> or later to use the UI Editor.',
+              { version: MIN_SDK_VERSION, strong: text => <strong>{text}</strong> },
+            )}
           </p>
           {failed && (
             <p className="ui-designer-sdk-notice-error">
-              Couldn’t update the SDK automatically. Update <strong>@dcl/sdk</strong> in your scene
-              and try again.
+              {tRich(
+                'Couldn’t update the SDK automatically. Update <strong>@dcl/sdk</strong> in your scene and try again.',
+                { strong: text => <strong>{text}</strong> },
+              )}
             </p>
           )}
           <div className="ui-designer-sdk-notice-actions">
@@ -60,7 +65,7 @@ const SdkUpgradeNoticeComponent: React.FC = () => {
               onClick={handleUpdate}
               disabled={updating}
             >
-              {updating ? 'Updating…' : 'Update SDK'}
+              {updating ? t('Updating…') : t('Update SDK')}
             </button>
             <button
               type="button"
@@ -68,7 +73,7 @@ const SdkUpgradeNoticeComponent: React.FC = () => {
               onClick={handleMaybeLater}
               disabled={updating}
             >
-              Maybe later
+              {t('Maybe later')}
             </button>
           </div>
         </div>

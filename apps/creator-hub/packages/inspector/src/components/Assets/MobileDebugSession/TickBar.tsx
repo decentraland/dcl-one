@@ -1,5 +1,7 @@
 import React, { useCallback, useState } from 'react';
 
+import { t } from '../../../lib/i18n';
+
 interface TickBarProps {
   maxTick: number;
   selectedTick: number | null;
@@ -24,13 +26,13 @@ function TickBar({
 
   return (
     <div className="TickBar">
-      <span className="TickBar-label">Tick:</span>
+      <span className="TickBar-label">{t('Tick:')}</span>
       <input
         className="TickBar-input"
         type="number"
         min={0}
         max={maxTick}
-        placeholder={`max ${maxTick}`}
+        placeholder={t('max {maxTick}', { maxTick })}
         value={selectedTick != null ? selectedTick : inputValue}
         onChange={e => {
           setInputValue(e.target.value);
@@ -43,16 +45,16 @@ function TickBar({
           <button
             className="TickBar-btn"
             onClick={onReconstruct}
-            title="Reconstruct entity state at this tick"
+            title={t('Reconstruct entity state at this tick')}
           >
-            {isReconstructed ? 'Viewing tick ' + selectedTick : 'Reconstruct'}
+            {isReconstructed ? t('Viewing tick {tick}', { tick: selectedTick }) : t('Reconstruct')}
           </button>
           <button
             className="TickBar-btn TickBar-clear"
             onClick={handleClear}
-            title="Back to live"
+            title={t('Back to live')}
           >
-            Live
+            {t('Live')}
           </button>
         </>
       )}

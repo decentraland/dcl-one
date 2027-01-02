@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 import { CrdtMessageType, type ISyncComponentsType } from '@dcl/ecs';
 
@@ -86,12 +87,14 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
 
   return (
     <Container
-      label="Multiplayer"
+      label={t('Multiplayer')}
       className={cx('SyncComponents')}
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="Decentraland runs scenes locally in a player's browser. By default, players are able to see each other and interact directly, but each player interacts with the environment independently. Changes in the environment aren't shared between players by default. Seeing the same content in the same state is extremely important for players to interact in more meaningful ways."
+          text={t(
+            "Decentraland runs scenes locally in a player's browser. By default, players are able to see each other and interact directly, but each player interacts with the environment independently. Changes in the environment aren't shared between players by default. Seeing the same content in the same state is extremely important for players to interact in more meaningful ways.",
+          )}
           link="https://docs.decentraland.org/creator/scenes-sdk7/networking/serverless-multiplayer"
           type="help"
         />
@@ -100,9 +103,11 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       entity={entity}
       onRemoveContainer={handleRemove}
     >
-      Select the components of this item to sync so all users see the same changes in the scene.
+      {t(
+        'Select the components of this item to sync so all users see the same changes in the scene.',
+      )}
       <Container
-        label="Added components"
+        label={t('Added components')}
         className="Container border"
       >
         <Block>
@@ -117,12 +122,14 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
         </Block>
       </Container>
       <Container
-        label="Other components"
+        label={t('Other components')}
         className="Container border"
         initialOpen={false}
         rightContent={
           <InfoTooltip
-            text="All this components can by synced, but you need to add them to this item before selecting to sync"
+            text={t(
+              'All these components can be synced, but you need to add them to this item before selecting to sync',
+            )}
             type="help"
           />
         }

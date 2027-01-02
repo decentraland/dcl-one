@@ -1,6 +1,8 @@
 import type { ActionPayload, ActionType } from '@dcl/asset-packs';
 import { ProximityLayer } from '@dcl/asset-packs';
 
+import { t } from '../../../../lib/i18n';
+
 export interface Props {
   value: Partial<ActionPayload<ActionType.DAMAGE>>;
   onUpdate: (value: ActionPayload<ActionType.DAMAGE>) => void;
@@ -9,14 +11,14 @@ export interface Props {
 export const LayerOptions = [
   {
     value: ProximityLayer.ALL,
-    label: 'All',
+    label: t('All'),
   },
   {
     value: ProximityLayer.PLAYER,
-    label: 'Player',
+    label: t('Player'),
   },
   {
     value: ProximityLayer.NON_PLAYER,
-    label: 'Non Player',
+    label: t('Non Player'),
   },
 ];

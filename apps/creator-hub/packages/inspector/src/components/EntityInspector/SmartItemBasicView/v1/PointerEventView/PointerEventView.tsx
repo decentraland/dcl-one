@@ -1,5 +1,6 @@
 import React, { useCallback } from 'react';
 import { type Entity, type PBPointerEvents, type PBPointerEvents_Entry } from '@dcl/ecs';
+import { t } from '../../../../../lib/i18n';
 import { withSdk, type WithSdkProps } from '../../../../../hoc/withSdk';
 import { useComponentValue } from '../../../../../hooks/sdk/useComponentValue';
 import { useArrayState } from '../../../../../hooks/useArrayState';
@@ -46,7 +47,7 @@ export default React.memo(
       <>
         <Block>
           <TextField
-            label="Hover Text"
+            label={t('Hover Text')}
             value={pointerEvents[0]?.eventInfo?.hoverText}
             onChange={handleHoverTextChange}
             autoSelect

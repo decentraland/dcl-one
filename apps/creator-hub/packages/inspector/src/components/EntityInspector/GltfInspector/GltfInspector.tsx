@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 
+import { t, tRich } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
 import { useComponentInput } from '../../../hooks/sdk/useComponentInput';
@@ -86,7 +87,9 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="The GLTF assigns a 3D model file for the item's visible shape. It also handles collisions, to make an item clickable or block the player from walking through it."
+          text={t(
+            "The GLTF assigns a 3D model file for the item's visible shape. It also handles collisions, to make an item clickable or block the player from walking through it.",
+          )}
           type="help"
         />
       }
@@ -97,7 +100,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       <Block>
         <FileUploadField
           {...srcProps}
-          label="Path"
+          label={t('Path')}
           accept={ACCEPTED_FILE_TYPES['model']}
           options={modelOptions}
           onDrop={handleDrop}
@@ -122,42 +125,44 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       )}
       <div className="column">
         <Label
-          text="Collisions"
+          text={t('Collisions')}
           header
         />
         <Block>
           <Dropdown
             label={
               <>
-                Visible layer{' '}
+                {t('Visible layer')}{' '}
                 <InfoTooltip
                   text={
                     <>
-                      Collisions for the meshes you can see. <b>Important:</b> any layer other than
-                      None duplicates the model's whole visible geometry to build the collider,
-                      which is expensive for performance. Avoid it on models with many triangles:
-                      keep this on None and give the model a simpler collider instead.
+                      {tRich(
+                        "Collisions for the meshes you can see. <b>Important:</b> any layer other than None duplicates the model's whole visible geometry to build the collider, which is expensive for performance. Avoid it on models with many triangles: keep this on None and give the model a simpler collider instead.",
+                        { b: text => <b>{text}</b> },
+                      )}
                     </>
                   }
                   type="help"
                 />
               </>
             }
-            aria-label="Visible layer"
+            aria-label={t('Visible layer')}
             options={COLLISION_LAYERS}
             {...visibleLayerProps}
           />
           <Dropdown
             label={
               <>
-                Invisible layer{' '}
+                {t('Invisible layer')}{' '}
                 <InfoTooltip
-                  text="Collisions for the model's invisible collider meshes, the ones with “collider” in their name. These are simple shapes made for collisions, so this is the cheap and recommended way to make a model solid or clickable."
+                  text={t(
+                    "Collisions for the model's invisible collider meshes, the ones with “collider” in their name. These are simple shapes made for collisions, so this is the cheap and recommended way to make a model solid or clickable.",
+                  )}
                   type="help"
                 />
               </>
             }
-            aria-label="Invisible layer"
+            aria-label={t('Invisible layer')}
             options={COLLISION_LAYERS}
             {...getInputProps('invisibleMeshesCollisionMask')}
           />
@@ -166,7 +171,10 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           <Message
             className="GltfColliderWarning"
             type={MessageType.WARNING}
-            text={`This model has ${triangles.toLocaleString()} triangles, all duplicated as a collider by the Visible layer. Set it to None and use a simpler collider mesh or a nested invisible wall entity.`}
+            text={t(
+              'This model has {triangles} triangles, all duplicated as a collider by the Visible layer. Set it to None and use a simpler collider mesh or a nested invisible wall entity.',
+              { triangles: triangles.toLocaleString() },
+            )}
           />
         )}
       </div>

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect } from 'react';
 import { VscTrash as RemoveIcon } from 'react-icons/vsc';
 import { type TriggerAction } from '@dcl/asset-packs';
 import { type Entity } from '@dcl/ecs';
+import { t } from '../../../../lib/i18n';
 import { withSdk, type WithSdkProps } from '../../../../hoc/withSdk';
 import { useArrayState } from '../../../../hooks/useArrayState';
 import { useComponentsWith } from '../../../../hooks/sdk/useComponentsWith';
@@ -65,7 +66,7 @@ const TriggerActionContainer: React.FC<WithSdkProps & Props> = ({ sdk, ...props 
   return (
     <div className="TriggerActionsContainer">
       <div className="TriggerActionsTitle">
-        <span>Assigned Actions</span>
+        <span>{t('Assigned Actions')}</span>
         <div className="RightContent">
           <AddButton onClick={handleAddNewAction} />
         </div>
@@ -95,7 +96,7 @@ const TriggerActionContainer: React.FC<WithSdkProps & Props> = ({ sdk, ...props 
                 onChange={e => handleChangeEntity(e, idx)}
               />
               <Dropdown
-                placeholder="Select an Action"
+                placeholder={t('Select an Action')}
                 disabled={!action.id || !availableActions.get(action.id)}
                 options={actions}
                 value={action.name}
@@ -111,7 +112,7 @@ const TriggerActionContainer: React.FC<WithSdkProps & Props> = ({ sdk, ...props 
                   className="RemoveButton"
                   onClick={e => handleRemoveAction(e, idx)}
                 >
-                  <RemoveIcon /> Remove Trigger Action
+                  <RemoveIcon /> {t('Remove Trigger Action')}
                 </Button>
               </MoreOptionsMenu>
             </div>

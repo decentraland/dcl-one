@@ -1,5 +1,7 @@
 import type { AiSharingConsentByWallet, AiSharingPendingByWallet } from './ai-sharing';
 import type { AnalyticsWatchlistByWallet } from './analytics-watchlist';
+import type { Locale } from './translation';
+
 export enum DEPENDENCY_UPDATE_STRATEGY {
   AUTO_UPDATE = 'auto_update',
   NOTIFY = 'notify',
@@ -48,6 +50,8 @@ export enum RENDERER {
 export const DEFAULT_RENDERER = RENDERER.BEVY;
 
 export type AppSettings = {
+  // The language of the app's own screens. Not in DEFAULT_CONFIG: absent reads as English.
+  language?: Locale;
   scenesPath: string;
   dependencyUpdateStrategy: DEPENDENCY_UPDATE_STRATEGY;
   previewOptions: PreviewOptions;
@@ -121,4 +125,21 @@ export const SKIP_CLEANUP_REARM_MS = 5000;
 export interface ReleaseNotes {
   version: string;
   content: string;
+}
+
+/** The settings to save: only what the user changed, also inside `previewOptions`. */
+export type SettingsChanges = Partial<Omit<AppSettings, 'previewOptions'>> & {
+  previewOptions?: Partial<PreviewOptions>;
+};
+
+/** `settings` with `changes` made. Preview options that `changes` leaves out stay as they are. */
+export function mergeSettings(settings: AppSettings, changes: SettingsChanges): AppSettings {
+  const { previewOptions, ...others } = changes;
+  return {
+    ...settings,
+    ...others,
+    ...(previewOptions && {
+      previewOptions: { ...settings.previewOptions, ...previewOptions },
+    }),
+  };
 }

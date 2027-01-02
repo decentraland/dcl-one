@@ -1,5 +1,6 @@
 import type { Entity, IEngine, Vector3Type } from '@dcl/ecs';
 
+import { t } from '../../i18n';
 import { removeAssetFiles } from '../../data-layer/remove-assets';
 import type { DataLayerRpcClient } from '../../data-layer/types';
 import type { EditorComponents } from '../components';
@@ -130,11 +131,11 @@ export function createLevelSession(
     const problems: LevelsState['problems'] = [];
     for (const [path, text] of next) {
       try {
-        if (text === null) throw new Error('the file can’t be read');
+        if (text === null) throw new Error(t('the file can’t be read'));
         const known = contents.get(path) === text ? before.get(path) : undefined;
         const level = known ?? readLevel(path, new TextEncoder().encode(text));
         const other = levels.get(level.id);
-        if (other) throw new Error(`"${other.path}" has the same id`);
+        if (other) throw new Error(t('"{path}" has the same id', { path: other.path }));
         levels.set(level.id, level);
       } catch (error) {
         console.error(`Failed to read the level "${path}":`, error);
@@ -213,7 +214,7 @@ export function createLevelSession(
   const getCopy = (top: Entity): { copy: Copy; level: Level } => {
     const link = getLinks(engine).getOrNull(top);
     const level = link && state.levels.get(link.level);
-    if (!link || !level) throw new Error('The level of this copy is not in the scene');
+    if (!link || !level) throw new Error(t('The level of this copy is not in the scene'));
     return { copy: { top, link }, level };
   };
 
@@ -221,23 +222,23 @@ export function createLevelSession(
   const getIntactCopy = (top: Entity) => {
     const found = getCopy(top);
     if (isIntact(engine, found.copy, getVersion(found.copy.link))) return found;
-    throw new Error('Repair this copy first: it has other parts than its level');
+    throw new Error(t('Repair this copy first: it has other parts than its level'));
   };
 
   const getLevel = (id: string): Level => {
     const level = state.levels.get(id);
-    if (!level) throw new Error('This level is not in the scene');
+    if (!level) throw new Error(t('This level is not in the scene'));
     return level;
   };
 
   /** Throws when `parent` can't get anything. */
   const checkParent = (parent: Entity) => {
-    if (findCopy(engine, parent)) throw new Error('Nothing can be added inside a copy');
+    if (findCopy(engine, parent)) throw new Error(t('Nothing can be added inside a copy'));
   };
 
   const place = (id: string, position: Vector3Type, parent: Entity = engine.RootEntity): Entity => {
     const level = getLevel(id);
-    if (!canPlace(id)) throw new Error('A level can’t have a copy of itself inside');
+    if (!canPlace(id)) throw new Error(t('A level can’t have a copy of itself inside'));
     checkParent(parent);
     const Nodes = engine.getComponent(EditorComponentNames.Nodes) as EditorComponents['Nodes'];
     const top = engine.addEntity();
@@ -404,12 +405,17 @@ export function createLevelSession(
         const { name, path } = getLevel(id);
         const user = [...state.levels.values()].find(({ uses }) => uses.has(id));
         if (user)
-          throw new Error(`${name} is used inside ${user.name}. Take it out of there first`);
+          throw new Error(
+            t('{name} is used inside {user}. Take it out of there first', {
+              name,
+              user: user.name,
+            }),
+          );
         const copies = findCopies(engine).filter(({ link }) => link.level === id);
         const { error } = await removeAssetFiles(dataLayer, [path], {
           editFollows: copies.length > 0,
         });
-        if (error) throw new Error(`${name} was not deleted`, { cause: error });
+        if (error) throw new Error(t('{name} was not deleted', { name }), { cause: error });
         contents = new Map([...contents].filter(([other]) => other !== path));
         setState({
           levels: new Map([...state.levels].filter(([other]) => other !== id)),
@@ -459,8 +465,11 @@ export function createLevelSession(
           const { value: name } = getNames(engine).get(getTop(engine)!);
           throw new Error(
             refused === within
-              ? `This is a copy of ${name}, which can’t have itself inside`
-              : `${getLevel(refused).name} has ${name} inside, which can’t have itself inside`,
+              ? t('This is a copy of {name}, which can’t have itself inside', { name })
+              : t('{level} has {name} inside, which can’t have itself inside', {
+                  level: getLevel(refused).name,
+                  name,
+                }),
           );
         }
         // Copies can come from before their level was last saved, and get up to date with it.
@@ -491,7 +500,7 @@ export function createLevelSession(
       enqueue(async () => {
         const { copy, level } = getIntactCopy(top);
         if (copy.link.revision !== level.revision) {
-          throw new Error('Update this copy before you change its level');
+          throw new Error(t('Update this copy before you change its level'));
         }
         const applied = override ? [override] : copy.link.overrides;
         const { engine: own } = saveLevel(level).level;

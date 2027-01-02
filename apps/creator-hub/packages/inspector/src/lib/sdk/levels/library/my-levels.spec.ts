@@ -603,6 +603,8 @@ export class A { constructor(public src: string, public entity: Entity, public t
       it('should say so the first time, also on its card, until it is saved with it', async () => {
         await scene.fs.rm(TEXTURE);
         expect(await mine.save(id)).toMatchObject({ missing: [TEXTURE] });
+        const { notes } = JSON.parse(await scene.read('~my-levels/converted.json'));
+        expect(notes).toEqual({ [id]: { missing: ['red wood.png'] } });
         expect(mine.getState().notes.get(id)).toBe(
           'red wood.png was missing when it was saved, so it may not look right.',
         );

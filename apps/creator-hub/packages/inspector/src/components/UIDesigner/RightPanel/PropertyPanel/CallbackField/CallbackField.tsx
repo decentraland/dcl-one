@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { GeneralCloseThick } from '@dcl/one-ui';
 import type { Entity } from '@dcl/ecs';
 
+import { t } from '../../../../../lib/i18n';
 import { isValidIdentifier } from '../../../../../lib/sdk/operations/validators';
 import { Block } from '../../../../Block';
 import { DiamondPlus } from '../../DiamondPlus';
@@ -66,14 +67,14 @@ export const CallbackField: React.FC<CallbackFieldProps> = ({ field, entity, bou
           className={`ui-designer-callback-trigger${bound ? '' : ' empty'}`}
           onClick={() => setOpen(o => !o)}
         >
-          <span className="ui-designer-callback-value">{bound ?? 'Bind an event handler'}</span>
+          <span className="ui-designer-callback-value">{bound ?? t('Bind an event handler')}</span>
         </button>
         {bound ? (
           <button
             type="button"
             className="ui-designer-callback-clear"
-            aria-label={`Clear ${label}`}
-            title={`Clear ${label}`}
+            aria-label={t('Clear {label}', { label })}
+            title={t('Clear {label}', { label })}
             onClick={() => void unbindAttribute(id, field.path)}
           >
             <GeneralCloseThick aria-hidden="true" />
@@ -127,11 +128,11 @@ const CallbackMenu: React.FC<CallbackMenuProps> = ({
   const commitNew = useCallback(async () => {
     const trimmed = name.trim();
     if (!isValidIdentifier(trimmed)) {
-      setError('Not a valid name (letters, digits, _ ; no leading digit)');
+      setError(t('Not a valid name (letters, digits, _ ; no leading digit)'));
       return;
     }
     if (isActionNameTaken(bindingSurface, trimmed)) {
-      setError('Name already in use');
+      setError(t('Name already in use'));
       return;
     }
     // Refused: the reason shows above the GUIs list, and there is nothing to bind.
@@ -156,11 +157,11 @@ const CallbackMenu: React.FC<CallbackMenuProps> = ({
     <div
       ref={popoverRef}
       role="listbox"
-      aria-label={`${field.label ?? field.path} handler`}
+      aria-label={t('{field} handler', { field: field.label ?? field.path })}
       className="ui-designer-callback-menu"
       style={{ position: 'fixed', top: pos.top, left: pos.left, width: MENU_WIDTH }}
     >
-      {option('__none__', 'None', !bound, () => onPick(null))}
+      {option('__none__', t('None'), !bound, () => onPick(null))}
       {bindingSurface.actions.map(a =>
         option(a.name, `${a.name}()`, a.name === bound, () => onPick(a.name)),
       )}
@@ -169,7 +170,7 @@ const CallbackMenu: React.FC<CallbackMenuProps> = ({
         <div className="ui-designer-callback-add">
           {}
           <label className="ui-designer-callback-add-field">
-            Description
+            {t('Description')}
             <input
               className="ui-designer-callback-add-name"
               autoFocus
@@ -196,7 +197,7 @@ const CallbackMenu: React.FC<CallbackMenuProps> = ({
             }`}
             onClick={() => void commitNew()}
           >
-            ADD
+            {t('ADD')}
           </button>
           {error ? <div className="ui-designer-callback-add-error">{error}</div> : null}
         </div>
@@ -211,7 +212,7 @@ const CallbackMenu: React.FC<CallbackMenuProps> = ({
           }}
         >
           <DiamondPlus />
-          Add New Event
+          {t('Add New Event')}
         </button>
       )}
     </div>,

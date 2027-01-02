@@ -2,6 +2,7 @@ import React, { useCallback } from 'react';
 import { FiExternalLink as ExternalLinkIcon } from 'react-icons/fi';
 import type { Entity } from '@dcl/ecs';
 
+import { t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { useComponentValue } from '../../../hooks/sdk/useComponentValue';
 import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
@@ -64,14 +65,14 @@ export const RewardsForm = withSdk<Props>(({ sdk, entity, className = '' }) => {
   return (
     <div className={`RewardsForm ${className}`}>
       <CheckboxField
-        label="Test Mode"
+        label={t('Test Mode')}
         checked={rewardsComponent.testMode}
         onChange={handleTestModeChange}
       />
 
       <div className="field-with-link">
         <TextField
-          label="Campaign ID"
+          label={t('Campaign ID')}
           value={rewardsComponent.campaignId}
           onChange={handleCampaignIdChange}
         />
@@ -85,14 +86,14 @@ export const RewardsForm = withSdk<Props>(({ sdk, entity, className = '' }) => {
           }
           disabled={!rewardsComponent.campaignId}
         >
-          <ExternalLinkIcon /> Campaign overview
+          <ExternalLinkIcon /> {t('Campaign overview')}
         </Button>
       </div>
 
       <div className="field-with-link">
         <div className="masked-field">
           <TextArea
-            label="Dispenser Key"
+            label={t('Dispenser Key')}
             value={rewardsComponent.dispenserKey}
             onChange={handleDispenserKeyChange}
             showValue={showKey}
@@ -104,7 +105,7 @@ export const RewardsForm = withSdk<Props>(({ sdk, entity, className = '' }) => {
             size="sm"
             onClick={toggleShowKey}
           >
-            {showKey ? 'Hide' : 'Show'}
+            {showKey ? t('Hide') : t('Show')}
           </Button>
         </div>
       </div>

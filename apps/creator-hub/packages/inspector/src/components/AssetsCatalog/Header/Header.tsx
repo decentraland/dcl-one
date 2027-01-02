@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { MdChevronLeft as BackIcon, MdChevronRight as ChevronIcon } from 'react-icons/md';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 import { AssetSearchField } from '../../AssetSearchField';
 import { Dropdown } from '../../ui/Dropdown';
@@ -19,7 +20,9 @@ const Header: React.FC<Props> = ({
   onSearch,
 }) => {
   const isMainHeader = !search && !selectedTheme && !selectedCategory;
-  const placeholder = selectedTheme ? `Search ${selectedTheme.name}` : 'Search Asset Packs';
+  const placeholder = selectedTheme
+    ? t('Search {name}', { name: selectedTheme.name })
+    : t('Search Asset Packs');
 
   const goToPacks = () => {
     onSearch('');
@@ -29,7 +32,7 @@ const Header: React.FC<Props> = ({
 
   const categoryOptions = useMemo(
     () => [
-      { value: ALL_CATEGORIES, label: 'All categories' },
+      { value: ALL_CATEGORIES, label: t('All categories') },
       ...categories.map(({ name, count }) => ({
         value: name,
         label: `${name.charAt(0).toUpperCase() + name.slice(1)} (${count})`,
@@ -41,12 +44,12 @@ const Header: React.FC<Props> = ({
   const goToPack = () => onSearch('');
 
   const crumbs: { label: string; onClick?: () => void }[] = [
-    { label: 'Asset Packs', onClick: isMainHeader ? undefined : goToPacks },
+    { label: t('Asset Packs'), onClick: isMainHeader ? undefined : goToPacks },
   ];
   if (selectedTheme) {
     crumbs.push({ label: selectedTheme.name, onClick: search ? goToPack : undefined });
   }
-  if (search) crumbs.push({ label: `Results for "${search}"` });
+  if (search) crumbs.push({ label: t('Results for "{search}"', { search }) });
 
   return (
     <div className="assets-catalog-header">
@@ -55,8 +58,8 @@ const Header: React.FC<Props> = ({
           <button
             className="Assets-iconButton"
             onClick={search && selectedTheme ? goToPack : goToPacks}
-            title="Back"
-            aria-label="Back"
+            title={t('Back')}
+            aria-label={t('Back')}
           >
             <BackIcon />
           </button>
@@ -70,7 +73,7 @@ const Header: React.FC<Props> = ({
         />
         <Dropdown
           className="assets-catalog-header-category"
-          aria-label="Category"
+          aria-label={t('Category')}
           options={categoryOptions}
           value={selectedCategory ?? ALL_CATEGORIES}
           onChange={event => onChangeCategory((event.target.value as string) || undefined)}
@@ -79,7 +82,7 @@ const Header: React.FC<Props> = ({
       {!isMainHeader && (
         <nav
           className="Assets-crumbs assets-catalog-header-title"
-          aria-label="Asset pack path"
+          aria-label={t('Asset pack path')}
         >
           {crumbs.map((crumb, index) => (
             <React.Fragment key={crumb.label}>

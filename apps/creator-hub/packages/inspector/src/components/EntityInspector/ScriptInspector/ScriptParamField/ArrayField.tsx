@@ -1,4 +1,5 @@
 import { VscTrash as RemoveIcon } from 'react-icons/vsc';
+import { t } from '../../../../lib/i18n';
 import { cx } from '../../../../lib/utils/cx';
 
 import type { ScriptParamArray, ScriptParamUnion } from '../types';
@@ -71,7 +72,7 @@ export function ArrayField({ name, param, getError, onUpdate }: Props) {
       <AddButton
         onClick={() => onUpdate((prev: unknown) => [...asArray(prev), structuredClone(item.value)])}
       >
-        Add
+        {t('Add')}
       </AddButton>
     </Container>
   );

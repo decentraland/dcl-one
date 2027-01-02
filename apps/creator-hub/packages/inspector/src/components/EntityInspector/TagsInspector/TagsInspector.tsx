@@ -4,6 +4,7 @@ import { VscTrash as RemoveIcon } from 'react-icons/vsc';
 import type { Entity } from '@dcl/ecs';
 import { CrdtMessageType } from '@dcl/ecs';
 
+import { t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { getComponentValue, useComponentValue } from '../../../hooks/sdk/useComponentValue';
 import { useChange } from '../../../hooks/sdk/useChange';
@@ -232,7 +233,7 @@ const TagsInspector = withSdk<Props>(({ entities, sdk }) => {
     });
 
     options.push({
-      label: 'Create a new tag',
+      label: t('Create a new tag'),
       value: 'create',
       isField: false,
       onClick: handleOpenCreateModal,
@@ -254,11 +255,11 @@ const TagsInspector = withSdk<Props>(({ entities, sdk }) => {
 
   return (
     <div className="TagsInspector">
-      <div className="title">Tags</div>
+      <div className="title">{t('Tags')}</div>
       <div className="tags-selector">
         <Dropdown
           className="TagsDropdown"
-          placeholder="Add or create tags"
+          placeholder={t('Add or create tags')}
           multiple
           onChange={handleDropdownChange}
           value={allVisibleTags}

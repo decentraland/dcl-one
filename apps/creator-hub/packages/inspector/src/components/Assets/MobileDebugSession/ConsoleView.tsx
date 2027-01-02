@@ -1,6 +1,8 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ConsoleEntry } from '../../../lib/logic/mobile-debug-store';
 
+import { t } from '../../../lib/i18n';
+
 function ConsoleView({ entries }: { entries: ConsoleEntry[] }) {
   const [textFilter, setTextFilter] = useState('');
   const [levelFilter, setLevelFilter] = useState<'all' | 'log' | 'error'>('all');
@@ -44,7 +46,7 @@ function ConsoleView({ entries }: { entries: ConsoleEntry[] }) {
       >
         {filtered.length === 0 ? (
           <div className="SceneConsole-empty">
-            {entries.length === 0 ? 'No console output yet...' : 'No entries match filter'}
+            {entries.length === 0 ? t('No console output yet...') : t('No entries match filter')}
           </div>
         ) : (
           filtered.map((e, i) => (
@@ -64,7 +66,7 @@ function ConsoleView({ entries }: { entries: ConsoleEntry[] }) {
       <div className="SceneConsole-filterBar">
         <input
           className="SceneConsole-filterInput"
-          placeholder="Filter..."
+          placeholder={t('Filter...')}
           value={textFilter}
           onChange={e => setTextFilter(e.target.value)}
         />
@@ -72,26 +74,26 @@ function ConsoleView({ entries }: { entries: ConsoleEntry[] }) {
           className={`SceneConsole-levelBtn ${levelFilter === 'all' ? 'active' : ''}`}
           onClick={() => setLevelFilter('all')}
         >
-          ALL
+          {t('ALL')}
         </button>
         <button
           className={`SceneConsole-levelBtn ${levelFilter === 'log' ? 'active' : ''}`}
           onClick={() => setLevelFilter('log')}
         >
-          LOG
+          {t('LOG')}
         </button>
         <button
           className={`SceneConsole-levelBtn ${levelFilter === 'error' ? 'active' : ''}`}
           onClick={() => setLevelFilter('error')}
         >
-          ERROR
+          {t('ERROR')}
         </button>
         <button
           className={`SceneConsole-levelBtn ${autoScroll ? 'active' : ''}`}
           onClick={() => setAutoScroll(a => !a)}
-          title={autoScroll ? 'Auto-scroll on' : 'Auto-scroll off'}
+          title={autoScroll ? t('Auto-scroll on') : t('Auto-scroll off')}
         >
-          AUTO
+          {t('AUTO')}
         </button>
         <span className="SceneConsole-filterCount">
           {filtered.length}/{entries.length}

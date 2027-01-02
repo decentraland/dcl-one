@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import { type ActionPayload, type ActionType } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import { Dropdown, Label, InfoTooltip } from '../../../ui';
 import RangeHourField from '../../../ui/RangeHourField/RangeHourField';
@@ -55,7 +56,7 @@ const ChangeSkyboxAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
     <div className="ChangeSkyboxActionContainer">
       <div className="row">
         <div className="field">
-          <Label text="Skybox Time" />
+          <Label text={t('Skybox Time')} />
           <RangeHourField
             value={payload.time ?? MIDDAY_SECONDS}
             onChange={handleChangeTime}
@@ -65,18 +66,18 @@ const ChangeSkyboxAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
           <Dropdown
             label={
               <>
-                Direction{' '}
+                {t('Direction')}{' '}
                 <InfoTooltip
-                  text="Direction of the skybox time transition. Undefined: closest direction."
+                  text={t('Direction of the skybox time transition. Undefined: closest direction.')}
                   position="top center"
                 />
               </>
             }
-            placeholder="Select Direction"
+            placeholder={t('Select Direction')}
             options={[
-              { value: '', label: 'Undefined' },
-              { value: TransitionMode.TM_FORWARD.toString(), label: 'Forward' },
-              { value: TransitionMode.TM_BACKWARD.toString(), label: 'Backward' },
+              { value: '', label: t('Undefined') },
+              { value: TransitionMode.TM_FORWARD.toString(), label: t('Forward') },
+              { value: TransitionMode.TM_BACKWARD.toString(), label: t('Backward') },
             ]}
             value={payload.direction?.toString() ?? ''}
             onChange={handleChangeDirection}

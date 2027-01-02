@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { type ActionPayload, type ActionType } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import { TextField, InfoTooltip } from '../../../ui';
 import type { Props } from './types';
@@ -36,7 +37,9 @@ const OpenLinkAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
   const renderUrlInfo = useMemo(
     () => (
       <InfoTooltip
-        text="URL to open in a new browser tab when the action is triggered. Must be a valid HTTP or HTTPS URL."
+        text={t(
+          'URL to open in a new browser tab when the action is triggered. Must be a valid HTTP or HTTPS URL.',
+        )}
         position="top center"
       />
     ),

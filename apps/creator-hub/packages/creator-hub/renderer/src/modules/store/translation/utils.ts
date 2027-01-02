@@ -1,28 +1,25 @@
 import { createIntl, createIntlCache, FormattedMessage } from 'react-intl';
 import { flatten } from './flatten';
 
-import type { Locale } from '/shared/types/translation';
+import { LANGUAGES, type Locale } from '/shared/types/translation';
 
 import type { Translation, TranslationKeys, TranslationPath } from './types';
 import * as languages from './locales';
-
-export const locales = Object.keys(languages) as Locale[];
 
 const cache = createIntlCache();
 let currentLocale: ReturnType<typeof createIntl>;
 
 export function setCurrentLocale(localeName: Locale, messages: Record<string, string>) {
-  const locale = {
-    en: 'en-EN',
-    es: 'es-ES',
-    zh: 'zh-CN',
-  }[localeName];
-
-  currentLocale = createIntl({ locale, messages }, cache);
+  currentLocale = createIntl({ locale: LANGUAGES[localeName].tag, messages }, cache);
 }
 
 export function getCurrentLocale() {
   return currentLocale;
+}
+
+/** The language tag for `Intl`. Read it when formatting: it changes with the language setting. */
+export function getFormatLocale() {
+  return currentLocale.locale;
 }
 
 export function t(id: TranslationPath, values?: any): string {

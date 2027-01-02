@@ -11,6 +11,7 @@ import {
   TbX,
 } from 'react-icons/tb';
 
+import { t } from '../../../lib/i18n';
 import { Button } from '../../Button';
 import { CheckboxField } from '../../ui';
 import { deactivateTool } from '../../../lib/tools/active';
@@ -50,48 +51,48 @@ type ToolDef = {
 const TOOLS: ToolDef[] = [
   {
     mode: 'sculpt',
-    label: 'Sculpt',
-    title: 'Sculpt: raise, dig, smooth and shape the ground',
+    label: t('Sculpt'),
+    title: t('Sculpt: raise, dig, smooth and shape the ground'),
     icon: <TbMountain />,
     Card: SculptCard,
     More: SculptMore,
   },
   {
     mode: 'paint',
-    label: 'Paint',
-    title: 'Paint: textures and tint',
+    label: t('Paint'),
+    title: t('Paint: textures and tint'),
     icon: <TbBrush />,
     Card: PaintCard,
     More: PaintMore,
   },
   {
     mode: 'scatter',
-    label: 'Scatter',
-    title: 'Scatter: trees, rocks, plants and grass',
+    label: t('Scatter'),
+    title: t('Scatter: trees, rocks, plants and grass'),
     icon: <TbTrees />,
     Card: ScatterCard,
     More: ScatterMore,
   },
   {
     mode: 'water',
-    label: 'Water',
-    title: 'Water: ponds, lakes and open sea',
+    label: t('Water'),
+    title: t('Water: ponds, lakes and open sea'),
     icon: <TbDroplet />,
     Card: WaterCard,
     More: WaterMore,
   },
   {
     mode: 'biome',
-    label: 'Biome',
-    title: 'Biome: texture, grass and plants in one stroke',
+    label: t('Biome'),
+    title: t('Biome: texture, grass and plants in one stroke'),
     icon: <TbLeaf />,
     Card: BiomeCard,
     More: BiomeMore,
   },
   {
     mode: 'generate',
-    label: 'Generate',
-    title: 'Generate: new ground for the whole scene',
+    label: t('Generate'),
+    title: t('Generate: new ground for the whole scene'),
     icon: <TbWand />,
     Card: GenerateCard,
     More: GenerateMore,
@@ -107,12 +108,12 @@ const Gauge: React.FC<{ state: Props['state']; open: boolean; onToggle(): void }
   const { level, total, share } = budgetLevel(state);
   return (
     <BudgetGauge
-      hint="Scene budget: triangles, textures and height"
+      hint={t('Scene budget: triangles, textures and height')}
       level={level}
       share={share}
       used={total}
       limit={state.triangleBudget}
-      what="triangles"
+      what={t('triangles')}
       open={open}
       onToggle={onToggle}
     />
@@ -135,19 +136,19 @@ const Gallery: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) 
     <div
       className={styles.gallery}
       role="dialog"
-      aria-label="Start a terrain"
+      aria-label={t('Start a terrain')}
     >
-      <Hint label="Close (Esc)">
+      <Hint label={t('Close (Esc)')}>
         <button
           type="button"
           className={`${styles.iconButton} ${styles.galleryClose}`}
-          aria-label="Close the terrain tool"
+          aria-label={t('Close the terrain tool')}
           onClick={deactivateTool}
         >
           <TbX />
         </button>
       </Hint>
-      <h2 className={styles.galleryTitle}>Pick a place to start</h2>
+      <h2 className={styles.galleryTitle}>{t('Pick a place to start')}</h2>
       <div className={styles.galleryGrid}>
         {PRESETS.map(p => (
           <button
@@ -169,15 +170,18 @@ const Gallery: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) 
       </div>
       {state.hasGround && (
         <CheckboxField
-          label="Replace the current ground tiles"
+          label={t('Replace the current ground tiles')}
           checked={replaceGround}
           onChange={e => setReplaceGround(e.target.checked)}
         />
       )}
       <p className={styles.galleryNote}>
         {busy
-          ? 'Making your terrain…'
-          : `Covers your ${state.parcels} parcel${state.parcels === 1 ? '' : 's'}. You can reshape everything after.`}
+          ? t('Making your terrain…')
+          : t(
+              'Covers your {count, plural, one {# parcel} other {# parcels}}. You can reshape everything after.',
+              { count: state.parcels },
+            )}
       </p>
       {state.error && (
         <p
@@ -193,18 +197,18 @@ const Gallery: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) 
 };
 
 const SHORTCUTS: ShortcutRow[] = [
-  ['B + move', 'Brush size'],
-  ['Shift B + move', 'Brush strength'],
-  ['[  ]', 'Smaller, bigger'],
-  ['Shift [  ]', 'Weaker, stronger'],
-  ['1 – 9', 'Pick a brush, layer or model'],
-  ['0', 'Auto layer'],
-  ['Shift', 'Lower, erase, unlock'],
-  ['Ctrl', 'Smooth'],
-  ['Alt click', 'Pick the height'],
-  ['X  Z', 'Keep to one axis'],
-  ['L', 'Lock the ground'],
-  ['Esc', 'Cancel a ramp or a new ground'],
+  [t('B + move'), t('Brush size')],
+  [t('Shift B + move'), t('Brush strength')],
+  ['[  ]', t('Smaller, bigger')],
+  ['Shift [  ]', t('Weaker, stronger')],
+  ['1 – 9', t('Pick a brush, layer or model')],
+  ['0', t('Auto layer')],
+  ['Shift', t('Lower, erase, unlock')],
+  ['Ctrl', t('Smooth')],
+  [t('Alt click'), t('Pick the height')],
+  ['X  Z', t('Keep to one axis')],
+  ['L', t('Lock the ground')],
+  ['Esc', t('Cancel a ramp or a new ground')],
 ];
 
 type Popover = 'view' | 'settings' | 'budget' | null;
@@ -240,7 +244,7 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
           className={styles.toast}
           role="status"
         >
-          Loading terrain…
+          {t('Loading terrain…')}
         </p>
       </div>
     );
@@ -254,14 +258,14 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
           data-kind="error"
           role="alert"
         >
-          <span>The terrain could not be loaded: {state.error}</span>
+          <span>{t('The terrain could not be loaded: {error}', { error: state.error })}</span>
           <Button
             variant="secondary"
             size="sm"
             disabled={busy}
             onClick={() => void perform({ type: 'reload' })}
           >
-            Try again
+            {t('Try again')}
           </Button>
         </div>
       </div>
@@ -298,7 +302,7 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
         <div
           className={styles.strip}
           role="toolbar"
-          aria-label="Terrain tools"
+          aria-label={t('Terrain tools')}
           aria-orientation="vertical"
         >
           {TOOLS.map(t => (
@@ -318,24 +322,24 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
             aria-hidden="true"
           />
           <StripButton
-            hint="View: slope colours, contour lines, readout"
-            label="View"
+            hint={t('View: slope colours, contour lines, readout')}
+            label={t('View')}
             aria-expanded={popover === 'view'}
             onClick={() => toggle('view')}
           >
             <TbEye />
           </StripButton>
           <StripButton
-            hint="Terrain settings"
-            label="Terrain settings"
+            hint={t('Terrain settings')}
+            label={t('Terrain settings')}
             aria-expanded={popover === 'settings'}
             onClick={() => toggle('settings')}
           >
             <TbSettings />
           </StripButton>
           <StripButton
-            hint="Close (Esc)"
-            label="Close the terrain tool"
+            hint={t('Close (Esc)')}
+            label={t('Close the terrain tool')}
             onClick={deactivateTool}
           >
             <TbX />
@@ -356,7 +360,7 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
                 className={styles.saving}
                 role="status"
               >
-                {slowSave && 'Saving…'}
+                {slowSave && t('Saving…')}
               </span>
             </header>
             <previews.Provider value={previews.show}>
@@ -399,19 +403,21 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
         >
           {!state.canSculpt && (
             <p className={styles.toast}>
-              This viewport can't edit the terrain. Switch to the Babylon viewport to edit it.
+              {t(
+                "This viewport can't edit the terrain. Switch to the Babylon viewport to edit it.",
+              )}
             </p>
           )}
           {state.layoutChanged && (
             <div className={styles.toast}>
-              <span>The scene's parcels changed since the terrain was made.</span>
+              <span>{t("The scene's parcels changed since the terrain was made.")}</span>
               <Button
                 variant="secondary"
                 size="sm"
                 disabled={busy}
                 onClick={() => void perform({ type: 'sync' })}
               >
-                Fit to the parcels
+                {t('Fit to the parcels')}
               </Button>
             </div>
           )}
@@ -435,14 +441,14 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
         <div
           className={styles.popover}
           role="dialog"
-          aria-label={popover === 'view' ? 'View' : 'Terrain settings'}
+          aria-label={popover === 'view' ? t('View') : t('Terrain settings')}
         >
           <header className={styles.cardHeader}>
-            <h3 className={styles.popoverTitle}>{popover === 'view' ? 'View' : 'Terrain'}</h3>
+            <h3 className={styles.popoverTitle}>{popover === 'view' ? t('View') : t('Terrain')}</h3>
             <button
               type="button"
               className={styles.iconButton}
-              aria-label="Close"
+              aria-label={t('Close')}
               onClick={() => setPopover(null)}
             >
               <TbX />

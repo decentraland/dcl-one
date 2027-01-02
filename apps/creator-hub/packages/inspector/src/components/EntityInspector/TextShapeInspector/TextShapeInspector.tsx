@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 
+import { t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { useAllEntitiesHaveComponent } from '../../../hooks/sdk/useHasComponent';
 import { useMultiComponentInput } from '../../../hooks/sdk/useComponentInput';
@@ -41,12 +42,12 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
 
   return (
     <Container
-      label="TextShape"
+      label={t('TextShape')}
       className="TextShape"
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="Display text in the 3D space"
+          text={t('Display text in the 3D space')}
           link="https://docs.decentraland.org/creator/scenes-sdk7/3d-content-essentials/text"
           type="help"
         />
@@ -57,24 +58,24 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
     >
       <Block>
         <TextArea
-          label="Text"
+          label={t('Text')}
           {...getInputProps('text')}
         />
       </Block>
       <Block>
         <ColorField
-          label="Text Color"
+          label={t('Text Color')}
           {...getInputProps('textColor')}
         />
       </Block>
       <Block className="font-row">
         <Dropdown
-          label="Font"
+          label={t('Font')}
           options={FONTS}
           {...getInputProps('font')}
         />
         <TextField
-          label="Font Size"
+          label={t('Font Size')}
           autoSelect
           type="number"
           {...getInputProps('fontSize')}
@@ -82,9 +83,9 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
         <CheckboxField
           label={
             <>
-              Font Auto-Size{' '}
+              {t('Font Auto-Size')}{' '}
               <InfoTooltip
-                text="Ignores Font Size and scales the text to fit inside the Size box."
+                text={t('Ignores Font Size and scales the text to fit inside the Size box.')}
                 type="help"
               />
             </>
@@ -93,13 +94,13 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
           checked={!!fontAutoSize.value}
         />
       </Block>
-      <Block label="Text Align">
+      <Block label={t('Text Align')}>
         <Dropdown
           options={TEXT_ALIGN_MODES}
           {...getInputProps('textAlign')}
         />
       </Block>
-      <Block label="Padding">
+      <Block label={t('Padding')}>
         <TextField
           autoSelect
           leftLabel="↑"
@@ -125,10 +126,10 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
           {...getInputProps('paddingLeft')}
         />
       </Block>
-      <Block label="Line">
+      <Block label={t('Line')}>
         <TextField
           autoSelect
-          leftLabel="Spacing"
+          leftLabel={t('Spacing')}
           type="number"
           {...getInputProps('lineSpacing')}
         />
@@ -137,9 +138,11 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
         <CheckboxField
           label={
             <>
-              Text Wrapping{' '}
+              {t('Text Wrapping')}{' '}
               <InfoTooltip
-                text="Breaks the text into new lines when it reaches the width set in Size. When off, the text stays on a single line."
+                text={t(
+                  'Breaks the text into new lines when it reaches the width set in Size. When off, the text stays on a single line.',
+                )}
                 type="help"
               />
             </>
@@ -151,9 +154,11 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
       <Block
         label={
           <>
-            Size{' '}
+            {t('Size')}{' '}
             <InfoTooltip
-              text="Width and height of the text area, in meters. Text Wrapping and Font Auto-Size fit the text into this box, and alignment and padding are relative to it."
+              text={t(
+                'Width and height of the text area, in meters. Text Wrapping and Font Auto-Size fit the text into this box, and alignment and padding are relative to it.',
+              )}
               type="help"
             />
           </>
@@ -175,14 +180,14 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
       <Block>
         <TextField
           autoSelect
-          label="Outline Width"
+          label={t('Outline Width')}
           type="number"
           {...getInputProps('outlineWidth')}
         />
       </Block>
       <Block>
         <ColorField
-          label="Outline color"
+          label={t('Outline color')}
           {...getInputProps('outlineColor')}
         />
       </Block>

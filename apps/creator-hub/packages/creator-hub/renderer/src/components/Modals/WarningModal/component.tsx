@@ -15,7 +15,7 @@ interface Props {
 }
 
 export function WarningModal({ open, onClose }: Props) {
-  const { settings, updateAppSettings } = useSettings();
+  const { updateAppSettings } = useSettings();
   const [dontShowAgain, setDontShowAgain] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -31,16 +31,10 @@ export function WarningModal({ open, onClose }: Props) {
     setIsLoading(true);
 
     if (dontShowAgain) {
-      updateAppSettings({
-        ...settings,
-        previewOptions: {
-          ...settings.previewOptions,
-          showWarnings: false,
-        },
-      });
+      updateAppSettings({ previewOptions: { showWarnings: false } });
     }
     onClose(true);
-  }, [isLoading, dontShowAgain, settings, updateAppSettings, onClose]);
+  }, [isLoading, dontShowAgain, updateAppSettings, onClose]);
 
   return (
     <Modal

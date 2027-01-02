@@ -1,6 +1,7 @@
 import React from 'react';
 import type { Entity } from '@dcl/ecs';
 
+import { t } from '../../../../lib/i18n';
 import { useSdk } from '../../../../hooks/sdk/useSdk';
 import { Dropdown } from '../../../ui/Dropdown';
 
@@ -22,17 +23,18 @@ export function ActionNameField({ label, value, entity, disabled, onChange }: Pr
   const isStale = !!value && !names.includes(value);
 
   const options = names.map(name => ({ value: name, label: name }));
-  if (isStale) options.unshift({ value, label: `${value} (not an action of this item)` });
+  if (isStale)
+    options.unshift({ value, label: t('{value} (not an action of this item)', { value }) });
 
   return (
     <Dropdown
       label={label}
-      placeholder={entity ? 'Select an action' : 'Select an item first'}
-      empty="This item has no actions."
+      placeholder={entity ? t('Select an action') : t('Select an item first')}
+      empty={t('This item has no actions.')}
       disabled={disabled || !entity}
       options={options}
       value={value}
-      error={isStale ? `"${value}" is not one of this item's actions.` : undefined}
+      error={isStale ? t('"{value}" is not one of this item\'s actions.', { value }) : undefined}
       onChange={e => onChange(String(e.target.value))}
     />
   );

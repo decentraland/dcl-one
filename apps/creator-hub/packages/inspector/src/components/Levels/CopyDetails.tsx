@@ -2,6 +2,7 @@ import React, { useCallback, useMemo, useState } from 'react';
 import type { Entity } from '@dcl/ecs';
 import { EditorHexagons, EditorLink, EditorNodeTypePrefab, GeneralReset } from '@dcl/one-ui';
 
+import { t } from '../../lib/i18n';
 import { withSdk } from '../../hoc/withSdk';
 import { useChange } from '../../hooks/sdk/useChange';
 import { useSnackbar } from '../../hooks/useSnackbar';
@@ -11,7 +12,7 @@ import { debounce } from '../../lib/utils/debounce';
 import MoreOptionsMenu from '../EntityInspector/MoreOptionsMenu';
 import { Alert } from '../ui';
 import { useLevels } from './context';
-import { countCopiesLabel, countOf, getOverrideLabel } from './labels';
+import { getOverrideLabel } from './labels';
 import { LevelPicture } from './LevelPicture';
 import { SmallButton } from './SmallButton';
 import { useCreateSelection } from './useCreateSelection';
@@ -22,9 +23,9 @@ import styles from './CopyDetails.module.css';
 const REFRESH_MS = 100;
 
 const WARNINGS: Record<Exclude<CopyStatus, 'ok'>, string> = {
-  outdated: 'This copy is behind its level.',
-  changed: 'Parts of this copy were added, deleted or moved in an editor without levels.',
-  missing: 'The level of this copy is not in the scene, so the copy no longer follows it.',
+  outdated: t('This copy is behind its level.'),
+  changed: t('Parts of this copy were added, deleted or moved in an editor without levels.'),
+  missing: t('The level of this copy is not in the scene, so the copy no longer follows it.'),
 };
 
 /** Makes a level of the entity that is selected, when that is an ordinary group. */
@@ -42,7 +43,7 @@ function CreateButton() {
           size={14}
           aria-hidden
         />
-        Create level
+        {t('Create level')}
       </SmallButton>
     </div>
   );
@@ -78,7 +79,7 @@ export const CopyDetails = withSdk<{ entity: Entity }>(({ sdk, entity }) => {
   const id = inner?.level ?? link.level;
   const level = levels.state.levels.get(id);
   const count = countCopies(overview, id);
-  const place = levels.tabs?.active == null ? 'in this scene' : 'in this level';
+  const inScene = levels.tabs?.active == null;
 
   const part = getPart(link, entity);
   const entities = new Map(link.parts.map(item => [item.part, item.entity as Entity]));
@@ -103,8 +104,8 @@ export const CopyDetails = withSdk<{ entity: Entity }>(({ sdk, entity }) => {
       const name = changed?.name;
       void pushNotification(
         'success',
-        `Every ${name} has it now`,
-        `${countCopiesLabel(all)} updated`,
+        t('Every {name} has it now', { name }),
+        t('{count, plural, one {# copy} other {# copies}} updated', { count: all }),
       );
       const picture = changed && (await levels.tabs?.takePicture(changed));
       if (picture) await levels.tabs?.setPicture(link.level, picture);
@@ -117,20 +118,20 @@ export const CopyDetails = withSdk<{ entity: Entity }>(({ sdk, entity }) => {
       ? []
       : [
           {
-            label: `Select ${topName}`,
+            label: t('Select {topName}', { topName }),
             leftIcon: <EditorNodeTypePrefab size={16} />,
             onClick: () => select(top),
           },
         ]),
     {
-      label: 'Select all copies',
+      label: t('Select all copies'),
       leftIcon: <EditorHexagons size={16} />,
       onClick: () => void levels.actions.selectAll(id),
     },
     ...(isTop
       ? [
           {
-            label: 'Unlink from level',
+            label: t('Unlink from level'),
             leftIcon: <EditorLink size={16} />,
             onClick: () => void levels.actions.unlink(copy),
           },
@@ -141,7 +142,7 @@ export const CopyDetails = withSdk<{ entity: Entity }>(({ sdk, entity }) => {
   return (
     <section
       className={styles.card}
-      aria-label="Level"
+      aria-label={t('Level')}
     >
       <div className={styles.head}>
         <LevelPicture
@@ -153,14 +154,16 @@ export const CopyDetails = withSdk<{ entity: Entity }>(({ sdk, entity }) => {
             className={styles.name}
             title={level?.name}
           >
-            {level?.name ?? 'Missing level'}
+            {level?.name ?? t('Missing level')}
           </strong>
           <span className={styles.role}>
             {isTop
-              ? `Copy · ${count} ${place}`
+              ? inScene
+                ? t('Copy · {count} in this scene', { count })
+                : t('Copy · {count} in this level', { count })
               : inner
-                ? `Inside ${topName}`
-                : `Part of ${topName}`}
+                ? t('Inside {topName}', { topName })
+                : t('Part of {topName}', { topName })}
           </span>
         </div>
       </div>
@@ -168,10 +171,10 @@ export const CopyDetails = withSdk<{ entity: Entity }>(({ sdk, entity }) => {
         {level && levels.tabs && (
           <SmallButton
             tinted
-            title="Edit the original, which changes every copy"
+            title={t('Edit the original, which changes every copy')}
             onClick={() => levels.tabs?.open(id, entity)}
           >
-            Open level
+            {t('Open level')}
           </SmallButton>
         )}
         <MoreOptionsMenu options={options} />
@@ -185,7 +188,7 @@ export const CopyDetails = withSdk<{ entity: Entity }>(({ sdk, entity }) => {
                 className={styles.fix}
                 onClick={edit(() => session.update(top))}
               >
-                {status === 'changed' ? 'Repair' : 'Update'}
+                {status === 'changed' ? t('Repair') : t('Update')}
               </SmallButton>
             )}
           </Alert>
@@ -195,13 +198,15 @@ export const CopyDetails = withSdk<{ entity: Entity }>(({ sdk, entity }) => {
         <div className={styles.changes}>
           <div className={styles.changesHeader}>
             <h3 className={styles.changesTitle}>
-              {countOf(overrides.length, 'change')} on this copy only
+              {t('{count, plural, one {# change} other {# changes}} on this copy only', {
+                count: overrides.length,
+              })}
             </h3>
             {isTop && overrides.length > 1 && (
               <MoreOptionsMenu
                 options={[
-                  { label: 'Apply all of them to all copies', onClick: apply() },
-                  { label: 'Reset all of them', onClick: edit(() => session.reset(top)) },
+                  { label: t('Apply all of them to all copies'), onClick: apply() },
+                  { label: t('Reset all of them'), onClick: edit(() => session.reset(top)) },
                 ]}
               />
             )}
@@ -224,17 +229,17 @@ export const CopyDetails = withSdk<{ entity: Entity }>(({ sdk, entity }) => {
                   <button
                     type="button"
                     className={styles.link}
-                    aria-label={`Apply ${label} to all copies`}
-                    title="Change the level, and with it every copy"
+                    aria-label={t('Apply {label} to all copies', { label })}
+                    title={t('Change the level, and with it every copy')}
                     onClick={apply(item)}
                   >
-                    Apply to all
+                    {t('Apply to all')}
                   </button>
                   <button
                     type="button"
                     className={styles.link}
-                    aria-label={`Reset ${label}`}
-                    title="Go back to the level’s value"
+                    aria-label={t('Reset {label}', { label })}
+                    title={t('Go back to the level’s value')}
                     onClick={edit(() => session.reset(top, [item]))}
                   >
                     <GeneralReset

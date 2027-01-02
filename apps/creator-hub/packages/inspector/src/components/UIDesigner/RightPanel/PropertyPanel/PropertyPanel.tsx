@@ -8,6 +8,7 @@ import { IoCubeOutline } from 'react-icons/io5';
 import { IoOptionsOutline } from 'react-icons/io5';
 import { IoPhoneLandscapeOutline } from 'react-icons/io5';
 import { IoWarningOutline } from 'react-icons/io5';
+import { t, tRich } from '../../../../lib/i18n';
 import { cx } from '../../../../lib/utils/cx';
 import type { Entity } from '@dcl/ecs';
 import { classifyNode } from '../../shared/tree-model';
@@ -94,7 +95,7 @@ const AddPropertyMenu: React.FC<{ fields: FieldConfig[]; onAdd: (f: FieldConfig)
     >
       <summary className="ui-designer-add-prop-trigger">
         <AiOutlinePlus aria-hidden />
-        Add property
+        {t('Add property')}
       </summary>
       <ul className="ui-designer-add-prop-menu">
         {fields.map(f => (
@@ -116,21 +117,22 @@ const AddPropertyMenu: React.FC<{ fields: FieldConfig[]; onAdd: (f: FieldConfig)
 };
 
 const LAYER_LABELS: Record<InteractionStateKey, string> = {
-  base: 'Default',
-  hover: 'Hover',
-  press: 'Pressed',
-  active: 'Selected',
+  base: t('Default'),
+  hover: t('Hover'),
+  press: t('Pressed'),
+  active: t('Selected'),
 };
 
 const LAYER_HINTS: Record<InteractionStateKey, string> = {
-  base: 'The resting style.',
-  hover: 'While the pointer is over this node.',
-  press: 'While the pointer is held down on this node.',
-  active: 'While the bound condition below is true — a selected tab, a checked toggle.',
+  base: t('The resting style.'),
+  hover: t('While the pointer is over this node.'),
+  press: t('While the pointer is held down on this node.'),
+  active: t('While the bound condition below is true — a selected tab, a checked toggle.'),
 };
 
-const STATES_INFO =
-  'Style this node differently while the pointer is over it, while it is held down, or while a bound condition is true.';
+const STATES_INFO = t(
+  'Style this node differently while the pointer is over it, while it is held down, or while a bound condition is true.',
+);
 
 export const StatesBar: React.FC<{
   node: CodeUINode;
@@ -153,7 +155,7 @@ export const StatesBar: React.FC<{
   return (
     <div className="ui-designer-states-bar">
       <Block
-        label="Interaction States"
+        label={t('Interaction States')}
         info={STATES_INFO}
         className="ui-designer-section-header"
       >
@@ -163,13 +165,13 @@ export const StatesBar: React.FC<{
             className="ui-designer-prop-remove ui-designer-icon-btn ui-designer-compact"
             aria-label={
               layer === 'base'
-                ? 'Remove interaction states'
-                : `Remove the ${LAYER_LABELS[layer]} state`
+                ? t('Remove interaction states')
+                : t('Remove the {state} state', { state: LAYER_LABELS[layer] })
             }
             title={
               layer === 'base'
-                ? 'Remove interaction states — keeps the Default style, drops the overrides'
-                : `Remove the ${LAYER_LABELS[layer]} state`
+                ? t('Remove interaction states — keeps the Default style, drops the overrides')
+                : t('Remove the {state} state', { state: LAYER_LABELS[layer] })
             }
             onClick={() => {
               if (layer === 'base') {
@@ -186,7 +188,7 @@ export const StatesBar: React.FC<{
           <button
             type="button"
             className="ui-designer-prop-add ui-designer-icon-btn ui-designer-compact"
-            aria-label="Add interaction states"
+            aria-label={t('Add interaction states')}
             title={STATES_INFO}
             onClick={() => {
               void addInteractionStates(id);
@@ -202,7 +204,7 @@ export const StatesBar: React.FC<{
           <div
             className="ui-designer-states-tabs"
             role="tablist"
-            aria-label="Interaction state"
+            aria-label={t('Interaction state')}
           >
             {INTERACTION_STATES.map(key => {
               const present = key === 'base' || !!interaction.states[key];
@@ -216,7 +218,10 @@ export const StatesBar: React.FC<{
                   title={
                     present
                       ? LAYER_HINTS[key]
-                      : `Add a ${LAYER_LABELS[key]} state — ${LAYER_HINTS[key]}`
+                      : t('Add a {state} state — {hint}', {
+                          state: LAYER_LABELS[key],
+                          hint: LAYER_HINTS[key],
+                        })
                   }
                   onClick={() => (present ? onPick(key) : addLayer(key))}
                 >
@@ -233,12 +238,13 @@ export const StatesBar: React.FC<{
 };
 
 const PLATFORM_TABS: { key: DeviceKind; label: string; icon: React.ReactNode }[] = [
-  { key: 'desktop', label: 'Desktop', icon: <DesktopIcon /> },
-  { key: 'mobile', label: 'Mobile', icon: <IoPhoneLandscapeOutline aria-hidden /> },
+  { key: 'desktop', label: t('Desktop'), icon: <DesktopIcon /> },
+  { key: 'mobile', label: t('Mobile'), icon: <IoPhoneLandscapeOutline aria-hidden /> },
 ];
 
-const VARIANTS_INFO =
-  'Give this GUI a separate mobile layout — each device gets its own tree, and the scene picks one at runtime.';
+const VARIANTS_INFO = t(
+  'Give this GUI a separate mobile layout — each device gets its own tree, and the scene picks one at runtime.',
+);
 
 const VariantsBar: React.FC<{
   node: CodeUINode;
@@ -266,7 +272,7 @@ const VariantsBar: React.FC<{
   return (
     <div className="ui-designer-states-bar">
       <Block
-        label="Device Variants"
+        label={t('Device Variants')}
         info={VARIANTS_INFO}
         className="ui-designer-section-header"
       >
@@ -274,8 +280,8 @@ const VariantsBar: React.FC<{
           <button
             type="button"
             className="ui-designer-prop-remove ui-designer-icon-btn ui-designer-compact"
-            aria-label="Remove device variants"
-            title="Remove device variants — the layout you're editing becomes the only one"
+            aria-label={t('Remove device variants')}
+            title={t("Remove device variants — the layout you're editing becomes the only one")}
             onClick={handleRemove}
           >
             <TrashIcon />
@@ -284,7 +290,7 @@ const VariantsBar: React.FC<{
           <button
             type="button"
             className="ui-designer-prop-add ui-designer-icon-btn ui-designer-compact"
-            aria-label="Add device variants"
+            aria-label={t('Add device variants')}
             title={VARIANTS_INFO}
             onClick={() => {
               void addPlatformVariant(id);
@@ -300,50 +306,57 @@ const VariantsBar: React.FC<{
           <div
             className="ui-designer-states-tabs ui-designer-segmented"
             role="tablist"
-            aria-label="Device variant"
+            aria-label={t('Device variant')}
           >
-            {PLATFORM_TABS.map(t => (
+            {PLATFORM_TABS.map(tab => (
               <button
-                key={t.key}
+                key={tab.key}
                 type="button"
                 role="tab"
-                aria-selected={t.key === platform}
+                aria-selected={tab.key === platform}
                 className="ui-designer-states-tab ui-designer-toggle"
-                title={`Edit the ${t.label} layout`}
-                onClick={() => dispatch(setPlatform({ platform: t.key }))}
+                title={t('Edit the {label} layout', { label: tab.label })}
+                onClick={() => dispatch(setPlatform({ platform: tab.key }))}
               >
-                {t.icon} {t.label}
+                {tab.icon} {tab.label}
               </button>
             ))}
           </div>
           <p className="ui-designer-states-hint">
-            This GUI has a separate layout per device. Editing the{' '}
-            {platform === 'mobile' ? 'Mobile' : 'Desktop'} tree.
+            {platform === 'mobile'
+              ? t('This GUI has a separate layout per device. Editing the Mobile tree.')
+              : t('This GUI has a separate layout per device. Editing the Desktop tree.')}
           </p>
         </>
       ) : null}
       <ConfirmModal
         isOpen={confirmOpen}
-        title={`Delete ${platform === 'mobile' ? 'Mobile' : 'Desktop'} Variant`}
-        confirmLabel={`Delete ${platform === 'mobile' ? 'Mobile' : 'Desktop'}`}
+        title={platform === 'mobile' ? t('Delete Mobile Variant') : t('Delete Desktop Variant')}
+        confirmLabel={platform === 'mobile' ? t('Delete Mobile') : t('Delete Desktop')}
         destructive
         onConfirm={confirmDelete}
         onCancel={() => setConfirmOpen(false)}
       >
-        Deleting the {platform === 'mobile' ? 'Mobile' : 'Desktop'} layout will delete its device
-        specific settings. Your {other === 'mobile' ? 'Mobile' : 'Desktop'} layout will remain
-        unchanged.
+        {platform === 'mobile'
+          ? t(
+              'Deleting the Mobile layout will delete its device specific settings. Your Desktop layout will remain unchanged.',
+            )
+          : t(
+              'Deleting the Desktop layout will delete its device specific settings. Your Mobile layout will remain unchanged.',
+            )}
       </ConfirmModal>
     </div>
   );
 };
 
 const ACTIVE_FLAG_FIELD: FieldConfig = {
-  label: 'Selected when',
+  label: t('Selected when'),
   componentId: 'ui::interaction',
   path: 'active',
   kind: 'boolean',
-  info: 'While this is true, the Selected style applies. Bind it to a boolean variable — a selected tab, a checked toggle.',
+  info: t(
+    'While this is true, the Selected style applies. Bind it to a boolean variable — a selected tab, a checked toggle.',
+  ),
 };
 
 const ActiveFlagRow: React.FC<{ entity: Entity; expr?: string }> = ({ entity, expr }) => {
@@ -360,13 +373,13 @@ const ActiveFlagRow: React.FC<{ entity: Entity; expr?: string }> = ({ entity, ex
         {expr ? (
           <Pill
             content={expr}
-            removeLabel={`Unbind ${expr} from ${ACTIVE_FLAG_FIELD.label}`}
+            removeLabel={t('Unbind {expr} from {label}', { expr, label: ACTIVE_FLAG_FIELD.label })}
             onRemove={() => void setInteractionActiveBinding(id, undefined)}
           />
         ) : (
           <div className="ui-designer-bindable-row">
             <div className="ui-designer-bindable-content">
-              <span className="ui-designer-states-unbound">Always off until bound</span>
+              <span className="ui-designer-states-unbound">{t('Always off until bound')}</span>
             </div>
             <BindAffordance
               field={ACTIVE_FLAG_FIELD}
@@ -409,11 +422,13 @@ const PanelHeader: React.FC<{ node: CodeUINode; hidden: boolean; onToggle: () =>
         type="button"
         className="ui-designer-panel-header-eye ui-designer-toggle ui-designer-compact"
         aria-pressed={hidden}
-        aria-label={hidden ? 'Show this node on the canvas' : 'Hide this node on the canvas'}
+        aria-label={hidden ? t('Show this node on the canvas') : t('Hide this node on the canvas')}
         title={
           hidden
-            ? 'Show this node on the canvas'
-            : 'Hide this node on the canvas — it still renders in the scene. Use Visibility is Active to remove it from the scene.'
+            ? t('Show this node on the canvas')
+            : t(
+                'Hide this node on the canvas — it still renders in the scene. Use Visibility is Active to remove it from the scene.',
+              )
         }
         onClick={onToggle}
       >
@@ -434,13 +449,15 @@ const VisibleRow: React.FC<{ visible: boolean; onToggle: (visible: boolean) => v
 }) => (
   <div className="ui-designer-property-row checkbox">
     <Block
-      label="Visibility is Active"
-      info="Off removes the node from the scene entirely — it stops rendering and stops taking up layout space. The eye above only hides it on the canvas."
+      label={t('Visibility is Active')}
+      info={t(
+        'Off removes the node from the scene entirely — it stops rendering and stops taking up layout space. The eye above only hides it on the canvas.',
+      )}
     >
       <CheckboxField
         color="tertiary"
         checked={visible}
-        aria-label="Visibility is Active"
+        aria-label={t('Visibility is Active')}
         onChange={e => onToggle(e.target.checked)}
       />
     </Block>
@@ -448,13 +465,14 @@ const VisibleRow: React.FC<{ visible: boolean; onToggle: (visible: boolean) => v
 );
 
 const SCENE_INSET_OPTIONS: { value: UiScreenInset; label: string }[] = [
-  { value: 'device', label: 'Device Safe Area' },
-  { value: 'interactable', label: 'Interactable Safe Area' },
-  { value: 'none', label: 'Full Screen' },
+  { value: 'device', label: t('Device Safe Area') },
+  { value: 'interactable', label: t('Interactable Safe Area') },
+  { value: 'none', label: t('Full Screen') },
 ];
 
-const SCENE_INSET_INFO =
-  'Which screen area this GUI is placed in. Full Screen uses the entire renderable screen. Interactable Safe Area excludes game-native UI such as chat, minimap and HUD indicators. Device Safe Area (mobile only) excludes physical constraints such as the notch, Dynamic Island and system bars. Requires @dcl/react-ecs 7.26.0+ in your scene.';
+const SCENE_INSET_INFO = t(
+  'Which screen area this GUI is placed in. Full Screen uses the entire renderable screen. Interactable Safe Area excludes game-native UI such as chat, minimap and HUD indicators. Device Safe Area (mobile only) excludes physical constraints such as the notch, Dynamic Island and system bars. Requires @dcl/react-ecs 7.26.0+ in your scene.',
+);
 
 /** Screen area the whole GUI is placed in — a root-only, per-scene-root choice. */
 const SceneInsetRow: React.FC<{
@@ -470,13 +488,13 @@ const SceneInsetRow: React.FC<{
   return (
     <div className="ui-designer-property-row">
       <Block
-        label="Scene Inset"
+        label={t('Scene Inset')}
         info={SCENE_INSET_INFO}
       >
         <Dropdown
           options={options}
           value={displayValue}
-          aria-label="Scene Inset"
+          aria-label={t('Scene Inset')}
           onChange={e => onChange(e.target.value as UiScreenInset)}
         />
       </Block>
@@ -578,12 +596,10 @@ const PropertyPanelComponent: React.FC = () => {
     return (
       <EmptyState
         icon={<IoOptionsOutline />}
-        title="No node selected"
-        message={
-          <>
-            Select a <strong>node</strong> to start editing its properties.
-          </>
-        }
+        title={t('No node selected')}
+        message={tRich('Select a <strong>node</strong> to start editing its properties.', {
+          strong: text => <strong>{text}</strong>,
+        })}
       />
     );
   }
@@ -592,7 +608,7 @@ const PropertyPanelComponent: React.FC = () => {
     return (
       <EmptyState
         icon={<IoCubeOutline />}
-        title={codeNode.componentRef.name ?? 'Component'}
+        title={codeNode.componentRef.name ?? t('Component')}
       />
     );
   }
@@ -601,8 +617,10 @@ const PropertyPanelComponent: React.FC = () => {
     return (
       <EmptyState
         icon={<IoOptionsOutline />}
-        title="Device variants"
-        message="This node renders a different subtree per device. Pick the Desktop or Mobile branch in the tree — or flip the canvas device toggle — to edit one."
+        title={t('Device variants')}
+        message={t(
+          'This node renders a different subtree per device. Pick the Desktop or Mobile branch in the tree — or flip the canvas device toggle — to edit one.',
+        )}
       />
     );
   }
@@ -645,13 +663,17 @@ const PropertyPanelComponent: React.FC = () => {
             className="ui-designer-prop-remove ui-designer-icon-btn ui-designer-compact"
             aria-label={
               overriding
-                ? `Reset ${field.label ?? 'property'} to its Default value`
-                : `Remove ${field.label ?? 'property'}`
+                ? t('Reset {property} to its Default value', {
+                    property: field.label ?? t('property'),
+                  })
+                : t('Remove {property}', { property: field.label ?? t('property') })
             }
             title={
               overriding
-                ? `Reset ${field.label ?? 'property'} to its Default value`
-                : `Remove ${field.label ?? 'property'}`
+                ? t('Reset {property} to its Default value', {
+                    property: field.label ?? t('property'),
+                  })
+                : t('Remove {property}', { property: field.label ?? t('property') })
             }
             onClick={() => writeAndDispatch(field.componentId, buildRemovePatch(field))}
           >
@@ -675,8 +697,8 @@ const PropertyPanelComponent: React.FC = () => {
         <button
           type="button"
           className="ui-designer-prop-add ui-designer-icon-btn ui-designer-compact"
-          aria-label={`Add ${field.label ?? 'property'}`}
-          title={`Add ${field.label ?? 'property'}`}
+          aria-label={t('Add {property}', { property: field.label ?? t('property') })}
+          title={t('Add {property}', { property: field.label ?? t('property') })}
           onClick={() => writeAndDispatch(field.componentId, buildAddPatch(field))}
         >
           <AiOutlinePlus aria-hidden />
@@ -775,10 +797,10 @@ const PropertyPanelComponent: React.FC = () => {
         if (rows.length === 0 && addable.length === 0) return null;
         return (
           <Container
-            key={group.title}
+            key={group.id}
             label={group.title}
-            initialOpen={!collapsed[group.title]}
-            onToggle={open => dispatch(setGroupCollapsed({ title: group.title, collapsed: !open }))}
+            initialOpen={!collapsed[group.id]}
+            onToggle={open => dispatch(setGroupCollapsed({ id: group.id, collapsed: !open }))}
           >
             <div className="ui-designer-property-rows">{rows}</div>
             {addable.length > 0 ? (

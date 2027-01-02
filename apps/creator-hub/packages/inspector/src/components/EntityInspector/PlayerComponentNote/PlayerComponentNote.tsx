@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 
+import { t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import type { SdkContextValue } from '../../../lib/sdk/context';
 import { Message, MessageType } from '../../ui/Message';
@@ -30,7 +31,10 @@ export const PlayerComponentNote = withSdk<Props>(({ sdk, children, smartItem })
     {sceneRunsScript(sdk, smartItem.script) && (
       <Message
         type={MessageType.WARNING}
-        text={`This scene has a ${smartItem.name} smart item. It sets this component when the scene starts, and its values replace the ones here.`}
+        text={t(
+          'This scene has a {name} smart item. It sets this component when the scene starts, and its values replace the ones here.',
+          { name: smartItem.name },
+        )}
       />
     )}
   </>

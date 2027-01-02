@@ -1,4 +1,5 @@
 import type { EcsEdit } from '../../types';
+import { inSentence, t } from '../../../i18n';
 import { parcelKey } from '../field';
 import type { PaintLayer, ScatterModel } from '../codec';
 import {
@@ -39,12 +40,14 @@ export function scatterActions(shared: Shared) {
     },
     async addScatterModel(source: { src: string } | { catalogId: string }) {
       if (shared.settings.scatter.length >= MAX_SCATTER_MODELS) {
-        throw new Error(`A terrain scatters at most ${MAX_SCATTER_MODELS} models`);
+        throw new Error(
+          t('A terrain scatters at most {MAX_SCATTER_MODELS} models', { MAX_SCATTER_MODELS }),
+        );
       }
       let src: string;
       let name: string;
       if ('catalogId' in source) {
-        if (!ctx.catalog) throw new Error('The asset catalog is not available here');
+        if (!ctx.catalog) throw new Error(t('The asset catalog is not available here'));
         src = await ctx.catalog.importModel(source.catalogId);
         name =
           shared.state.catalogModels?.find(m => m.id === source.catalogId)?.name ??
@@ -81,7 +84,9 @@ export function scatterActions(shared: Shared) {
       if (!next.layers.some(l => l.texture === texture.texture)) {
         if (!canAddLayer(next.layers)) {
           throw new Error(
-            `This terrain has its most layers. Remove one to paint the ${biome.label.toLowerCase()} biome.`,
+            t('This terrain has its most layers. Remove one to paint the {biome} biome.', {
+              biome: inSentence(biome.label),
+            }),
           );
         }
         const layer: PaintLayer = {
@@ -132,12 +137,17 @@ export function scatterActions(shared: Shared) {
       });
       shared.showLists();
       if (notes.length > 0) {
+        const missing = { biome: inSentence(biome.label), models: notes.join(', ') };
         shared.setState({
-          hint: `The ${biome.label.toLowerCase()} biome paints without ${notes.join(', ')}: ${
-            ctx.catalog
-              ? 'the terrain has its most models or the asset packs lack them'
-              : 'the asset packs are not available here'
-          }.`,
+          hint: ctx.catalog
+            ? t(
+                'The {biome} biome paints without {models}: the terrain has its most models or the asset packs lack them.',
+                missing,
+              )
+            : t(
+                'The {biome} biome paints without {models}: the asset packs are not available here.',
+                missing,
+              ),
         });
       }
     },

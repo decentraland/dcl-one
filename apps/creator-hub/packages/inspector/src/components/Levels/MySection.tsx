@@ -1,6 +1,7 @@
 import React from 'react';
 import { useDrop } from 'react-dnd';
 
+import { t } from '../../lib/i18n';
 import type { LevelDrop } from '../../lib/sdk/drag-drop';
 import { DropTypesEnum } from '../../lib/sdk/drag-drop';
 import { cx } from '../../lib/utils/cx';
@@ -34,21 +35,21 @@ export function MySection({ term }: { term: string }) {
   const count = all.length + failed.length + broken.length;
   return (
     <Section
-      title="My levels"
+      title={t('My levels')}
       count={count}
-      hint="In all your scenes"
+      hint={t('In all your scenes')}
       isFolded={levels.card.isMineFolded}
       onFold={isMineFolded => levels.setCard({ isMineFolded })}
       sectionRef={drop}
       note={
         mine.hasNotice && (
           <p className={styles.note}>
-            Your custom items are now here. The ones already in your scenes stay as they are.
+            {t('Your custom items are now here. The ones already in your scenes stay as they are.')}
             <SmallButton
               tinted
               onClick={mine.closeNotice}
             >
-              Got it
+              {t('Got it')}
             </SmallButton>
           </p>
         )
@@ -56,7 +57,7 @@ export function MySection({ term }: { term: string }) {
     >
       <ul
         className={cx(styles.cards, { [styles.over]: isOver })}
-        aria-label="My levels"
+        aria-label={t('My levels')}
       >
         {all.map(level => (
           <MyLevelCard
@@ -78,7 +79,7 @@ export function MySection({ term }: { term: string }) {
         ))}
         {!term && count === 0 && (
           <li className={styles.intro}>
-            Drag a level of this scene here to have it in all your scenes.
+            {t('Drag a level of this scene here to have it in all your scenes.')}
           </li>
         )}
       </ul>

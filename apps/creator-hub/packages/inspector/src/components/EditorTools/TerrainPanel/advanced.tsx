@@ -1,6 +1,7 @@
 import React from 'react';
 import { Color3 } from '@dcl/ecs-math';
 
+import { inSentence, t } from '../../../lib/i18n';
 import { Button } from '../../Button';
 import { CheckboxField, ColorPicker } from '../../ui';
 import { Section } from './Section';
@@ -45,16 +46,23 @@ export const MasksBlock: React.FC<Props & { tab: MaskTab }> = ({ state, perform,
   const mask = state.masks[tab];
   const set = (patch: Partial<typeof mask>) => void perform({ type: 'setMask', tab, mask: patch });
   return (
-    <Section label="Limit the brush">
+    <Section label={t('Limit the brush')}>
       <div className={styles.layerEditor}>
         <p className={styles.hint}>
-          Keep the brush off some ground: only on slopes in a range
-          {tab === 'scatter' ? ', only on some layers' : ''}, and never on the locked area.
+          {tab === 'scatter'
+            ? t(
+                'Keep the brush off some ground: only on slopes in a range, only on some layers, and never on the locked area.',
+              )
+            : t(
+                'Keep the brush off some ground: only on slopes in a range, and never on the locked area.',
+              )}
         </p>
-        <Hint label="The brush only works where the ground is this steep: 0° is flat, 90° a wall">
+        <Hint
+          label={t('The brush only works where the ground is this steep: 0° is flat, 90° a wall')}
+        >
           <div className={styles.pair}>
             <CommitRange
-              label="Slopes from (°)"
+              label={t('Slopes from (°)')}
               min={0}
               max={90}
               step={1}
@@ -62,7 +70,7 @@ export const MasksBlock: React.FC<Props & { tab: MaskTab }> = ({ state, perform,
               onCommit={slopeMin => set({ slopeMin: Math.min(slopeMin, mask.slopeMax) })}
             />
             <CommitRange
-              label="To (°)"
+              label={t('To (°)')}
               min={0}
               max={90}
               step={1}
@@ -75,9 +83,9 @@ export const MasksBlock: React.FC<Props & { tab: MaskTab }> = ({ state, perform,
           <div
             className={styles.chips}
             role="group"
-            aria-label="Only on layers"
+            aria-label={t('Only on layers')}
           >
-            <span className={styles.label}>Only on layers</span>
+            <span className={styles.label}>{t('Only on layers')}</span>
             {state.layers.map((layer, index) => {
               const on = mask.layers?.includes(index) ?? false;
               return (
@@ -98,9 +106,13 @@ export const MasksBlock: React.FC<Props & { tab: MaskTab }> = ({ state, perform,
             })}
           </div>
         )}
-        <WithInfo text="While on, the brush marks ground as locked (outlined in red) and Shift unlocks it. No brush changes locked ground.">
+        <WithInfo
+          text={t(
+            'While on, the brush marks ground as locked (outlined in red) and Shift unlocks it. No brush changes locked ground.',
+          )}
+        >
           <CheckboxField
-            label="Draw a locked area (L)"
+            label={t('Draw a locked area (L)')}
             checked={state.brush.lockPaint}
             onChange={e =>
               void perform({ type: 'setBrush', brush: { lockPaint: e.target.checked } })
@@ -118,7 +130,7 @@ export const ViewMenu: React.FC<Props> = ({ state, perform }) => {
   return (
     <div className={styles.section}>
       <CheckboxField
-        label="Slope colours"
+        label={t('Slope colours')}
         checked={state.analysis.slope}
         onChange={e => void perform({ type: 'setView', analysis: { slope: e.target.checked } })}
       />
@@ -130,13 +142,16 @@ export const ViewMenu: React.FC<Props> = ({ state, perform }) => {
                 className={styles.legendSwatch}
                 style={{ background: hexOfLinear(band.color) }}
               />
-              {band.name} {i === 0 ? `under ${band.below}°` : `to ${band.below}°`}
+              {t(band.name)}{' '}
+              {i === 0
+                ? t('under {below}°', { below: band.below })
+                : t('to {below}°', { below: band.below })}
             </li>
           ))}
         </ul>
       )}
       <CheckboxField
-        label="Contour lines"
+        label={t('Contour lines')}
         checked={contours !== null}
         onChange={e =>
           void perform({
@@ -147,7 +162,7 @@ export const ViewMenu: React.FC<Props> = ({ state, perform }) => {
       />
       {contours !== null && (
         <Segmented
-          label="Contour spacing"
+          label={t('Contour spacing')}
           value={String(contours)}
           options={CONTOUR_STEPS.map(step => ({ value: String(step), label: `${step} m` }))}
           onChange={value =>
@@ -156,7 +171,7 @@ export const ViewMenu: React.FC<Props> = ({ state, perform }) => {
         />
       )}
       <CheckboxField
-        label="Readout under the pointer"
+        label={t('Readout under the pointer')}
         checked={state.showReadout}
         onChange={e => void perform({ type: 'setView', showReadout: e.target.checked })}
       />
@@ -174,8 +189,13 @@ export const Readout: React.FC<{ state: Props['state'] }> = ({ state }) => {
       className={styles.readout}
       aria-live="off"
     >
-      {height.toFixed(2)} m · {slope}° · {layer} · {below.toFixed(1)} m below the{' '}
-      {state.maxHeight.toFixed(1)} m limit
+      {t('{height} m · {slope}° · {layer} · {below} m below the {maxHeight} m limit', {
+        height: height.toFixed(2),
+        slope,
+        layer,
+        below: below.toFixed(1),
+        maxHeight: state.maxHeight.toFixed(1),
+      })}
     </p>
   );
 };
@@ -197,11 +217,15 @@ export const LayerSettings: React.FC<Busy & { index: number }> = ({
     : (COVER_PRESETS.find(preset => preset.texture === layer.texture)?.id ?? 'custom');
   return (
     <>
-      <Section label="Automatic">
+      <Section label={t('Automatic')}>
         <div className={styles.layerEditor}>
-          <WithInfo text="Ground nobody painted takes this layer where it matches; later layers win. Hand paint always wins: the Auto swatch (0) hands ground back to the rules.">
+          <WithInfo
+            text={t(
+              'Ground nobody painted takes this layer where it matches; later layers win. Hand paint always wins: the Auto swatch (0) hands ground back to the rules.',
+            )}
+          >
             <CheckboxField
-              label="Cover ground by slope"
+              label={t('Cover ground by slope')}
               checked={!!rule}
               disabled={busy}
               onChange={e =>
@@ -217,7 +241,7 @@ export const LayerSettings: React.FC<Busy & { index: number }> = ({
             <>
               <div className={styles.pair}>
                 <CommitRange
-                  label="Slopes from (°)"
+                  label={t('Slopes from (°)')}
                   min={0}
                   max={90}
                   step={1}
@@ -226,7 +250,7 @@ export const LayerSettings: React.FC<Busy & { index: number }> = ({
                   onCommit={slopeMin => setLayer({ rule: { ...rule, slopeMin } })}
                 />
                 <CommitRange
-                  label="To (°)"
+                  label={t('To (°)')}
                   min={0}
                   max={90}
                   step={1}
@@ -237,7 +261,7 @@ export const LayerSettings: React.FC<Busy & { index: number }> = ({
               </div>
               <div className={styles.pair}>
                 <CommitRange
-                  label="Heights from (m)"
+                  label={t('Heights from (m)')}
                   min={0}
                   max={Math.max(1, Math.ceil(state.maxHeight))}
                   step={0.5}
@@ -246,7 +270,7 @@ export const LayerSettings: React.FC<Busy & { index: number }> = ({
                   onCommit={heightMin => setLayer({ rule: { ...rule, heightMin } })}
                 />
                 <CommitRange
-                  label="To (m)"
+                  label={t('To (m)')}
                   min={0}
                   max={MAX_RULE_HEIGHT}
                   step={0.5}
@@ -259,16 +283,16 @@ export const LayerSettings: React.FC<Busy & { index: number }> = ({
           )}
         </div>
       </Section>
-      <Section label="Material">
+      <Section label={t('Material##the look of the ground')}>
         <div className={styles.layerEditor}>
           <ColorPicker
-            label="Colour"
+            label={t('Colour')}
             value={hexOfLinear(layer.color ?? [1, 1, 1])}
             disabled={busy}
             onChange={e => setLayer({ color: linearOfHex(String(e.target.value)) })}
           />
           <CommitRange
-            label="Shine"
+            label={t('Shine')}
             min={0}
             max={1}
             step={0.05}
@@ -276,38 +300,44 @@ export const LayerSettings: React.FC<Busy & { index: number }> = ({
             disabled={busy}
             onCommit={shine => setLayer({ roughness: Math.round((1 - shine) * 100) / 100 })}
           />
-          <Hint label="Adds a layer with this texture, darker and glossier">
+          <Hint label={t('Adds a layer with this texture, darker and glossier')}>
             <Button
               variant="secondary"
               size="sm"
               disabled={busy || state.layers.length >= state.maxLayers}
               onClick={() => void perform({ type: 'addWetCopy', index })}
             >
-              Make wet copy
+              {t('Make wet copy')}
             </Button>
           </Hint>
         </div>
       </Section>
-      <Section label="Cover">
+      <Section label={t('Cover')}>
         <div className={styles.layerEditor}>
-          <WithInfo text="A cover lies on the ground and raises it a little, like snow or sand. None takes it away; the layer keeps its paint.">
+          <WithInfo
+            text={t(
+              'A cover lies on the ground and raises it a little, like snow or sand. None takes it away; the layer keeps its paint.',
+            )}
+          >
             <Segmented
-              label="Cover"
+              label={t('Cover')}
               value={coverKind}
               disabled={busy}
               options={[
-                { value: 'none', label: 'None', hint: 'The layer only colours the ground' },
+                { value: 'none', label: t('None'), hint: t('The layer only colours the ground') },
                 ...COVER_PRESETS.map(preset => ({
                   value: preset.id,
-                  label: preset.name,
-                  hint: `Turns this layer into ${preset.name.toLowerCase()} lying on the ground`,
+                  label: t(preset.name),
+                  hint: t('Turns this layer into {name} lying on the ground', {
+                    name: inSentence(t(preset.name)),
+                  }),
                 })),
                 ...(coverKind === 'custom'
                   ? [
                       {
                         value: 'custom',
-                        label: 'Own texture',
-                        hint: 'A cover with its own texture',
+                        label: t('Own texture'),
+                        hint: t('A cover with its own texture'),
                       },
                     ]
                   : []),
@@ -326,7 +356,7 @@ export const LayerSettings: React.FC<Busy & { index: number }> = ({
           {cover && (
             <>
               <CommitRange
-                label="Depth (m)"
+                label={t('Depth (m)')}
                 min={0}
                 max={MAX_COVER_DEPTH}
                 step={0.01}
@@ -335,7 +365,7 @@ export const LayerSettings: React.FC<Busy & { index: number }> = ({
                 onCommit={depth => setLayer({ cover: { ...cover, depth } })}
               />
               <CommitRange
-                label="Thins out above (°)"
+                label={t('Thins out above (°)')}
                 min={0}
                 max={90}
                 step={1}
@@ -363,7 +393,7 @@ export const TintField: React.FC<Props> = ({ state, perform }) => {
   return (
     <>
       <ColorPicker
-        label="Tint"
+        label={t('Tint')}
         value={hexOfBytes(state.brush.tint)}
         onChange={e =>
           void perform({ type: 'setBrush', brush: { tint: bytesOfHex(String(e.target.value)) } })
@@ -372,7 +402,7 @@ export const TintField: React.FC<Props> = ({ state, perform }) => {
       <div
         className={styles.chips}
         role="group"
-        aria-label="Tint swatches"
+        aria-label={t('Tint swatches')}
       >
         {swatches.map(rgb => (
           <button
@@ -380,7 +410,7 @@ export const TintField: React.FC<Props> = ({ state, perform }) => {
             type="button"
             className={styles.tintSwatch}
             style={{ background: hexOfBytes(rgb) }}
-            aria-label={`Tint ${hexOfBytes(rgb)}`}
+            aria-label={t('Tint {rgb}', { rgb: hexOfBytes(rgb) })}
             onClick={() => void perform({ type: 'setBrush', brush: { tint: rgb } })}
           />
         ))}

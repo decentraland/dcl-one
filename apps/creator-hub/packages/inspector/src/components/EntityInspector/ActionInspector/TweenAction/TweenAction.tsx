@@ -5,6 +5,7 @@ import {
   type ActionPayload,
   type ActionType,
 } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import { Block } from '../../../Block';
 import { Dropdown, TextField, RangeField, InfoTooltip, CheckboxField } from '../../../ui';
@@ -12,29 +13,29 @@ import { isValidTween } from './utils';
 import type { Props } from './types';
 
 const TweenMapOption: Record<string, string> = {
-  [TweenType.MOVE_ITEM]: 'Move Item',
-  [TweenType.ROTATE_ITEM]: 'Rotate Item',
-  [TweenType.SCALE_ITEM]: 'Scale Item',
-  [TweenType.KEEP_ROTATING_ITEM]: 'Keep Rotating Item',
+  [TweenType.MOVE_ITEM]: t('Move Item'),
+  [TweenType.ROTATE_ITEM]: t('Rotate Item'),
+  [TweenType.SCALE_ITEM]: t('Scale Item'),
+  [TweenType.KEEP_ROTATING_ITEM]: t('Keep Rotating Item'),
 };
 
 const InterpolationMapOption: Record<string, string> = {
-  [InterpolationType.LINEAR]: 'Linear',
-  [InterpolationType.EASEINQUAD]: 'Ease in Quad',
-  [InterpolationType.EASEOUTQUAD]: 'Ease out Quad',
-  [InterpolationType.EASEQUAD]: 'Ease Quad',
-  [InterpolationType.EASEINSINE]: 'Ease in Sine',
-  [InterpolationType.EASEOUTSINE]: 'Ease out Sine',
-  [InterpolationType.EASESINE]: 'Ease in/out Sine',
-  [InterpolationType.EASEINEXPO]: 'Ease in Expo',
-  [InterpolationType.EASEOUTEXPO]: 'Ease out Expo',
-  [InterpolationType.EASEEXPO]: 'Ease in/out Expo',
-  [InterpolationType.EASEINELASTIC]: 'Ease in Elastic',
-  [InterpolationType.EASEOUTELASTIC]: 'Ease out Elastic',
-  [InterpolationType.EASEELASTIC]: 'Ease in/out Elastic',
-  [InterpolationType.EASEINBOUNCE]: 'Ease in Bounce',
-  [InterpolationType.EASEOUTEBOUNCE]: 'Ease out Bounce',
-  [InterpolationType.EASEBOUNCE]: 'Ease in/out Bounce',
+  [InterpolationType.LINEAR]: t('Linear'),
+  [InterpolationType.EASEINQUAD]: t('Ease in Quad'),
+  [InterpolationType.EASEOUTQUAD]: t('Ease out Quad'),
+  [InterpolationType.EASEQUAD]: t('Ease Quad'),
+  [InterpolationType.EASEINSINE]: t('Ease in Sine'),
+  [InterpolationType.EASEOUTSINE]: t('Ease out Sine'),
+  [InterpolationType.EASESINE]: t('Ease in/out Sine'),
+  [InterpolationType.EASEINEXPO]: t('Ease in Expo'),
+  [InterpolationType.EASEOUTEXPO]: t('Ease out Expo'),
+  [InterpolationType.EASEEXPO]: t('Ease in/out Expo'),
+  [InterpolationType.EASEINELASTIC]: t('Ease in Elastic'),
+  [InterpolationType.EASEOUTELASTIC]: t('Ease out Elastic'),
+  [InterpolationType.EASEELASTIC]: t('Ease in/out Elastic'),
+  [InterpolationType.EASEINBOUNCE]: t('Ease in Bounce'),
+  [InterpolationType.EASEOUTEBOUNCE]: t('Ease out Bounce'),
+  [InterpolationType.EASEBOUNCE]: t('Ease in/out Bounce'),
 };
 
 function parseDuration(value: string | number): string {
@@ -137,9 +138,9 @@ const TweenAction: React.FC<Props> = ({ tween: tweenProp, onUpdateTween }: Props
   const renderTweenInfo = useMemo(
     () => (
       <InfoTooltip
-        text={
-          "Use the tween type to change the item's position, scale, or rotation over a period of time."
-        }
+        text={t(
+          "Use the tween type to change the item's position, scale, or rotation over a period of time.",
+        )}
         link="https://docs.decentraland.org/creator/scene-editor/interactivity/smart-items-advanced#moving-rotating-or-scaling"
       />
     ),
@@ -148,21 +149,31 @@ const TweenAction: React.FC<Props> = ({ tween: tweenProp, onUpdateTween }: Props
 
   const renderRelativeInfo = useMemo(
     () => (
-      <InfoTooltip text="Relative tweens modify an item's position, scale, or rotation in relation to its current state, while absolute tweens fix them relative to the world." />
+      <InfoTooltip
+        text={t(
+          "Relative tweens modify an item's position, scale, or rotation in relation to its current state, while absolute tweens fix them relative to the world.",
+        )}
+      />
     ),
     [],
   );
 
   const rendeCurveTypeInfo = useMemo(
     () => (
-      <InfoTooltip text="Tweens can follow different Curve Types that affect the rate of change over time." />
+      <InfoTooltip
+        text={t(
+          'Tweens can follow different Curve Types that affect the rate of change over time.',
+        )}
+      />
     ),
     [],
   );
 
   const renderDurationInfo = useMemo(
     () => (
-      <InfoTooltip text="The duration set how long the whole movement should take in seconds." />
+      <InfoTooltip
+        text={t('The duration sets how long the whole movement should take in seconds.')}
+      />
     ),
     [],
   );
@@ -170,13 +181,13 @@ const TweenAction: React.FC<Props> = ({ tween: tweenProp, onUpdateTween }: Props
   const getLabel = useCallback(() => {
     switch (tween.type) {
       case TweenType.ROTATE_ITEM:
-        return 'End Rotation';
+        return t('End Rotation');
       case TweenType.SCALE_ITEM:
-        return 'End Scale';
+        return t('End Scale');
       case TweenType.KEEP_ROTATING_ITEM:
-        return 'Direction';
+        return t('Direction');
       default:
-        return 'End Position';
+        return t('End Position');
     }
   }, [tween.type]);
 
@@ -186,8 +197,12 @@ const TweenAction: React.FC<Props> = ({ tween: tweenProp, onUpdateTween }: Props
     <div className="TweenActionContainer">
       <div className="row">
         <Dropdown
-          label={<>Select Tween {renderTweenInfo}</>}
-          placeholder="Select a Tween Type"
+          label={
+            <>
+              {t('Select Tween')} {renderTweenInfo}
+            </>
+          }
+          placeholder={t('Select a Tween Type')}
           options={[
             ...Object.values(TweenType).map(tweenType => ({
               label: TweenMapOption[tweenType],
@@ -231,7 +246,7 @@ const TweenAction: React.FC<Props> = ({ tween: tweenProp, onUpdateTween }: Props
           </Block>
           <div className="row">
             <TextField
-              label="Speed"
+              label={t('Speed')}
               type="number"
               value={tween.speed ?? 1}
               onChange={handleChangeSpeed}
@@ -274,14 +289,22 @@ const TweenAction: React.FC<Props> = ({ tween: tweenProp, onUpdateTween }: Props
           <div className="row">
             <CheckboxField
               checked={tween.relative}
-              label={<>Relative {renderRelativeInfo}</>}
+              label={
+                <>
+                  {t('Relative')} {renderRelativeInfo}
+                </>
+              }
               onChange={handleChangeRelative}
             />
           </div>
           <div className="row">
             <Dropdown
-              label={<>Curve Type {rendeCurveTypeInfo}</>}
-              placeholder="Select a Curve Type"
+              label={
+                <>
+                  {t('Curve Type')} {rendeCurveTypeInfo}
+                </>
+              }
+              placeholder={t('Select a Curve Type')}
               options={[
                 ...Object.values(InterpolationType).map(interpolationType => ({
                   label: InterpolationMapOption[interpolationType],
@@ -294,7 +317,11 @@ const TweenAction: React.FC<Props> = ({ tween: tweenProp, onUpdateTween }: Props
           </div>
           <div className="row">
             <RangeField
-              label={<>Duration {renderDurationInfo}</>}
+              label={
+                <>
+                  {t('Duration')} {renderDurationInfo}
+                </>
+              }
               value={tween.duration}
               onChange={handleChangeDurationRange}
               isValidValue={isValidDuration}

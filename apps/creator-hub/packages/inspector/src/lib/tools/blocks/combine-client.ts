@@ -1,5 +1,7 @@
 import type { CombineRequest, Combined } from './combine';
 
+import { t } from '../../i18n';
+
 const WORKER_FILE = 'blocks-worker.js';
 
 export type Combiner = {
@@ -34,7 +36,7 @@ export function createCombiner(): Combiner {
     // The next request starts another one.
     started.onerror = event => {
       event.preventDefault();
-      stop('The blocks could not be combined. Try again.');
+      stop(t('The blocks could not be combined. Try again.'));
     };
     return started;
   };
@@ -46,6 +48,6 @@ export function createCombiner(): Combiner {
         pending.set(id, { resolve, reject });
         worker.postMessage({ id, request });
       }),
-    dispose: () => stop('The Blocks tool closed'),
+    dispose: () => stop(t('The Blocks tool closed')),
   };
 }

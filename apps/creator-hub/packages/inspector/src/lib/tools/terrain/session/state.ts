@@ -1,5 +1,6 @@
 import type { ToolCatalogModel } from '../../types';
 import type { CellSize, Coords, EdgeSettings } from '../field';
+import { t } from '../../../i18n';
 import { parcelKey } from '../field';
 import type { FalloffKind, RampEnd } from '../brush';
 import type { ChunkMesh } from '../mesh';
@@ -365,8 +366,9 @@ export const GUIDE_REACH = 40;
 export const RUNOFF_COLOR: [number, number, number] = [1, 0.4, 0.3];
 /** How far over the water the hover outline is drawn, so the ground doesn't hide it. */
 export const OUTLINE_LIFT = 0.03;
-export const NO_TERRAIN_HINT =
-  'This parcel has no terrain yet. Fit to the parcels to spread the terrain over it.';
+export const NO_TERRAIN_HINT = t(
+  'This parcel has no terrain yet. Fit to the parcels to spread the terrain over it.',
+);
 /** Most copy markers the cursor draws. */
 export const MAX_COPY_MARKERS = 150;
 /** Sides of a copy marker: it is 30 cm wide, and there can be many. */

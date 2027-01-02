@@ -3,6 +3,7 @@ import { IoColorFillOutline } from 'react-icons/io5';
 import type { Entity, TextureUnion } from '@dcl/ecs';
 import { validateAssetPath } from '@dcl/asset-packs';
 
+import { t } from '../../../../../lib/i18n';
 import { useAssetOptions } from '../../../../../hooks/useAssetOptions';
 import { FileUploadField, RgbaColorField, TextField } from '../../../../ui';
 import { ACCEPTED_FILE_TYPES } from '../../../../ui/FileUploadField/types';
@@ -25,23 +26,23 @@ const OPAQUE_TINT: Color4 = { r: 1, g: 1, b: 1, a: 1 };
 const MODES: { value: FillMode; label: string; hint: string }[] = [
   {
     value: 'colour',
-    label: 'Solid colour',
-    hint: 'A flat colour fill',
+    label: t('Solid colour'),
+    hint: t('A flat colour fill'),
   },
   {
     value: 'file',
-    label: 'Image file',
-    hint: 'An image asset from your scene',
+    label: t('Image file'),
+    hint: t('An image asset from your scene'),
   },
   {
     value: 'avatar',
-    label: 'Avatar',
-    hint: 'A player’s avatar snapshot, by user ID',
+    label: t('Avatar'),
+    hint: t('A player’s avatar snapshot, by user ID'),
   },
   {
     value: 'none',
-    label: 'No fill',
-    hint: 'Nothing painted behind this node',
+    label: t('No fill'),
+    hint: t('Nothing painted behind this node'),
   },
 ];
 
@@ -74,7 +75,7 @@ const FillFieldComponent: React.FC<FillFieldProps> = ({
 }) => {
   const assetOptions = useAssetOptions(ACCEPTED_FILE_TYPES.image);
   const imageOptions = useMemo(
-    () => [{ label: 'None', value: '' }, ...assetOptions],
+    () => [{ label: t('None'), value: '' }, ...assetOptions],
     [assetOptions],
   );
 
@@ -125,7 +126,7 @@ const FillFieldComponent: React.FC<FillFieldProps> = ({
         const userId = tex?.$case === 'avatarTexture' ? tex.avatarTexture.userId : '';
         return (
           <TextField
-            label="User ID"
+            label={t('User ID')}
             value={userId}
             onChange={e =>
               onPatch({
@@ -158,7 +159,7 @@ const FillFieldComponent: React.FC<FillFieldProps> = ({
         };
         return (
           <FileUploadField
-            label="Path"
+            label={t('Path')}
             value={src}
             error={fileError}
             accept={ACCEPTED_FILE_TYPES.image}
@@ -192,7 +193,7 @@ const FillFieldComponent: React.FC<FillFieldProps> = ({
       <div
         className="ui-designer-fill-modes"
         role="radiogroup"
-        aria-label="Fill type"
+        aria-label={t('Fill type')}
         onKeyDown={radioGroupKeyDown(MODE_VALUES, mode, handleModeChange)}
       >
         {MODES.map((m, index) => (

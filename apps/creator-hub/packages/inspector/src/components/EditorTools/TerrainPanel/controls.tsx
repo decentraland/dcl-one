@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 
+import { t } from '../../../lib/i18n';
 import { RangeField } from '../../ui';
 import type { ToolPanelProps } from '../../../lib/tools/types';
 import { FALLOFF_KINDS } from '../../../lib/tools/terrain/brush';
@@ -96,10 +97,10 @@ export function Segmented<T extends string>(props: {
 }
 
 const FALLOFF_LABELS: Record<FalloffKind, { label: string; hint: string }> = {
-  smooth: { label: 'Smooth', hint: 'Fades gently to the rim' },
-  linear: { label: 'Linear', hint: 'Fades evenly: a cone' },
-  sharp: { label: 'Sharp', hint: 'Strong in the middle: a peak' },
-  flat: { label: 'Flat', hint: 'Even across, for plateaus and terraces' },
+  smooth: { label: t('Smooth'), hint: t('Fades gently to the rim') },
+  linear: { label: t('Linear'), hint: t('Fades evenly: a cone') },
+  sharp: { label: t('Sharp'), hint: t('Strong in the middle: a peak') },
+  flat: { label: t('Flat'), hint: t('Even across, for plateaus and terraces') },
 };
 
 /** Size, strength and falloff, shared by the brushes. */
@@ -110,7 +111,7 @@ export const BrushBlock: React.FC<
   perform,
   strength = true,
   falloff = true,
-  sizeLabel = 'Size (m)',
+  sizeLabel = t('Size (m)'),
   basics = true,
 }) => (
   <>
@@ -126,7 +127,7 @@ export const BrushBlock: React.FC<
     )}
     {basics && strength && (
       <RangeField
-        label="Strength"
+        label={t('Strength')}
         min={MIN_BRUSH_STRENGTH}
         max={1}
         step={0.05}
@@ -136,23 +137,27 @@ export const BrushBlock: React.FC<
     )}
     {falloff && (
       <Segmented
-        label="Falloff"
+        label={t('Falloff')}
         value={state.brush.falloff}
         options={FALLOFF_KINDS.map(kind => ({ value: kind, ...FALLOFF_LABELS[kind] }))}
         onChange={kind => void perform({ type: 'setBrush', brush: { falloff: kind } })}
       />
     )}
     <div className={styles.rowBetween}>
-      <Hint label="Keep each stroke on a straight line through where it starts. X and Z switch it from the keyboard.">
-        <span className={styles.label}>Stroke line</span>
+      <Hint
+        label={t(
+          'Keep each stroke on a straight line through where it starts. X and Z switch it from the keyboard.',
+        )}
+      >
+        <span className={styles.label}>{t('Stroke line')}</span>
       </Hint>
       <Segmented
-        label="Stroke line"
+        label={t('Stroke line')}
         value={state.brush.axis}
         options={[
-          { value: 'free', label: 'Free', hint: 'Strokes follow the pointer' },
-          { value: 'x', label: 'X', hint: 'Keep strokes on an east–west line (X)' },
-          { value: 'z', label: 'Z', hint: 'Keep strokes on a north–south line (Z)' },
+          { value: 'free', label: t('Free'), hint: t('Strokes follow the pointer') },
+          { value: 'x', label: 'X', hint: t('Keep strokes on an east–west line (X)') },
+          { value: 'z', label: 'Z', hint: t('Keep strokes on a north–south line (Z)') },
         ]}
         onChange={axis => void perform({ type: 'setBrush', brush: { axis } })}
       />
@@ -171,10 +176,16 @@ export const TriangleMeter: React.FC<{ state: TerrainState }> = ({ state }) => {
   const share = total / budget;
   const level = share > 1 ? 'over' : share >= 0.8 ? 'near' : 'ok';
   const width = (n: number) => `${Math.min(100, (n / Math.max(budget, total)) * 100)}%`;
-  const title =
-    `Ground ${state.triangles.toLocaleString()} + scatter ` +
-    `${state.scatterTriangles.toLocaleString()} + grass ${state.grassTriangles.toLocaleString()} ` +
-    `of ${state.triangleBudget.toLocaleString()} triangles (10,000 per parcel)`;
+  const title = t(
+    'Ground {ground} + scatter {scatter} + grass {grass} of {budget} triangles ({each} per parcel)',
+    {
+      ground: state.triangles.toLocaleString(),
+      scatter: state.scatterTriangles.toLocaleString(),
+      grass: state.grassTriangles.toLocaleString(),
+      budget: state.triangleBudget.toLocaleString(),
+      each: (10_000).toLocaleString(),
+    },
+  );
   const overTextures = state.textures > state.textureBudget;
   const overMaterials = state.materials > state.materialBudget;
   const nearLimit = state.maxHeight > 0 && state.highest >= state.maxHeight * 0.9;
@@ -187,7 +198,7 @@ export const TriangleMeter: React.FC<{ state: TerrainState }> = ({ state }) => {
         <div
           className={styles.meterBar}
           role="meter"
-          aria-label="Triangles"
+          aria-label={t('Triangles')}
           aria-valuemin={0}
           aria-valuemax={state.triangleBudget}
           aria-valuenow={total}
@@ -203,15 +214,24 @@ export const TriangleMeter: React.FC<{ state: TerrainState }> = ({ state }) => {
           />
         </div>
         <span className={styles.meterText}>
-          {total.toLocaleString()} / {state.triangleBudget.toLocaleString()} triangles
+          {t('{total} / {triangleBudget} triangles', {
+            total: total.toLocaleString(),
+            triangleBudget: state.triangleBudget.toLocaleString(),
+          })}
         </span>
-        <Hint label="Textures and materials the terrain's models use, of what the scene may hold">
+        <Hint
+          label={t("Textures and materials the terrain's models use, of what the scene may hold")}
+        >
           <span
             className={styles.meterText}
             data-over={overTextures || overMaterials || undefined}
           >
-            {state.textures} / {state.textureBudget} textures · {state.materials} /{' '}
-            {state.materialBudget} materials
+            {t('{textures} / {textureBudget} textures · {materials} / {materialBudget} materials', {
+              textures: state.textures,
+              textureBudget: state.textureBudget,
+              materials: state.materials,
+              materialBudget: state.materialBudget,
+            })}
           </span>
         </Hint>
         {nearLimit && (
@@ -219,8 +239,10 @@ export const TriangleMeter: React.FC<{ state: TerrainState }> = ({ state }) => {
             className={styles.meterText}
             data-over
           >
-            The highest ground ({state.highest.toFixed(1)} m) is near the{' '}
-            {state.maxHeight.toFixed(1)} m limit.
+            {t('The highest ground ({highest} m) is near the {maxHeight} m limit.', {
+              highest: state.highest.toFixed(1),
+              maxHeight: state.maxHeight.toFixed(1),
+            })}
           </span>
         )}
       </div>

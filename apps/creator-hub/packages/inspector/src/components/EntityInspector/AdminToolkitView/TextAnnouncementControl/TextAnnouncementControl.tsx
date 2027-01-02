@@ -1,5 +1,6 @@
 import React from 'react';
 import type { Entity } from '@dcl/ecs';
+import { t } from '../../../../lib/i18n';
 import { withSdk } from '../../../../hoc/withSdk';
 import { CheckboxGroup, CheckboxField } from '../../../ui';
 import { useAdminTools } from '../useAdminTools';
@@ -18,7 +19,7 @@ const TextAnnouncementControl = withSdk<Props>(({ sdk, entity }) => {
     <div className="TextAnnouncementControl">
       <CheckboxGroup>
         <CheckboxField
-          label="Show author on each announcements"
+          label={t('Show author on each announcement')}
           checked={adminComponent.textAnnouncementControl.showAuthorOnEachAnnouncement || false}
           onChange={e =>
             updateControl('textAnnouncementControl', {

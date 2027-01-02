@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 
 import styles from './Overlay.module.css';
 
+import { t, tRich } from '../../../lib/i18n';
+
 type Point = { x: number; y: number };
 
 /**
@@ -120,7 +122,7 @@ export const CursorLabel: React.FC<{ text: string | null; host: HTMLElement | nu
 
 export const ShortcutsChip: React.FC = () => (
   <span className={styles.hintChip}>
-    Hold <kbd>?</kbd> for shortcuts
+    {tRich('Hold <kbd>?</kbd> for shortcuts', { kbd: key => <kbd>{key}</kbd> })}
   </span>
 );
 
@@ -131,9 +133,9 @@ export const Shortcuts: React.FC<{ rows: ShortcutRow[] }> = ({ rows }) => (
   <div
     className={styles.shortcuts}
     role="dialog"
-    aria-label="Shortcuts"
+    aria-label={t('Shortcuts')}
   >
-    <h2 className={styles.shortcutsTitle}>Shortcuts</h2>
+    <h2 className={styles.shortcutsTitle}>{t('Shortcuts')}</h2>
     <dl>
       {rows.map(([keys, what]) => (
         <div key={keys}>

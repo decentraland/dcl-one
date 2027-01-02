@@ -202,6 +202,7 @@ export function bakeBlock(block: Block): Uint8Array {
       },
       { name: 'block_collider', mesh: { positions, normals, indices } },
     ],
+    // untranslated: the generator a GLB names
     'Decentraland Creator Hub Blocks',
     undefined,
     { [EXTRAS_KEY]: { version: SOURCE_VERSION, shapes: block.shapes, materials } },

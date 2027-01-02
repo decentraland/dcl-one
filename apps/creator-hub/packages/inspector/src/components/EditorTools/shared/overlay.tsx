@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { TbX } from 'react-icons/tb';
 
+import { t } from '../../../lib/i18n';
 import { Hint } from './Hint';
 
 import styles from './Overlay.module.css';
@@ -46,9 +47,10 @@ export const BudgetGauge: React.FC<{
         className={styles.gauge}
         data-level={level}
         aria-expanded={open}
-        aria-label={`Scene budget: ${used.toLocaleString()} of ${limit.toLocaleString()} ${what}${
-          level === 'over' ? ', over the limit' : level === 'near' ? ', near the limit' : ''
-        }`}
+        aria-label={t(
+          'Scene budget: {used} of {limit} {what}{level, select, over {, over the limit} near {, near the limit} other {}}',
+          { used: used.toLocaleString(), limit: limit.toLocaleString(), what, level },
+        )}
         onClick={onToggle}
       >
         <span
@@ -85,7 +87,7 @@ export const Toast: React.FC<{ text: string; error?: boolean }> = ({ text, error
       <button
         type="button"
         className={styles.iconButton}
-        aria-label="Dismiss"
+        aria-label={t('Dismiss')}
         onClick={() => setShown(false)}
       >
         <TbX />

@@ -2,6 +2,7 @@ import type { Document, Node } from '@gltf-transform/core';
 import { Format, WebIO, getBounds } from '@gltf-transform/core';
 
 import type { Coords, TerrainField } from './field';
+import { t } from '../../i18n';
 import { CELL_HOLE, PARCEL_SIZE, parcelKey } from './field';
 import type { ScatterCopy, ScatterModel } from './codec';
 import { CHUNK_DIR, scatterChunkPath } from './codec';
@@ -42,7 +43,7 @@ const folderOf = (path: string) => path.slice(0, path.lastIndexOf('/') + 1);
 
 export function parseGlb(bytes: Uint8Array): { json: any; bin: Uint8Array<ArrayBuffer> | null } {
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (dv.getUint32(0, true) !== GLB_MAGIC) throw new Error('Not a GLB file');
+  if (dv.getUint32(0, true) !== GLB_MAGIC) throw new Error(t('Not a GLB file'));
   let json: any = null;
   let bin: Uint8Array<ArrayBuffer> | null = null;
   let at = 12;
@@ -54,7 +55,7 @@ export function parseGlb(bytes: Uint8Array): { json: any; bin: Uint8Array<ArrayB
     else if (type === CHUNK_BIN) bin = body.slice();
     at += 8 + length;
   }
-  if (!json) throw new Error('The GLB has no JSON chunk');
+  if (!json) throw new Error(t('The GLB has no JSON chunk'));
   return { json, bin };
 }
 
@@ -67,7 +68,7 @@ export async function readScatterSource(
   read: (path: string) => Promise<Uint8Array | null>,
 ): Promise<ScatterSource> {
   const bytes = await read(src);
-  if (!bytes) throw new Error(`${src} could not be read`);
+  if (!bytes) throw new Error(t('{src} could not be read', { src }));
   const { json, bin } = /\.glb$/i.test(src)
     ? parseGlb(bytes)
     : { json: JSON.parse(new TextDecoder().decode(bytes)), bin: null };
@@ -75,27 +76,28 @@ export async function readScatterSource(
   const base = folderOf(src);
   for (const [i, buffer] of (json.buffers ?? []).entries()) {
     if (buffer.uri === undefined) {
-      if (!bin) throw new Error(`${src} has no binary chunk`);
+      if (!bin) throw new Error(t('{src} has no binary chunk', { src }));
       buffer.uri = '@glb.bin';
       resources['@glb.bin'] = bin;
     } else if (buffer.uri.startsWith('data:')) {
-      throw new Error(`${src} embeds buffer ${i} as a data URI; export it as a GLB`);
+      throw new Error(t('{src} embeds buffer {i} as a data URI; export it as a GLB', { src, i }));
     } else {
       const file = await read(base + decodeURIComponent(buffer.uri));
-      if (!file) throw new Error(`${src} needs ${buffer.uri}, which is missing`);
+      if (!file)
+        throw new Error(t('{src} needs {uri}, which is missing', { src, uri: buffer.uri }));
       resources[buffer.uri] = new Uint8Array(file);
     }
   }
   for (const image of json.images ?? []) {
     if (image.uri === undefined || image.uri.startsWith('data:')) continue;
     const file = await read(base + decodeURIComponent(image.uri));
-    if (!file) throw new Error(`${src} needs ${image.uri}, which is missing`);
+    if (!file) throw new Error(t('{src} needs {uri}, which is missing', { src, uri: image.uri }));
     resources[image.uri] = new Uint8Array(file);
   }
   const document = await new WebIO().readJSON({ json, resources });
   const root = document.getRoot();
   if (root.listSkins().length > 0 || root.listAnimations().length > 0) {
-    throw new Error('Only still models can be scattered; this one is rigged or animated');
+    throw new Error(t('Only still models can be scattered; this one is rigged or animated'));
   }
   return { json, resources, triangles: countTriangles(document), ...reachOf(document) };
 }
@@ -516,7 +518,7 @@ export async function bakeScatter(
   });
   const root = document.getRoot();
   const scene = root.getDefaultScene() ?? root.listScenes()[0];
-  if (!scene) throw new Error(`${model.src} has no scene`);
+  if (!scene) throw new Error(t('{src} has no scene', { src: model.src }));
   const originals = scene.listChildren();
   for (const node of originals) scene.removeChild(node);
 

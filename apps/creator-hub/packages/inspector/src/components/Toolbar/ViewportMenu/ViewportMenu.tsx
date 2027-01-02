@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { EditorCheckmark, GeneralMenu } from '@dcl/one-ui';
 
 import type { EditorCameraMode } from '../../../lib/renderer/types';
+import { t } from '../../../lib/i18n';
 import { useOutsideClick } from '../../../hooks/useOutsideClick';
 import { ToolButton } from '../ToolButton';
 
@@ -21,8 +22,8 @@ interface Props {
 }
 
 const CAMERA_OPTIONS: { mode: EditorCameraMode; label: string }[] = [
-  { mode: 'avatar', label: 'Follow player' },
-  { mode: 'free', label: 'Free camera' },
+  { mode: 'avatar', label: t('Follow player') },
+  { mode: 'free', label: t('Free camera') },
 ];
 
 const Check: React.FC<{ checked: boolean }> = ({ checked }) => (
@@ -67,7 +68,7 @@ const ViewportMenu: React.FC<Props> = ({ camera, options }) => {
     >
       <ToolButton
         className={styles.trigger}
-        label="More options"
+        label={t('More options')}
         aria-haspopup="menu"
         aria-expanded={open}
         hideHint={open}
@@ -79,7 +80,7 @@ const ViewportMenu: React.FC<Props> = ({ camera, options }) => {
         <div
           className={styles.panel}
           role="menu"
-          aria-label="More options"
+          aria-label={t('More options')}
         >
           {camera && (
             <>
@@ -87,7 +88,7 @@ const ViewportMenu: React.FC<Props> = ({ camera, options }) => {
                 className={styles.section}
                 role="presentation"
               >
-                Camera <span className={styles.shortcut}>[Shift+C]</span>
+                {t('Camera')} <span className={styles.shortcut}>{t('[Shift+C]')}</span>
               </div>
               {CAMERA_OPTIONS.map(({ mode, label }) => (
                 <button

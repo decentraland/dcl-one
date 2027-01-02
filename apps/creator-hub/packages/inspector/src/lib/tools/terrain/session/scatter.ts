@@ -2,6 +2,7 @@ import type { Entity } from '@dcl/ecs';
 import type { ToolTransform } from '../../../renderer/types';
 import type { EcsEdit } from '../../types';
 import type { Coords } from '../field';
+import { t } from '../../../i18n';
 import { parcelKey } from '../field';
 import { perfMeasure, perfNow } from '../perf';
 import type { ScatterModel } from '../codec';
@@ -196,7 +197,10 @@ export function installScatter(shared: Shared): void {
       }
       await shared.commit({ files, ecs });
       shared.setState({
-        hint: `Removed ${dropped} scattered ${dropped === 1 ? 'copy' : 'copies'} that reached outside the scene.`,
+        hint: t(
+          'Removed {count, plural, one {# scattered copy} other {# scattered copies}} that reached outside the scene.',
+          { count: dropped },
+        ),
       });
       shared.showLists();
     });

@@ -34,7 +34,7 @@ import {
   MAX_CREATE_ENTITIES,
   MAX_ENTITY_NAME_LENGTH,
 } from '/shared/types/scene-entities';
-import { MAIN_WINDOW_ID } from '../mainWindow';
+import { MAIN_WINDOW_ID } from '../main-window-id';
 import { getWindow } from './window';
 import { isRealmDown } from './realm-status';
 import { buildRoster, entityDetail, projectInfo, readComposite } from './scene-composite';
