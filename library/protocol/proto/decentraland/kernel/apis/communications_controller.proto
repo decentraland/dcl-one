@@ -19,6 +19,14 @@ message PeerMessageData {
 
 message SendBinaryResponse {
   repeated bytes data = 1;
+  // Set locally by the authoritative host while this scene is closing.
+  // Peer packets are carried only in data.
+  optional ServerClosing server_closing = 2;
+}
+
+message ServerClosing {
+  string reason = 1; // "shutdown" or "redeploy"
+  double deadline_ms = 2; // Estimated Unix time in milliseconds.
 }
 
 service CommunicationsControllerService {

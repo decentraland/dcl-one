@@ -15,3 +15,5 @@ node --test scripts/encode-missing-fields.test.cjs
 
 echo "> Checking room recovery wire compatibility"
 node --test scripts/room-recovery.test.cjs
+
+node --test scripts/server-closing.test.cjs

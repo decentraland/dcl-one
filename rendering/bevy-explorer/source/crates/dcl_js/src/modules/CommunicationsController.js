@@ -26,7 +26,6 @@ module.exports.sendBinary = async function (body) {
     }
 
     const data = (await Deno.core.ops.op_comms_recv_binary()).map((item) => new Uint8Array(item));
-    return {
-        data
-    }
+    const serverClosing = Deno.core.ops.op_server_closing?.();
+    return serverClosing ? { data, serverClosing } : { data }
 }

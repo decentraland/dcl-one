@@ -25,7 +25,7 @@ use crate::telemetry::otlp::Severity;
 /// answers in between), one room re-dial every 10 s. A Pulse grant is minted at most every
 /// 30 s, except that one rejection in that window may ask again. An `add-scene` the engine's
 /// stdin could not take is retried every `add_retry`. After a terminal outcome the engine's
-/// stdout is read for at most `drain` before telemetry is flushed.
+/// stdout is read for at most `drain`, or `closing` for planned stops of added scenes.
 #[derive(Clone, Debug)]
 pub struct Throttles {
     pub storage: Duration,
@@ -34,6 +34,7 @@ pub struct Throttles {
     pub grant: Duration,
     pub add_retry: Duration,
     pub drain: Duration,
+    pub closing: Duration,
 }
 
 impl Default for Throttles {
@@ -45,6 +46,9 @@ impl Default for Throttles {
             grant: Duration::from_secs(30),
             add_retry: Duration::from_secs(1),
             drain: Duration::from_secs(2),
+            // Cover headless.rs CLOSE_WINDOW (60 s) and its acknowledgement,
+            // leaving time for telemetry in the 90 s pod grace (multiplayer/src/pods.rs).
+            closing: Duration::from_secs(65),
         }
     }
 }
@@ -91,6 +95,7 @@ struct Session {
     address: Option<String>,
     started: bool,
     sandbox_reported: bool,
+    shutdown_checked: bool,
     added: bool,
     initial: Option<AbortHandle>,
     storage: Renewal,
@@ -134,6 +139,7 @@ pub struct Supervisor {
 }
 
 enum Step {
+    CheckShutdown,
     Continue,
     Exit(i32),
 }
@@ -151,6 +157,7 @@ impl Supervisor {
         let mut session: Option<Session> = None;
         tokio::pin!(shutdown);
         let mut heartbeat = tokio::time::interval(crate::metrics::HEARTBEAT);
+        let mut long_shutdown = false;
         let code = loop {
             let redial_due = session.as_ref().and_then(|s| s.redial_due);
             let add_due = session.as_ref().and_then(|s| s.add_due);
@@ -166,7 +173,7 @@ impl Supervisor {
                         break exit::SETUP;
                     }
                 },
-                Some(minting) = mint_rx.recv() => this.on_minted(minting, &mut session).await,
+                Some(minting) = mint_rx.recv() => this.on_minted(minting, &mut session),
                 () = sleep_until(redial_due) => {
                     if let Some(s) = session.as_mut() {
                         s.redial_due = None;
@@ -185,25 +192,103 @@ impl Supervisor {
                     Step::Continue
                 }
             };
-            if let Step::Exit(code) = step {
-                break code;
+            match step {
+                Step::Continue => {}
+                Step::Exit(code) => {
+                    if code == exit::TERMINATED
+                        && let Some(s) = &session
+                    {
+                        long_shutdown =
+                            this.mint.shutdown_budget(s.engine_start).await == Some(true);
+                    }
+                    break code;
+                }
+                Step::CheckShutdown => {
+                    // Native sidecars can receive SIGTERM after the engine. Check
+                    // the pod before acting on an untrusted stdout request.
+                    if let Some(s) = &session
+                        && let Some(long) = this.mint.shutdown_budget(s.engine_start).await
+                    {
+                        long_shutdown = long;
+                        break exit::TERMINATED;
+                    }
+                }
             }
         };
         this.readiness.set(false);
         if let Some(mut s) = session.take() {
             s.abort_all();
             let incarnation = s.incarnation;
-            // the engine's last lines (the stack trace behind a failure) still reach telemetry:
-            // read its stdout until it ends or the drain window passes, then close its stdin,
-            // which ends it
-            let ended = disconnected(&mut events, incarnation, this.throttles.drain).await;
+            let reason = match code {
+                exit::SUPERSEDED if s.added => Some("redeploy"),
+                exit::TERMINATED if s.added && long_shutdown => Some("shutdown"),
+                _ => None,
+            };
+            let delivered = if code == exit::SUPERSEDED || (code == exit::TERMINATED && s.added) {
+                let written = s
+                    .commands
+                    .send_and_wait(
+                        &Command::RemoveScene {
+                            scene_id: this.meta.entity_hash.clone(),
+                            reason,
+                        },
+                        Duration::from_secs(2),
+                    )
+                    .await;
+                if !written {
+                    tracing::warn!("remove-scene delivery failed; closing engine stdin");
+                }
+                written
+            } else {
+                false
+            };
+            let closing = reason.is_some() && delivered;
+            // Keep stdin open until the engine acknowledges removal or exits.
+            // Ignore all renewal and redial requests after the terminal decision.
+            let within = if closing {
+                this.throttles.closing
+            } else {
+                this.throttles.drain
+            };
+            let ended = this.drain(&mut events, incarnation, within, closing).await;
             drop(s);
-            if !ended && !disconnected(&mut events, incarnation, Duration::from_millis(500)).await {
+            if !ended
+                && !this
+                    .drain(&mut events, incarnation, Duration::from_millis(500), false)
+                    .await
+            {
                 tracing::warn!("the engine's stdout stayed open; flushing what arrived");
             }
         }
         this.telemetry.stop().await;
         code
+    }
+
+    /// Returns true at EOF. Keep liveness while waiting, with readiness off.
+    async fn drain(
+        &self,
+        events: &mut mpsc::Receiver<BridgeEvent>,
+        incarnation: u64,
+        within: Duration,
+        closing: bool,
+    ) -> bool {
+        let mut heartbeat = tokio::time::interval(crate::metrics::HEARTBEAT);
+        let deadline = tokio::time::sleep(within);
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                biased;
+                () = &mut deadline => return false,
+                _ = heartbeat.tick() => self.readiness.beat(),
+                event = events.recv() => match event {
+                    None => return true,
+                    Some(BridgeEvent::Disconnected { incarnation: i }) if i == incarnation => return true,
+                    Some(BridgeEvent::Control { incarnation: i, event: Event::SceneRemoved { scene } })
+                        if closing && i == incarnation && self.ours(&scene) => return false,
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// Sends the pending `add-scene`, or schedules another try.
@@ -243,6 +328,7 @@ impl Supervisor {
                     address: None,
                     started: false,
                     sandbox_reported: false,
+                    shutdown_checked: false,
                     added: false,
                     initial: None,
                     storage: Renewal::default(),
@@ -295,6 +381,10 @@ impl Supervisor {
 
     fn on_event(&self, event: Event, s: &mut Session, mint_tx: &mpsc::Sender<Minting>) -> Step {
         match event {
+            Event::ShutdownRequested if s.added && !s.shutdown_checked => {
+                s.shutdown_checked = true;
+                Step::CheckShutdown
+            }
             Event::Starting { address } => {
                 if s.started {
                     return Step::Continue;
@@ -517,7 +607,7 @@ impl Supervisor {
         .abort_handle()
     }
 
-    async fn on_minted(&self, minting: Minting, session: &mut Option<Session>) -> Step {
+    fn on_minted(&self, minting: Minting, session: &mut Option<Session>) -> Step {
         let Some(s) = session
             .as_mut()
             .filter(|s| s.incarnation == minting.incarnation)
@@ -535,15 +625,17 @@ impl Supervisor {
             Ok(minted) => minted,
             Err(MintError::Superseded) => {
                 tracing::warn!("the scene was superseded; removing it");
-                s.commands
-                    .send_and_wait(
-                        &Command::RemoveScene {
-                            scene_id: self.meta.entity_hash.clone(),
-                        },
-                        Duration::from_secs(2),
-                    )
-                    .await;
                 return Step::Exit(exit::SUPERSEDED);
+            }
+            // A terminating pod gets no new credentials. During initial mint this
+            // also covers the failure cooldown, which keeps its fatal exit code.
+            Err(MintError::Terminating) => {
+                tracing::warn!(reason = "409 terminating", added = s.added, "mint refused");
+                return Step::Exit(if s.added {
+                    exit::TERMINATED
+                } else {
+                    exit::FATAL
+                });
             }
             Err(MintError::Fatal(why)) => {
                 tracing::error!(reason = %why, "mint refused");
@@ -679,25 +771,6 @@ fn cached(renewal: &Renewal, window: Duration) -> Option<String> {
     }
 }
 
-/// Waits up to `within` for the incarnation's stdout to end; other events are dropped.
-async fn disconnected(
-    events: &mut mpsc::Receiver<BridgeEvent>,
-    incarnation: u64,
-    within: Duration,
-) -> bool {
-    tokio::time::timeout(within, async {
-        while let Some(event) = events.recv().await {
-            if matches!(event, BridgeEvent::Disconnected { incarnation: i } if i == incarnation) {
-                return true;
-            }
-        }
-        // the bridge is gone, so is the engine's stdout
-        true
-    })
-    .await
-    .unwrap_or(false)
-}
-
 async fn sleep_until(due: Option<Instant>) {
     match due {
         Some(due) => tokio::time::sleep_until(due.into()).await,
@@ -758,6 +831,7 @@ mod tests {
             throttles: Throttles {
                 add_retry: Duration::from_millis(50),
                 drain: Duration::from_millis(100),
+                closing: Duration::from_millis(100),
                 ..Throttles::default()
             },
         }

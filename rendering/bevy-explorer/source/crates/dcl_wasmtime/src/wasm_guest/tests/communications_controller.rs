@@ -57,6 +57,10 @@ fn communications_controller() {
                 }))],
             ['sendBinary, nothing to send', () => received(comms.sendBinary({ data: [] }))],
             ['sendBinary, drained', () => received(comms.sendBinary({ data: [] }))],
+            ['server closing', async () => {
+                const { serverClosing } = await comms.sendBinary({ data: [] });
+                return [serverClosing.reason, serverClosing.deadlineMs];
+            }],
         ];
         let tick = 0;
         module.exports.onStart = async function () {};
@@ -77,7 +81,20 @@ fn communications_controller() {
             await crdtSendToRenderer({ data: new Uint8Array(0) });
         };
     "#;
-    compare_with_v8(&[REPORT, script].concat(), engine, 26, true);
+    compare_with_v8(
+        &[REPORT, script].concat(),
+        || Engine {
+            closing: Some(
+                dcl_component::proto_components::kernel::apis::ServerClosing {
+                    reason: "shutdown".into(),
+                    deadline_ms: 1_800_000_060_000.0,
+                },
+            ),
+            ..engine()
+        },
+        30,
+        true,
+    );
 }
 
 // A call that needs nothing of the engine comes back settled, as in V8. So what awaits it
