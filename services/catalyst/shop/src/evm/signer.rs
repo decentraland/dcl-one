@@ -906,7 +906,7 @@ impl DirectSigner {
                 other => ApiError::RelayerFailed(format!("eth_estimateGas failed: {other}")),
             })?;
         if !within_gas_cap(estimate, self.max_gas_limit) {
-            return Err(ApiError::InvalidTransaction(format!(
+            return Err(ApiError::CallTooLarge(format!(
                 "estimated gas {estimate} exceeds the relayer cap {} (raise MAX_GAS_LIMIT if intentional)",
                 self.max_gas_limit
             )));

@@ -12,6 +12,8 @@ use thiserror::Error;
 pub mod code {
     pub const UNKNOWN: &str = "unknown";
     pub const INVALID_TRANSACTION: &str = "invalid_transaction";
+    /// The call needs more gas than the relayer spends on one.
+    pub const RELAY_CALL_TOO_LARGE: &str = "relay_call_too_large";
     pub const INVALID_SCHEMA: &str = "invalid_schema";
     pub const INVALID_CONTRACT_ADDRESS: &str = "invalid_contract_address";
     pub const SALE_PRICE_TOO_LOW: &str = "sale_price_too_low";
@@ -49,6 +51,9 @@ pub enum ApiError {
     InvalidContractAddress(String),
     #[error("{0}")]
     InvalidTransaction(String),
+    /// The call's gas estimate is over `MAX_GAS_LIMIT`: nothing is signed or sent.
+    #[error("{0}")]
+    CallTooLarge(String),
     /// The address used its relays for the window: `quota` is its cap, `retry_at` the estimated
     /// next opening of that address's quota, the first whole second (unix) at which enough of
     /// its counted relays have left the window. An estimate: the budget across addresses and
@@ -132,6 +137,7 @@ impl ApiError {
             Self::InvalidSalePrice(_) => "sale_price",
             Self::InvalidContractAddress(_) => "contract",
             Self::InvalidTransaction(_) => "transaction",
+            Self::CallTooLarge(_) => "gas_limit",
             Self::QuotaReached { .. } => "wallet_quota",
             Self::RelayBudgetSpent { .. } => "free_budget",
             Self::HighCongestion(_) => "gas_price",
@@ -148,6 +154,7 @@ impl ApiError {
             ApiError::InvalidSalePrice(_) => (400, Some(code::SALE_PRICE_TOO_LOW)),
             ApiError::InvalidContractAddress(_) => (400, Some(code::INVALID_CONTRACT_ADDRESS)),
             ApiError::InvalidTransaction(_) => (400, Some(code::INVALID_TRANSACTION)),
+            ApiError::CallTooLarge(_) => (400, Some(code::RELAY_CALL_TOO_LARGE)),
             ApiError::RelayReverted(_) | ApiError::RelayerRefused(_) => {
                 (400, Some(code::INVALID_TRANSACTION))
             }

@@ -77,6 +77,7 @@ describe.each(["body", "alert"] as const)("the choice to pay the fee, in a %s", 
     ["high_congestion", "Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent. Try again later."],
     ["relay_disabled", "We can't cover the network fee right now, and nothing was sent. Try again later."],
     ["sale_price_too_low", "This is priced too low for us to cover the network fee. You need about 0.01 POL on Polygon."],
+    ["relay_call_too_large", "This is too large for us to cover the network fee. You need about 0.01 POL on Polygon."],
   ])("offers nothing to pay to a wallet short of POL after %s", async (code, says) => {
     open(code, { balance: 5n * 10n ** 15n }, kind);
     await waitFor(() => expect(names()).toEqual(["Close"]));

@@ -118,6 +118,7 @@ again. It gives no evidence about an earlier send.
 | 429 `rate_limited` | `ok: false`, no `not_sent`, positive `Retry-After` in seconds | Keep the outcome unknown, even after the delay. |
 | 409 `relay_unknown` or `relay_in_flight` | `ok: false`, no `not_sent` | Check the original outcome before offering another payment. |
 | 429 `quota_reached` or `relay_budget_spent` on a proven refusal | `ok: false`, `not_sent: true` | The client may offer wallet payment if its policy allows it. |
+| 400 `relay_call_too_large` (the call's gas estimate is over `MAX_GAS_LIMIT`) | `ok: false`, `not_sent: true` | The same. Waiting doesn't change the answer. |
 
 Before rollout, have the Sites and shared checkout owners sign off on the
 unnamed burst-limit behavior. Sites must keep the error indeterminate and

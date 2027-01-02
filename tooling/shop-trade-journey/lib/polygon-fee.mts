@@ -43,6 +43,7 @@ const pay = (panel: Locator) => panel.getByRole("button", { name: "Pay the fee y
 const reasonFor = (id: Id) => {
   const [answer] = relayScript(id);
   if (!answer || answer === "minimum") return /This is priced too low for us to cover the network fee\./i;
+  if (answer === "cap") return /This is too large for us to cover the network fee\./i;
   return answer === "high" ? /Network fees on Polygon are very high right now, so we can't cover this one\. Nothing was sent\./i : /isn.t available right now|can.t cover the network fee right now/i;
 };
 
@@ -106,7 +107,7 @@ export async function checkGuide(panel: Locator) {
 }
 
 async function readChoice(panel: Locator, id: Id, short: boolean) {
-  const later = short ? "Close" : ["11l", "11m"].includes(id) ? "Cancel" : "Try again later";
+  const later = short ? "Close" : ["11l", "11m", "18j"].includes(id) ? "Cancel" : "Try again later";
   const button = panel.getByRole("button", { name: later, exact: true });
   await button.waitFor({ timeout: PAGE_MS });
   const fee = panel.locator('[data-testid$="-fee"]').first();
@@ -131,7 +132,7 @@ function stepsFor(c: Context, id: Id): Step[] {
   const [answer] = relayScript(id);
   const paying = ["11k", "11l", "15f", "17d", "17e", "18f", "18i"].includes(id);
   const switchFails = id === "15f" || id === "17e";
-  const failure = id === "20i" || id === "18j" || id === "20j";
+  const failure = id === "20i" || id === "20j";
   const target = buy ? "order-pays" : remove ? "shop-gasless-failed" : cancel ? "shop-cancel-offer-pays" :
     accept ? "shop-accept-pays" : transfer ? "shop-transfer-pays" : settings ? "authorization-pays" : "shop-import-pays";
   let openOrder: Awaited<ReturnType<typeof watchOldOrder>>;
@@ -235,11 +236,10 @@ function stepsFor(c: Context, id: Id): Step[] {
   });
   if (failure) {
     steps.push({
-      name: id === "20i" ? "A simulated network rejection rules out payment" :
-        id === "18j" ? "The simulated gas limit refusal offers no payment" : "The simulated rate limit offers Cancel and Try again without an automatic retry",
+      name: id === "20i" ? "A simulated network rejection rules out payment" : "The simulated rate limit offers Cancel and Try again without an automatic retry",
       part: "then", actor: "A", async run() {
         const panel = a.page.getByRole("dialog");
-        const message = id === "20i" ? /can.t be completed right now/i : id === "18j" ? /offer can.t go through now/i : /Too many fee-free requests\. Try again later\./;
+        const message = id === "20i" ? /can.t be completed right now/i : /Too many fee-free requests\. Try again later\./;
         await panel.filter({ hasText: message }).waitFor({ timeout: PAGE_MS });
         if (id === "20j") for (const name of ["Cancel", "Try again"]) {
           if (!await panel.getByRole("button", { name, exact: true }).isVisible()) throw new Error("Missing " + name + " after the rate limit");

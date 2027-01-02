@@ -5,6 +5,7 @@ describe('when the relay turns a call down', () => {
   it.each([
     ['high_congestion', 'high-fees'],
     ['sale_price_too_low', 'too-low'],
+    ['relay_call_too_large', 'too-large'],
     ['quota_reached', 'unavailable'],
     ['relay_budget_spent', 'unavailable'],
     [undefined, 'unavailable'],
