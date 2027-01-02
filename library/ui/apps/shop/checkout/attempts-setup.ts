@@ -1,8 +1,15 @@
 // A page's storage and Web Locks, where the test's environment has none, and no earlier request left from another test:
 // without them nothing of the Shop is ever sent (`checkout/chain/attempts`).
-import { beforeEach } from "vitest";
+import { beforeEach, vi } from "vitest";
 
-import { resetAttemptsForTests } from "./chain/attempts";
+// Use the real module. Remember its reset when a test first loads it, so files
+// outside checkout do not have to import the chain client just to clear an empty store.
+let resetAttemptsForTests: (() => void) | undefined;
+vi.mock(import("./chain/attempts"), async (load) => {
+  const attempts = await load();
+  resetAttemptsForTests = attempts.resetAttemptsForTests;
+  return attempts;
+});
 
 function memoryStorage(): Storage {
   const kept = new Map<string, string>();
@@ -65,5 +72,7 @@ beforeEach(() => {
   give(navigator, "locks", locks);
   // What a test keeps there is its own: without this one, nothing was.
   given?.clear();
-  resetAttemptsForTests();
+  if (resetAttemptsForTests) return resetAttemptsForTests();
+  // A test can seed real storage before importing checkout.
+  if (storage()?.length !== 0) return import("./chain/attempts").then((attempts) => attempts.resetAttemptsForTests());
 });
