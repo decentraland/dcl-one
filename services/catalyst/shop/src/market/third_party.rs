@@ -837,6 +837,9 @@ async fn rpc_batch(
     if !state.upstream_allowed(rpc) {
         return Err("the RPC endpoint is not a publicly routable http(s) URL".to_string());
     }
+    let node = crate::http::jsonrpc::Rpc::new(&state.http, rpc)
+        .with_timeout(timeout)
+        .with_body_cap(RPC_BODY_CAP);
     let mut out: Vec<Option<Result<Value, Value>>> = vec![None; requests.len()];
     for (chunk_index, chunk) in requests.chunks(RPC_BATCH).enumerate() {
         let base = chunk_index * RPC_BATCH;
@@ -844,32 +847,14 @@ async fn rpc_batch(
             .iter()
             .enumerate()
             .map(|(i, (method, params))| {
-                json!({ "jsonrpc": "2.0", "id": base + i, "method": method, "params": params })
+                crate::http::jsonrpc::request((base + i) as u64, method, params.clone())
             })
             .collect();
-        let resp = state
-            .http
-            .post(rpc)
-            .timeout(timeout)
-            .json(&body)
-            .send()
+        let items = node
+            .whole_batch(&body)
             .await
-            .map_err(|e| format!("JSON-RPC batch failed: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("JSON-RPC batch rejected: {}", resp.status()));
-        }
-        let parsed: Value = crate::http::read_body_capped(resp, RPC_BODY_CAP)
-            .await
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .ok_or_else(|| "JSON-RPC batch: unreadable response".to_string())?;
-        let Some(items) = parsed.as_array() else {
-            return Err(format!(
-                "JSON-RPC batch: answered {} instead of a batch",
-                clipped(&parsed.to_string())
-            ));
-        };
-        for item in items {
+            .map_err(|e| format!("JSON-RPC batch failed: {}", clipped(&e.to_string())))?;
+        for item in &items {
             let Some(idx) = item
                 .get("id")
                 .and_then(Value::as_u64)
@@ -2382,6 +2367,18 @@ mod tests {
         let state = state_with(with_rpcs(&format!("80002={down}")));
         let holdings = owned_via_rpc(&state, &owner, &candidates).await;
         assert!(holdings.owned.is_empty());
+        assert_eq!(holdings.failed.len(), 2, "{:?}", holdings.failed);
+
+        // One that refuses the whole batch says why.
+        let refusal = r#"{"error":{"code":-32005,"message":"rate limit exceeded"}}"#;
+        let busy =
+            serve(axum::Router::new().route("/", post(move || async move { refusal }))).await;
+        let state = state_with(with_rpcs(&format!("80002={busy}")));
+        let holdings = owned_via_rpc(&state, &owner, &candidates).await;
+        assert!(holdings.owned.is_empty());
+        for failed in &holdings.failed {
+            assert!(failed.contains("rate limit exceeded"), "{failed}");
+        }
         assert_eq!(holdings.failed.len(), 2, "{:?}", holdings.failed);
     }
 

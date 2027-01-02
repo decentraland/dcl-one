@@ -158,6 +158,18 @@ impl<'a> Rpc<'a> {
         self.batch_with_status_policy(requests, true).await
     }
 
+    /// [`Self::batch_strict_status`] for a caller without a fallback: an
+    /// answer that is no array is a failure, the node's own if it names one.
+    pub async fn whole_batch(&self, requests: &[Value]) -> Result<Vec<Value>, RpcError> {
+        let (status, bytes) = self.post(requests, true).await?;
+        match parse_envelope(status, &bytes)? {
+            Value::Array(items) => Ok(items),
+            other => Err(result_of(other)
+                .err()
+                .unwrap_or_else(|| RpcError::Malformed("the answer is no batch".into()))),
+        }
+    }
+
     async fn batch_with_status_policy(
         &self,
         requests: &[Value],
@@ -283,6 +295,35 @@ mod tests {
             rpc.call("eth_chainId", json!([])).await,
             Err(RpcError::Response { code: -32000, .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn a_whole_batch_names_why_it_was_refused() {
+        let refused = r#"{"error":{"code":-32005,"message":"rate limit exceeded"}}"#;
+        let answers = [r#"[{"id":0,"result":"0x1"}]"#, refused, "{}", "<html>"];
+        let route = axum::routing::post(
+            move |axum::extract::Path(n): axum::extract::Path<usize>| async move { answers[n] },
+        );
+        let app = axum::Router::new().route("/{n}", route);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let http = Outbound::for_tests();
+        let calls = [request(0, "eth_chainId", json!([]))];
+        let mut got = Vec::new();
+        for n in 0..answers.len() {
+            let url = format!("{endpoint}/{n}");
+            got.push(Rpc::new(&http, &url).whole_batch(&calls).await);
+        }
+        assert_eq!(got[0], Ok(vec![json!({"id": 0, "result": "0x1"})]));
+        let limit = RpcError::Response {
+            code: -32005,
+            message: "rate limit exceeded".into(),
+        };
+        assert_eq!(got[1], Err(limit));
+        for odd in &got[2..] {
+            assert!(matches!(odd, Err(RpcError::Malformed(_))), "{odd:?}");
+        }
     }
 
     #[test]

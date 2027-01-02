@@ -701,32 +701,19 @@ pub async fn owner_of(
             "rpc endpoint is not a publicly routable https url".to_string(),
         ));
     }
-    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "eth_call", "params": [{ "to": contract_address, "data": owner_of_calldata(token_id)? }, "latest"] });
-    let resp = state
-        .http
-        .post(url)
-        .timeout(std::time::Duration::from_secs(15))
-        .json(&body)
-        .send()
+    let call = json!([{ "to": contract_address, "data": owner_of_calldata(token_id)? }, "latest"]);
+    let answer = crate::http::jsonrpc::Rpc::new(&state.http, url)
+        .with_timeout(std::time::Duration::from_secs(15))
+        .with_body_cap(64 * 1024)
+        .envelope_strict_status("eth_call", call)
         .await
         .map_err(|e| OwnershipError::Rpc(e.to_string()))?;
-    if !resp.status().is_success() {
-        return Err(OwnershipError::Rpc(format!(
-            "rpc status {}",
-            resp.status().as_u16()
-        )));
-    }
-    let bytes = crate::http::read_body_capped(resp, 64 * 1024)
-        .await
-        .map_err(|e| OwnershipError::Rpc(e.to_string()))?;
-    let payload: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|e| OwnershipError::Rpc(format!("unreadable rpc response: {e}")))?;
-    if let Some(error) = payload.get("error") {
+    if let Some(error) = answer.get("error").filter(|error| !error.is_null()) {
         return Err(OwnershipError::Rpc(error.to_string()));
     }
-    let result = payload
+    let result = answer
         .get("result")
-        .and_then(|r| r.as_str())
+        .and_then(|result| result.as_str())
         .ok_or_else(|| OwnershipError::Rpc("rpc response carried no result".to_string()))?;
     let owner = address_from_word(result)?;
     if owner == Address::ZERO {
@@ -2786,7 +2773,9 @@ mod tests {
                 let result = if req["method"] == "eth_chainId" {
                     format!("0x{chain:x}")
                 } else if call["to"] == format!("{:#x}", Address::repeat_byte(0x11)) {
-                    format!("0x{}", hex::encode(seller.abi_encode()))
+                    // Some nodes send `"error": null` beside a result.
+                    let owner = format!("0x{}", hex::encode(seller.abi_encode()));
+                    return Json(json!({"jsonrpc":"2.0","id":req["id"],"error":null,"result":owner}));
                 } else if call["to"] == market.address {
                     assert_eq!(req["params"][1], "latest");
                     let cancelled = call["data"] == format!("0xb74f4404{slot:x}") || all.load(Ordering::SeqCst);
