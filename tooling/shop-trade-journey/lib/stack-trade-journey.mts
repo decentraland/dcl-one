@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { BrowserContext, Page, Route } from "playwright-core";
 import { signIn } from "./actor.mts";
 import { CART_AND_CREDITS } from "./cases-cart.mts";
+import { WITH_CREDITS } from "./cases-credits.mts";
 import { TRADES } from "./cases-trade.mts";
 import { saveRecord, type StepTools } from "./evidence.mts";
 import { inbox, listenToBell } from "./notifications.mts";
@@ -29,6 +30,13 @@ type Window = {
   signer: { signed(): boolean; wallet: Pick<Person["wallet"], "signsIn"> };
   enable(value: boolean): void;
 };
+
+/** The steps that the public run has for a case. Each local case has exactly one. */
+export function scenarioFor(id: TradeId) {
+  const found = [...TRADES, ...CART_AND_CREDITS, ...WITH_CREDITS].filter(s => s.id === id);
+  check(found.length === 1);
+  return found[0];
+}
 
 export function tradeJourney(store: Store, port: number, { id, revision, api }: TradeRun, evidence: TradeEvidence) {
   const { gate, inboxes, collection } = store;
@@ -93,7 +101,7 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
       setDefaultCACertificates([ca]);
       globalThis.fetch = guardedReads(sites, port, stop, credits ? c[buyer].address : undefined);
       try {
-        const scenario = [...TRADES, ...CART_AND_CREDITS].find(s => s.id === id)!;
+        const scenario = scenarioFor(id);
         const steps = scenario.steps(c);
         const create = steps.find(s => s.part === "given" && s.asks);
         const act = steps.find(s => s.part === "when");

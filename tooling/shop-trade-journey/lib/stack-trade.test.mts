@@ -4,7 +4,7 @@ import { ReadFailure } from "./stack-life.mts";
 import type { Page, Route } from "playwright-core";
 import type { Store } from "./stack-gateway.mts";
 import { untilReload } from "./shop.mts";
-import { tradeJourney, tradeReport, type TradeEvidence } from "./stack-trade-journey.mts";
+import { scenarioFor, tradeJourney, tradeReport, type TradeEvidence } from "./stack-trade-journey.mts";
 import type { Context, Step } from "./scenarios.mts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -265,6 +265,18 @@ test("the report of UC-21a says that a permission stayed on until a reload, with
       rmSync(dirname(dirname(report.folder)), { recursive: true, force: true });
     }
   }
+});
+
+test("every case finds its steps, and one of them acts", () => {
+  const c = { sites, gas: true, topup: "10", price: "1", item: { contract, itemId: "0" }, known: new Set(), a: { name: "A", wallet: {}, page: {} }, b: { name: "B", wallet: {}, page: {} } } as unknown as Context;
+  for (const id of Object.keys(tradeCases) as TradeId[]) {
+    const steps = scenarioFor(id).steps(c), act = steps.findIndex(x => x.part === "when"), create = steps.findIndex(x => x.part === "given" && x.asks);
+    // The journey needs both in this order, and the first one only where setup gave the permissions.
+    assert.ok(act >= 0 && create < act, id);
+    assert.equal(create >= 0, tradeCases[id].permitted, id);
+    assert.equal(steps[act].actor, planFor(id).at(-1)!.actor.toUpperCase(), id);
+  }
+  assert.throws(() => scenarioFor("UC-99z" as TradeId));
 });
 
 test("the report names A and B by what each does in the case", async () => {
