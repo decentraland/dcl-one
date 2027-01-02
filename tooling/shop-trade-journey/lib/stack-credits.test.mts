@@ -4,12 +4,15 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { decodeFunctionData, encodeFunctionData, zeroHash, type Hex } from "viem";
+import { decodeFunctionData, encodeAbiParameters, encodeFunctionData, keccak256, maxUint256, pad, toEventSelector, toFunctionSelector, toHex, zeroHash, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { exactCall, type Terms } from "./amoy-intent.mts";
+import { envelope, exactCall, one, type Terms } from "./amoy-intent.mts";
 import { CALLS } from "./asked.mts";
+import { AMOY } from "./places.mts";
+import { terms } from "./stack-send.mts";
+import { store } from "./stack-store.mts";
 import { digest, header, hex, pins, type Read } from "./stack-cache.mts";
-import { creditHash, creditsReads, oneCredit, refusedCredits } from "./stack-credits.mts";
+import { creditCall, creditHash, creditMoves, creditSlots, creditsReads, creditState, oneCredit, refusedCredits, signerSlot } from "./stack-credits.mts";
 import { settingsEndpoint, settingsReads } from "./stack-settings.mts";
 import { DEFAULT_RPC } from "./wallet.mts";
 
@@ -129,4 +132,129 @@ test("a credit that differs in anything is refused, and leaves nothing to use", 
     assert.throws(() => credits.use(), why);
     await assert.rejects(credits.issue(ask(["0"]), await good()), why + ", then a good one");
   }
+});
+
+const word = (n: bigint) => toHex(n, { size: 32 }), zero = "0x0000000000000000000000000000000000000000";
+const inner = (salt: Hex, lasts = 86400) => encodeFunctionData({ abi: CALLS, functionName: "useCredits", args: [{ credits: [], creditsSignatures: [], customExternalCallSignature: "0x",
+  maxUncreditedValue: 0n, maxCreditedValue: 0n, externalCall: { target: collection, selector: "0x00000000", data: "0x", expiresAt: BigInt(Math.floor(Date.now() / 1000) + lasts), salt } }] });
+async function spending(ids: string[]) {
+  const order = { ...terms(a.address, collection), id: "UC-02a", items: ids, other: privateKeyToAccount(generatePrivateKey()).address };
+  const credits = desk(ids);
+  await credits.issue(ask(ids), await answerFor(ids));
+  return { order, credit: credits.use() };
+}
+
+test("the relayed payment is only the run's credit for the case's items", async () => {
+  const { order, credit } = await spending(["0", "1"]);
+  const data = await exactCall(order, "credits", inner(word(5n)), credit), asked = envelope(order, "credits", data, true);
+  const call = await creditCall(order, asked, credit, 9n);
+  assert.deepEqual([call.data, call.target, call.account, call.packed, call.cap], [data, manager, a.address, true, 9n]);
+  assert.deepEqual([call.typed.domain.name, call.typed.domain.version, call.typed.message.nonce], ["Decentraland Credits", "1.0.0", "0"]);
+  await call.check(data);
+  await assert.rejects(call.check(inner(word(5n))));
+  const change = async (items: string[], other = credit, call = inner(word(5n))) =>
+    envelope(order, "credits", await exactCall({ ...order, items }, "credits", call, other), true);
+  for (const bad of [
+    envelope(order, "credits", inner(word(5n)), true),
+    await change(["0"]), await change(["1", "0"]),
+    await change(["0", "1"], { ...credit, salt: word(9n) }),
+    await change(["0", "1"], { ...credit, value: credit.value + 1n, most: credit.most + 1n }),
+    { ...asked, message: { ...asked.message, nonce: "1" } },
+    { ...asked, message: { ...asked.message, from: collection } },
+    { ...asked, domain: { ...asked.domain, verifyingContract: collection } },
+  ]) await assert.rejects(creditCall(order, bad, credit, 9n));
+  // The inner call lasts a day, and its salt is never zero.
+  for (const own of [inner(zeroHash), inner(word(5n), 3600)])
+    await assert.rejects(creditCall(order, envelope(order, "credits", own, true), credit, 9n));
+});
+
+const topics = {
+  moved: toEventSelector("Transfer(address,address,uint256)"), allowed: toEventSelector("Approval(address,address,uint256)"),
+  // As the deployed contract wrote them in a payment on an offline chain.
+  used: "0xa68d6ae15d7c3b8ca4d13dbccb4762b825753f5bbafab66b88d893af0c1b7179", closed: "0xbf0c0494baf6ed7e1481b0ec6d3ed75f70442f3ac8d509e54e80251640471373",
+} as const;
+
+test("the manager pays exactly the price, A pays nothing, and the credit is spent once", async () => {
+  const { order, credit } = await spending(["0", "1"]);
+  const creator = privateKeyToAccount(generatePrivateKey()).address, collector = privateKeyToAccount(generatePrivateKey()).address;
+  const rates = { collector, payee: creator, fee: 25_000n };
+  const paid = (to: Hex, amount: bigint, from: Hex = manager) => ({ address: AMOY.mana, topics: [topics.moved, pad(from), pad(to)], data: word(amount) });
+  const copy = (token: Hex) => ({ address: collection, topics: [topics.moved, pad(zero), pad(a.address), token], data: "0x" });
+  const second = ("0x" + "0".repeat(9) + "1" + "0".repeat(53) + "1") as Hex;
+  const spent = { address: manager, topics: [topics.used, pad(a.address), creditHash(a.address, credit)],
+    data: word(2_040_000_000_000_000_000n) + word(credit.expires).slice(2) + credit.salt.slice(2) + word(2_000_000_000_000_000_000n).slice(2) };
+  const end = { address: manager, topics: [topics.closed, pad(a.address)], data: word(2_000_000_000_000_000_000n) + word(0n).slice(2) };
+  const good = [
+    { address: AMOY.mana, topics: [topics.allowed, pad(manager), pad(store)], data: word(0n) },
+    paid(creator, 975_000_000_000_000_000n), copy(word(1n)), paid(creator, 975_000_000_000_000_000n), copy(second), paid(collector, 50_000_000_000_000_000n), spent, end,
+  ];
+  const verify = (logs: unknown[], of = credit) => creditMoves(logs as never, order, rates, of);
+  verify(good);
+  const swap = (i: number, log: unknown) => good.map((x, n) => n === i ? log : x);
+  for (const bad of [
+    [], good.slice(0, -1), good.toSpliced(6, 1), [...good, end], [...good, spent], [...good, paid(a.address, 1n)], good.toSpliced(4, 1),
+    swap(1, paid(creator, 975_000_000_000_000_000n, a.address)), swap(5, paid(collector, 50_000_000_000_000_001n)),
+    swap(6, { ...spent, address: collection }), swap(6, { ...spent, topics: [topics.used, pad(creator), spent.topics[2]] }),
+    swap(6, { ...spent, data: spent.data.slice(0, -1) + "1" }), swap(6, { ...spent, topics: [topics.used, pad(a.address), credit.salt] }),
+    // A paid 1 wei of its own MANA.
+    swap(7, { ...end, data: end.data.slice(0, -1) + "1" }),
+  ]) assert.throws(() => verify(bad));
+  assert.throws(() => verify(good, { ...credit, salt: word(3n) }));
+});
+
+test("the state of a payment with Credits is exact before and after it", async () => {
+  const relay = privateKeyToAccount(generatePrivateKey()).address, creator = privateKeyToAccount(generatePrivateKey()).address;
+  const collector = privateKeyToAccount(generatePrivateKey()).address;
+  const order = { ...terms(a.address, collection), id: "UC-07e", items: ["0", "1"], other: privateKeyToAccount(generatePrivateKey()).address };
+  const second = (1n << 216n) | 1n, start = 7n * one;
+  function chain(sent: bigint, change: Record<string, bigint> = {}) {
+    const key = (to: Hex, name: string, ...args: (Hex | bigint)[]) => to.toLowerCase() + toFunctionSelector(name) + args.map(v => pad(typeof v === "bigint" ? toHex(v) : v).slice(2).toLowerCase()).join("");
+    const values: Record<string, bigint> = {
+      nonce: sent, storeNonce: 0n, mana: 0n, copies: 2n * sent, first: BigInt(a.address), second: BigInt(a.address),
+      funds: start - 2n * one * sent, allowance: sent ? 0n : 5n, token: BigInt(AMOY.mana), collector: BigInt(collector), fee: 25_000n, relay: sent, ...change };
+    const calls: Record<string, string> = {
+      [key(manager, "getNonce(address)", a.address)]: "nonce", [key(store, "getNonce(address)", a.address)]: "storeNonce",
+      [key(AMOY.mana, "balanceOf(address)", a.address)]: "mana", [key(collection, "balanceOf(address)", a.address)]: "copies",
+      [key(collection, "ownerOf(uint256)", 1n)]: "first", [key(collection, "ownerOf(uint256)", second)]: "second",
+      [key(AMOY.mana, "balanceOf(address)", manager)]: "funds", [key(AMOY.mana, "allowance(address,address)", manager, store)]: "allowance",
+      [key(store, "acceptedToken()")]: "token", [key(store, "feeOwner()")]: "collector", [key(store, "fee()")]: "fee",
+    };
+    return async (method: string, params: unknown[]) => {
+      if (method === "eth_blockNumber") return "0x9";
+      if (method === "eth_getBalance") return "0x5";
+      if (method === "eth_getTransactionCount") return toHex(values.relay);
+      const [{ to, data }] = params as [{ to: string; data: string }], name = calls[to.toLowerCase() + data.toLowerCase()];
+      assert.ok(method === "eth_call" && name, "an unexpected read");
+      return word(values[name]);
+    };
+  }
+  const state = (sent: 0 | 1, change?: Record<string, bigint>) => creditState(chain(BigInt(sent), change), order, relay, creator, sent);
+  const before = await state(0), after = await state(1);
+  assert.deepEqual(before, after);
+  assert.equal(before.rates.funds, start);
+  // One wei more or less from the manager changes what the guard compares.
+  assert.notDeepEqual((await state(1, { funds: start - 2n * one - 1n })).rates, before.rates);
+  for (const [sent, change] of [
+    [0, { nonce: 1n }], [0, { storeNonce: 1n }], [0, { mana: 1n }], [0, { copies: 1n }], [0, { funds: 2n * one - 1n }], [0, { token: 1n }], [0, { fee: 1_000_000n }],
+    [0, { collector: 0n }], [0, { collector: BigInt(manager) }], [0, { relay: 1n }],
+    [1, { nonce: 0n }], [1, { nonce: 2n }], [1, { mana: 1n }], [1, { copies: 1n }], [1, { copies: 3n }], [1, { second: BigInt(creator) }], [1, { allowance: maxUint256 }], [1, { relay: 0n }],
+  ] as [0 | 1, Record<string, bigint>][]) await assert.rejects(state(sent, change), JSON.stringify(Object.keys(change)));
+});
+
+test("only the run's own slots of the manager are answered locally, and the credit's two only once it is signed", async () => {
+  const { credit } = await spending(["0"]);
+  const slots = creditSlots(a.address, signer.address);
+  const at = (type: string, key: Hex, slot: bigint) => keccak256(encodeAbiParameters([{ type }, { type: "uint256" }], [key, slot]));
+  const role = keccak256(toHex("CREDITS_SIGNER_ROLE")), members = at("bytes32", role, 0n);
+  const signs = keccak256(encodeAbiParameters([{ type: "address" }, { type: "bytes32" }], [signer.address, members]));
+  assert.equal(signerSlot(signer.address), signs);
+  const own = [at("address", a.address, 5n), at("address", a.address, 6n), signs];
+  const hash = creditHash(a.address, credit), once = [at("bytes32", hash, 7n), at("bytes32", hash, 8n)];
+  for (const key of own) assert.equal(slots.target(key), manager);
+  for (const key of once) assert.equal(slots.target(key), undefined);
+  // The contract's own settings are never answered here.
+  for (const i of [0n, 1n, 2n, 9n, 10n, 11n, 12n]) assert.equal(slots.target(word(i)), undefined);
+  slots.bind(credit);
+  for (const key of [...own, ...once]) assert.equal(slots.target(key), manager);
+  assert.throws(() => slots.bind(credit));
 });

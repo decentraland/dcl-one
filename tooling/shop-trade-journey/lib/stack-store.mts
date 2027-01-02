@@ -117,7 +117,7 @@ export function setupCalls(plan: Plan, change: Rpc) {
 }
 
 // The fork source supplies only the pre-setup state. Anvil owns every later write.
-const mapping = (key: Hex | number, base: Hex | number) => keccak256(concat([word(BigInt(key)), word(BigInt(base))]));
+export const mapping = (key: Hex | number, base: Hex | number) => keccak256(concat([word(BigInt(key)), word(BigInt(base))]));
 export function tradeSlots(id: TradeId, { seller, buyer }: Pick<Holders, "seller" | "buyer">, creator: Hex) {
   if (!isTrade(id)) throw Error("Unexpected trade case");
   const bid = isOffer(id), { trades, permitted } = tradeCases[id];
