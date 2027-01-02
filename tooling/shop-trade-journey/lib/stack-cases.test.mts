@@ -366,7 +366,7 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] | 
           logs = [...moves.bought(collection, spender, creator, collector, manager as Hex, lines.length),
             { address: manager, topics: [creditUsed, pad(spender), creditHash(spender, { value: BigInt(used.amount), expires: BigInt(used.expiresAt), salt: used.id })],
               data: two(BigInt(used.amount), BigInt(used.expiresAt), BigInt(used.id), copies * one) },
-            { address: manager, topics: [creditsUsed, pad(spender)], data: two(copies * one, 0n) }];
+            { address: manager, topics: [creditsUsed, pad(spender)], data: two(copies * one, copies * one) }];
         }
         else if (call.functionName === "buy") logs = moves.bought(collection, spender, creator, collector);
         else if (sells) {
