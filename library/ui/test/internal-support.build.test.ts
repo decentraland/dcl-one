@@ -4,9 +4,16 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { build } from 'vite'
 import { describe, expect, it } from 'vitest'
+import * as staticPages from '../apps/sites/static-error-pages'
 import * as publicUi from '../index'
 
 describe('when consumers import the public UI entry', () => {
+  it('should use the public components and assets for static error pages', () => {
+    for (const name of Object.keys(staticPages) as (keyof typeof staticPages)[]) {
+      expect(staticPages[name], name).toBe(publicUi[name])
+    }
+  })
+
   it('should keep support modules internal', () => {
     expect(publicUi).not.toHaveProperty('CardImage')
     expect(publicUi).not.toHaveProperty('hasRenderableContent')
