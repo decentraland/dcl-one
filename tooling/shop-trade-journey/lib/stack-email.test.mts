@@ -23,7 +23,7 @@ import { shownBalance } from "./stack-purchase.mts";
 import { chromium, type Page } from "playwright-core";
 import type { TestnetWallet } from "./wallet.mts";
 
-import { visit } from "./stack-browser.mts";
+import { browserTraffic, visit } from "./stack-browser.mts";
 
 test("only the local launcher can import the simulated login, including type and dynamic imports", () => {
   const root = resolve(import.meta.dirname, "..");
@@ -269,17 +269,56 @@ for (const fault of ["account", "token", "selector", "method", "signed out", "pi
   });
 }
 
-test("browser policy aborts off-site requests, preflights and sockets and stops on a service worker", { skip: process.platform !== "darwin" }, async t => {
+test("the browser counts only locally fulfilled sign-in requests separately", t => {
+  const local = "https://127.0.0.1:4101";
+  let failed = 0;
+  const traffic = browserTraffic(local, () => { failed++; });
+  const ask = (url: string, method: string, redirect = false) => ({
+    url: () => url, method: () => method, redirectedFrom: () => redirect ? {} : null, resourceType: () => "fetch",
+  }) as import("playwright-core").Request;
+  const records: unknown[][] = [];
+  t.mock.method(console, "log", (...args: unknown[]) => { records.push(args); });
+  for (const url of [initiate, complete]) {
+    for (const method of ["OPTIONS", "POST"]) {
+      const req = ask(url, method);
+      assert.ok(traffic.inspect(req, true));
+      traffic.intercept(req);
+      traffic.response(req);
+      traffic.fulfilled(req);
+    }
+  }
+  assert.equal(failed, 0);
+  for (const req of [ask(initiate, "GET"), ask(complete + "?secret", "POST"), ask(initiate, "POST", true)]) {
+    assert.equal(traffic.inspect(req, true), false);
+    assert.equal(traffic.inspect(req, true), false);
+  }
+  assert.equal(traffic.inspect(ask(initiate, "POST"), false), false);
+  const pending = ask(complete, "POST");
+  assert.ok(traffic.inspect(pending, true));
+  assert.equal(failed, 4);
+  traffic.finish();
+  assert.equal(failed, 5);
+  assert.equal(records[0][1], 5);
+  assert.deepEqual(records[0].at(-1), { initiateOptions: 1, initiatePost: 1, completeOptions: 1, completePost: 1 });
+  assert.doesNotMatch(JSON.stringify(records), /secret|https/);
+});
+
+for (const simulated of [true, false]) test("every outside request stops the browser even on failure, email simulation " + simulated, { skip: process.platform !== "darwin" }, async t => {
   const prior = process.env.HTTPS_PROXY;
   process.env.HTTPS_PROXY = otherSite.href;
   t.after(() => {
     if (prior === undefined) delete process.env.HTTPS_PROXY;
     else process.env.HTTPS_PROXY = prior;
   });
+  const records: string[] = [];
+  t.mock.method(console, "log", (...args: unknown[]) => { records.push(args.join(" ")); });
   const blocked: string[] = [];
   let outside = 0;
   const context = {
-    on(event: string, handler: () => void) { if (event === "serviceworker") handler(); },
+    on(event: string, handler: Function) {
+      if (event === "serviceworker") handler();
+      if (event === "request") handler({ url: () => otherSite.href, method: () => "GET", resourceType: () => "image" });
+    },
     async routeWebSocket(_path: string, handler: Function) {
       await handler({ close() { blocked.push("socket"); }, connectToServer() { outside++; } });
     },
@@ -307,10 +346,12 @@ test("browser policy aborts off-site requests, preflights and sockets and stops 
     const failures: Error[] = [];
     await life.run(async () => {
       life.abort = error => { failures.push(error); };
-      await assert.rejects(visit(life, reads.store, port, () => {}, { reads } as ReturnType<typeof emailSession>),
+      await assert.rejects(visit(life, reads.store, port, () => {}, simulated ? { reads } as ReturnType<typeof emailSession> : undefined),
         /end of browser probes/);
     });
-    assert.equal(failures.length, 6);
+    assert.equal(failures.length, 7);
+    assert.ok(records.some(line => line.includes("Outside browser attempts 7")));
+    assert.ok(records.every(line => !line.includes(otherSite.hostname)));
     assert.deepEqual(blocked, ["socket", "OPTIONS", "GET", "POST", "GET"]);
     assert.equal(outside, 0);
   });
