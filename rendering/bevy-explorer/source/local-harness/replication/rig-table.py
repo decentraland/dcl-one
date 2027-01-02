@@ -29,8 +29,8 @@ second: typically the shipped edges against a run with others (`RIG_EDGES=<name>
 its file's name when both printed the same (its path when the names match too). It prints the perception measures (M1 to M13,
 replication_sim/perception.rs) with their bars: first over the cells both runs have (their median,
 a sum for counts, the largest for maxima, the least for minima; a bar that holds up to a network
-level, over the cells at that level or below), then a table for each cell. A value past its bar,
-at a network level the bar holds at, is marked ✗.
+level, over the cells whose line prints that `level` or a lower one), then a table for each cell. A
+value past its bar, at a network level the bar holds at, is marked ✗.
 """
 import argparse
 from pathlib import Path
@@ -46,7 +46,7 @@ JERKS = re.compile(r"jerks (?P<v>\d+)")
 JERKS_AT_L = re.compile(r"jerks \d+ \((?P<v>\d+) at the latency\)")
 EDGES = re.compile(r" \| edges (?P<v>[\w-]+) \| ")
 PERCEPTION = re.compile(r"perception \[(?P<body>[^\]]*)\]")
-NET_LEVEL = re.compile(r"^N(?P<v>\d+)\b")
+LEVEL = re.compile(r" \| level (?P<v>\d+) \| ")
 # With --test-threads=1, libtest prints `test <name> ... ` and the test's first output on one line.
 LIBTEST = re.compile(r"^test \S+ \.\.\. (?=cell )")
 CELLS = ("glide_n2", "jog_n4")
@@ -82,11 +82,10 @@ def parse(path):
             line = LIBTEST.sub("", line, count=1)
             if not line.startswith("cell "):
                 continue
-            fields = line[5:].split(" | ")
-            name = fields[0].strip()
+            name = line[5:].split(" | ")[0].strip()
             report = line.rsplit(" | ", 1)[-1]
             pos = POS_AT_L.search(report) or POS.search(report)
-            level = NET_LEVEL.match(fields[2]) if len(fields) > 2 else None
+            level = LEVEL.search(line)
             edges = EDGES.search(line)
             out[name] = {"past": number(PAST.search(report)), "pos": number(pos),
                          "peak": number(PEAK.search(report)),

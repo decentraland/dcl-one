@@ -66,7 +66,8 @@ pub(crate) const TICK_SECS: f64 = 0.05;
 /// of `DEFAULT_SIMULATION_STEPS`, 50, 100 and 200 ms, over its [`TICK_SECS`] tick. The self
 /// replica serves at the tier `/self_replica start --tier` names, the near one by default, and
 /// the replication rig's cells at their scenario's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Tier {
     /// Every tick, with every field.
     #[default]

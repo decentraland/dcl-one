@@ -24,6 +24,18 @@ fn cases() -> Cases {
     Cases::load(Path::new(FILE)).unwrap()
 }
 
+/// The file the explorer's layers read is one this tool reads too, with a script or the simulated
+/// layers' own for every case.
+#[test]
+fn the_explorers_own_file_is_read() {
+    let file = concat!(
+        env!("DCL_ONE_ROOT"),
+        "/rendering/bevy-explorer/source/local-harness/replication/cases.json"
+    );
+    let cases = Cases::load(Path::new(file)).unwrap();
+    assert!(cases.case("clean").is_ok() && cases.case("n3").is_ok());
+}
+
 /// The fixture with `edit` applied, and why it is refused.
 fn refusal(edit: impl FnOnce(&mut Value)) -> String {
     let mut file: Value = serde_json::from_str(&std::fs::read_to_string(FILE).unwrap()).unwrap();

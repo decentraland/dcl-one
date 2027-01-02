@@ -285,8 +285,7 @@ datagram that crossed each link. See [the runbook](REPLICATION_BENCHMARK.md).
 ### Live movement and bandwidth
 
 The two-client benchmark scenarios below stay beside `replication` until it can run from `main`
-(it needs the explorer's `/live_record` and the shared case file with `after_hold_ms` and
-`tap_ms`); then they and the `replication_stack` fixture go.
+(it needs the explorer's `/live_record`); then they and the `replication_stack` fixture go.
 
 The two-client benchmark scenarios measure rendered movement against the sender's own path and
 record client-facing Pulse bandwidth over ENet. They run only when named, so ordinary test suites

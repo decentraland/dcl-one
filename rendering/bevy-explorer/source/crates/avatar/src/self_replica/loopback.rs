@@ -1,9 +1,8 @@
 //! The network between a sending client and an observing one, as both the replication rig and the
-//! self replica run it: the sender's Pulse inputs cross its hop of the Pulse path to a model of the
-//! Pulse server ([`Server`]), whose ticks cross the observer's hop to the Pulse decoder; its
-//! scene-driven animation packets cross both hops of the LiveKit path; the observer's resync
-//! requests go back up its own hop. Each hop is a [`Link`] of the [`Net`]'s conditions. What comes
-//! out is what the observer's transports hand on ([`Arrival`]), each with its arrival time.
+//! self replica run it: the sender's Pulse inputs, its scene-driven animation among them, cross its
+//! hop to a model of the Pulse server ([`Server`]), whose ticks cross the observer's hop to the
+//! Pulse decoder; the observer's resync requests go back up its own hop. Each hop is a [`Link`] of the [`Net`]'s conditions. What comes
+//! out is what the observer's transport hands on ([`Arrival`]), each with its arrival time.
 //!
 //! The caller drives the clock: [`Loopback::send`] at each sent frame (and [`Loopback::teleport`]
 //! at each teleport), [`Loopback::tick`] at each server tick and [`Loopback::deliver`] at each
@@ -17,27 +16,24 @@ use alloy_core::primitives::Address;
 use bevy::platform::time::Instant;
 use comms::pulse::{PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt};
 use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
+use prost::Message as _;
 
 use super::server::{Server, Tier};
 use crate::link_sim::{Delivery, Link, LinkSpec, LinkStats, Net};
 
-/// What reaches the observer's avatar from the network. The transports have done their own
-/// decoding (the Pulse decoder has rebuilt the state from its deltas); nothing of the avatar's
-/// receive path has run.
+/// What reaches the observer's avatar from the network: a movement state of the source, as the
+/// Pulse decoder hands it on, rebuilt from its deltas. Nothing of the avatar's receive path has
+/// run.
 #[derive(Debug, Clone)]
-pub enum Arrival {
-    /// A movement state of the source, as the Pulse decoder hands it on: `timestamp` is the server
-    /// tick in seconds, and `teleport` marks a discontinuity.
-    Movement {
-        movement: Box<rfc4::Movement>,
-        timestamp: f64,
-        teleport: bool,
-        /// How and when the decoder took the state in: its kind, sequence, clock epoch and the
-        /// instant it was read.
-        receipt: PulseReceipt,
-    },
-    /// A scene-driven animation packet of the source, as LiveKit delivers it.
-    SceneAnim(rfc4::SceneDrivenAnimation),
+pub struct Arrival {
+    pub movement: Box<rfc4::Movement>,
+    /// The server tick, seconds.
+    pub timestamp: f64,
+    /// A discontinuity.
+    pub teleport: bool,
+    /// How and when the decoder took the state in: its kind, sequence, clock epoch and the
+    /// instant it was read.
+    pub receipt: PulseReceipt,
 }
 
 /// What each hop did with its sends.
@@ -49,16 +45,14 @@ pub struct LoopbackStats {
     pub pulse_down: LinkStats,
     /// The observer's resync requests, up to the server.
     pub resyncs_up: LinkStats,
-    pub livekit_up: LinkStats,
-    pub livekit_down: LinkStats,
 }
 
-/// `spec` as the observer's own connection has it: with its stall, and the stall's repeats.
-fn observer_hop(net: &Net, spec: LinkSpec) -> LinkSpec {
+/// The observer's hop of `net`, with its stall and the stall's repeats.
+fn observer_hop(net: &Net) -> LinkSpec {
     LinkSpec {
         stall: net.observer_stall,
         stall_every_ms: net.observer_stall_every_ms,
-        ..spec
+        ..net.pulse
     }
 }
 
@@ -72,16 +66,20 @@ enum Input {
     Registration(pulse::SceneContentRegistration),
 }
 
+impl Input {
+    /// The bytes the input takes in its datagram or stream, ahead of the wire's own.
+    fn wire_size((_, input): &(f64, Input)) -> usize {
+        match input {
+            Input::State(state) => state.encoded_len(),
+            Input::Teleport(request) => request.encoded_len(),
+            Input::Registration(registration) => registration.encoded_len(),
+        }
+    }
+}
+
 /// How many of the server's newest states [`Loopback::sent_ms_at`] remembers the send time of:
 /// tens of seconds of a moving sender's, far more than a playback delay.
 const PUBLISHED_KEPT: usize = 1024;
-
-/// What reaches the observer on one of its connections.
-enum Delivered {
-    /// A Pulse message, and whether it went reliably.
-    Pulse(pulse::ServerMessage, bool),
-    LiveKit(rfc4::SceneDrivenAnimation),
-}
 
 pub struct Loopback {
     /// The sender's inputs, each with the time it was sent.
@@ -91,8 +89,6 @@ pub struct Loopback {
     down: Link<(pulse::ServerMessage, bool)>,
     /// The observer's resync requests, back up that same connection.
     resyncs: Link<pulse::ResyncRequest>,
-    livekit_up: Link<rfc4::SceneDrivenAnimation>,
-    livekit_down: Link<rfc4::SceneDrivenAnimation>,
     server: Server,
     /// The subject's wallet.
     wallet: Address,
@@ -120,11 +116,11 @@ impl Loopback {
     pub fn new(net: &Net, tier: Tier, seed: u64, wallet: Address, clock: Instant) -> Self {
         let draws = seed.wrapping_mul(16);
         Self {
-            inputs: Link::new(net.sender_hop(), draws + 1),
-            down: Link::new(observer_hop(net, net.pulse), draws + 2),
-            resyncs: Link::new(observer_hop(net, net.pulse), draws + 4),
-            livekit_up: Link::new(net.livekit, draws + 5),
-            livekit_down: Link::new(observer_hop(net, net.livekit), (draws + 5) ^ 0x5555),
+            inputs: Link::new(net.sender_hop(), draws + 1).sized(Input::wire_size),
+            down: Link::new(observer_hop(net), draws + 2)
+                .sized(|(message, _)| message.encoded_len()),
+            resyncs: Link::new(observer_hop(net), draws + 4)
+                .sized(pulse::ResyncRequest::encoded_len),
             server: Server::new(wallet).at_tier(tier, seed as u32),
             wallet,
             decoder: PulseDecoder::new(PulseParcelGrid::default()),
@@ -175,30 +171,17 @@ impl Loopback {
     /// Change the network from the next transmission on; sends on their way keep their arrival.
     pub fn set_net(&mut self, net: &Net) {
         self.inputs.set_spec(net.sender_hop());
-        self.down.set_spec(observer_hop(net, net.pulse));
-        self.resyncs.set_spec(observer_hop(net, net.pulse));
-        self.livekit_up.set_spec(net.livekit);
-        self.livekit_down.set_spec(observer_hop(net, net.livekit));
+        self.down.set_spec(observer_hop(net));
+        self.resyncs.set_spec(observer_hop(net));
     }
 
-    /// What the sender sends at `now_ms`: its Pulse input (`None` off the Pulse grid, where the
-    /// sender drops it) and its scene-driven animation packet, if any.
-    pub fn send(
-        &mut self,
-        now_ms: f64,
-        state: Option<pulse::PlayerState>,
-        anim: Option<rfc4::SceneDrivenAnimation>,
-    ) {
-        if let Some(state) = state {
-            self.inputs.send(
-                now_ms,
-                Delivery::UnreliableSequenced,
-                (now_ms, Input::State(state)),
-            );
-        }
-        if let Some(anim) = anim {
-            self.livekit_up.send(now_ms, Delivery::Unreliable, anim);
-        }
+    /// The Pulse input the sender sends at `now_ms`.
+    pub fn send(&mut self, now_ms: f64, state: pulse::PlayerState) {
+        self.inputs.send(
+            now_ms,
+            Delivery::UnreliableSequenced,
+            (now_ms, Input::State(state)),
+        );
     }
 
     /// A scene file the sender registers at `now_ms`, reliable on its Pulse connection, for the
@@ -211,17 +194,11 @@ impl Loopback {
         );
     }
 
-    /// What the sender sends at `now_ms`, lost on the sender's own hop whatever that hop's
-    /// conditions: its Pulse input when it has one (`state`) and its scene-driven animation packet
-    /// when it has one (`anim`). Both go unreliable, so the observer sees an ordinary loss; a
-    /// teleport, which goes reliable, is never lost so.
-    pub fn lose(&mut self, now_ms: f64, state: bool, anim: bool) {
-        if state {
-            self.inputs.send_lost(now_ms);
-        }
-        if anim {
-            self.livekit_up.send_lost(now_ms);
-        }
+    /// A Pulse input the sender sends at `now_ms`, lost on its own hop whatever that hop's
+    /// conditions: it goes unreliable, so the observer sees an ordinary loss. A teleport, which goes
+    /// reliable, is never lost so.
+    pub fn lose(&mut self, now_ms: f64) {
+        self.inputs.send_lost(now_ms);
     }
 
     /// A teleport the sender sends at `now_ms`, reliable on its Pulse connection, as the client
@@ -274,32 +251,8 @@ impl Loopback {
     /// arrival in milliseconds. The Pulse decoder reads each message at its arrival; the resync
     /// requests it makes go back up at `now_ms`, the observer's frame.
     pub fn deliver(&mut self, now_ms: f64) -> Vec<(f64, Arrival)> {
-        // the relay forwards each send as it arrives
-        for (at, anim) in self.livekit_up.deliver(now_ms) {
-            self.livekit_down.send(at, Delivery::Unreliable, anim);
-        }
-        let mut arrived: Vec<(f64, Delivered)> = self
-            .down
-            .deliver(now_ms)
-            .into_iter()
-            .map(|(at, (message, reliable))| (at, Delivered::Pulse(message, reliable)))
-            .chain(
-                self.livekit_down
-                    .deliver(now_ms)
-                    .into_iter()
-                    .map(|(at, anim)| (at, Delivered::LiveKit(anim))),
-            )
-            .collect();
-        arrived.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut arrivals = Vec::with_capacity(arrived.len());
-        for (at_ms, delivered) in arrived {
-            let (message, reliable) = match delivered {
-                Delivered::LiveKit(anim) => {
-                    arrivals.push((at_ms, Arrival::SceneAnim(anim)));
-                    continue;
-                }
-                Delivered::Pulse(message, reliable) => (message, reliable),
-            };
+        let mut arrivals = Vec::new();
+        for (at_ms, (message, reliable)) in self.down.deliver(now_ms) {
             let at = self.instant(at_ms);
             for event in self.decoder.handle_received(message, at, at, reliable) {
                 match event {
@@ -311,7 +264,7 @@ impl Loopback {
                         ..
                     } => arrivals.push((
                         at_ms,
-                        Arrival::Movement {
+                        Arrival {
                             movement,
                             timestamp,
                             teleport,
@@ -363,8 +316,6 @@ impl Loopback {
             pulse_up: self.inputs.stats(),
             pulse_down: self.down.stats(),
             resyncs_up: self.resyncs.stats(),
-            livekit_up: self.livekit_up.stats(),
-            livekit_down: self.livekit_down.stats(),
         }
     }
 
@@ -378,6 +329,7 @@ mod tests {
     use comms::pulse::PulseSampleKind;
 
     use super::*;
+    use crate::link_cases::net;
 
     const WALLET: Address = Address::repeat_byte(0xbb);
 
@@ -395,19 +347,8 @@ mod tests {
             .expect("on the Pulse grid")
     }
 
-    fn anim(sequence: u32) -> rfc4::SceneDrivenAnimation {
-        rfc4::SceneDrivenAnimation {
-            scene_hash: Some("scene".into()),
-            content_hash: Some("Walk".into()),
-            speed: Some(1.0),
-            origin_address: Some(format!("{WALLET:#x}")),
-            sequence: Some(sequence),
-            ..Default::default()
-        }
-    }
-
-    /// Run the loopback for `secs`, sending an input every 100 ms and an animation packet with the
-    /// first one, ticking every 50 ms and delivering every 10 ms.
+    /// Run the loopback for `secs`, sending an input every 100 ms, ticking every 50 ms and
+    /// delivering every 10 ms.
     fn run(net: &Net, secs: f64) -> (Loopback, Vec<(f64, Arrival)>) {
         let mut loopback = Loopback::new(net, Tier::Near, 1, WALLET, Instant::now());
         let mut arrivals = Vec::new();
@@ -418,12 +359,7 @@ mod tests {
             }
             arrivals.extend(loopback.deliver(t));
             if t % 100.0 == 0.0 {
-                let sent = t / 100.0;
-                loopback.send(
-                    t,
-                    Some(state(sent as f32 * 0.2)),
-                    (sent == 0.0).then(|| anim(1)),
-                );
+                loopback.send(t, state((t / 100.0) as f32 * 0.2));
             }
             t += 10.0;
         }
@@ -435,7 +371,7 @@ mod tests {
     /// between two ticks as a state of its own, stamped when the server took the change in.
     #[test]
     fn a_clip_in_the_pulse_inputs_reaches_the_observer_with_its_movements() {
-        let mut loopback = Loopback::new(&Net::N0, Tier::Near, 1, WALLET, Instant::now());
+        let mut loopback = Loopback::new(&net("n0"), Tier::Near, 1, WALLET, Instant::now());
         let playing = |x: f32, clip: u32| pulse::PlayerState {
             scene_animation: Some(pulse::SceneAnimation {
                 clip: Some(clip),
@@ -453,31 +389,26 @@ mod tests {
                 },
             );
         }
-        loopback.send(0.0, Some(playing(0.0, 1)), None);
+        loopback.send(0.0, playing(0.0, 1));
         loopback.tick(50.0);
         // between two ticks: the clip changes, then the player moves on with it
-        loopback.send(60.0, Some(playing(0.2, 2)), None);
-        loopback.send(80.0, Some(playing(0.4, 2)), None);
+        loopback.send(60.0, playing(0.2, 2));
+        loopback.send(80.0, playing(0.4, 2));
         loopback.tick(100.0);
 
         let states: Vec<(PulseSampleKind, f64, Option<String>)> = loopback
             .deliver(200.0)
             .into_iter()
-            .filter_map(|(_, arrival)| match arrival {
-                Arrival::Movement {
-                    movement,
-                    timestamp,
-                    receipt,
-                    ..
-                } => Some((
-                    receipt.kind,
+            .map(|(_, arrival)| {
+                (
+                    arrival.receipt.kind,
                     // when the server took the state in, on the sender's clock, milliseconds
-                    (timestamp * 1000.0).round() - super::super::server::CLOCK_START_MS,
-                    movement
+                    (arrival.timestamp * 1000.0).round() - super::super::server::CLOCK_START_MS,
+                    arrival
+                        .movement
                         .scene_driven_animation
                         .and_then(|animation| animation.content_hash),
-                )),
-                Arrival::SceneAnim(_) => None,
+                )
             })
             .collect();
         assert_eq!(
@@ -495,7 +426,7 @@ mod tests {
     /// made when the first of those inputs arrived and where the player was then.
     #[test]
     fn a_clip_named_before_its_registration_arrives_keeps_the_time_it_was_named() {
-        let mut loopback = Loopback::new(&Net::N0, Tier::Near, 1, WALLET, Instant::now());
+        let mut loopback = Loopback::new(&net("n0"), Tier::Near, 1, WALLET, Instant::now());
         let playing = |x: f32, clip: u32| pulse::PlayerState {
             scene_animation: Some(pulse::SceneAnimation {
                 clip: Some(clip),
@@ -509,14 +440,14 @@ mod tests {
             content_hash: clip.into(),
         };
         loopback.register(0.0, registration(1, "Walk"));
-        loopback.send(0.0, Some(playing(0.0, 1)), None);
+        loopback.send(0.0, playing(0.0, 1));
         loopback.tick(50.0);
         // the inputs that name the new clip reach the server ahead of its registration, the
         // first with the clip's sound
         let mut with_sound = playing(0.2, 2);
         with_sound.scene_animation.as_mut().unwrap().sounds = vec![3];
-        loopback.send(60.0, Some(with_sound), None);
-        loopback.send(80.0, Some(playing(0.4, 2)), None);
+        loopback.send(60.0, with_sound);
+        loopback.send(80.0, playing(0.4, 2));
         loopback.register(90.0, registration(2, "Run"));
         loopback.register(90.0, registration(3, "Splash"));
         loopback.tick(100.0);
@@ -524,21 +455,18 @@ mod tests {
         let states: Vec<(PulseSampleKind, f64, f32, Option<(String, Vec<String>)>)> = loopback
             .deliver(200.0)
             .into_iter()
-            .filter_map(|(_, arrival)| match arrival {
-                Arrival::Movement {
-                    movement,
-                    timestamp,
-                    receipt,
-                    ..
-                } => Some((
-                    receipt.kind,
-                    (timestamp * 1000.0).round() - super::super::server::CLOCK_START_MS,
-                    (movement.position_x * 10.0).round() / 10.0,
-                    movement.scene_driven_animation.and_then(|animation| {
-                        Some((animation.content_hash?, animation.sound_content_hashes))
-                    }),
-                )),
-                Arrival::SceneAnim(_) => None,
+            .map(|(_, arrival)| {
+                (
+                    arrival.receipt.kind,
+                    (arrival.timestamp * 1000.0).round() - super::super::server::CLOCK_START_MS,
+                    (arrival.movement.position_x * 10.0).round() / 10.0,
+                    arrival
+                        .movement
+                        .scene_driven_animation
+                        .and_then(|animation| {
+                            Some((animation.content_hash?, animation.sound_content_hashes))
+                        }),
+                )
             })
             .collect();
         assert_eq!(
@@ -561,19 +489,14 @@ mod tests {
         );
     }
 
-    /// what the player sends comes back as another player's movement and animation, the first
-    /// state as a join, the rest as deltas, after both hops and the wait for the server's tick
+    /// what the player sends comes back as another player's movement, the first state as a join, the
+    /// rest as deltas, after both hops and the wait for the server's tick
     #[test]
     fn what_the_sender_sends_reaches_the_observer_as_a_remote_players() {
-        let (loopback, arrivals) = run(&Net::N0, 1.0);
+        let (loopback, arrivals) = run(&net("n0"), 1.0);
         let movements: Vec<(f64, &PulseReceipt, f32)> = arrivals
             .iter()
-            .filter_map(|(at, arrival)| match arrival {
-                Arrival::Movement {
-                    receipt, movement, ..
-                } => Some((*at, receipt, movement.position_x)),
-                _ => None,
-            })
+            .map(|(at, arrival)| (*at, &arrival.receipt, arrival.movement.position_x))
             .collect();
         assert!(movements.len() >= 8, "{} movements", movements.len());
         assert_eq!(movements[0].1.kind, PulseSampleKind::Join);
@@ -585,14 +508,8 @@ mod tests {
         // the first input, sent at 0, reaches the server at 5 ms, waits for the tick at 50 ms and
         // takes 5 ms more down
         assert_eq!(movements[0].0, 55.0);
-        let anims: Vec<f64> = arrivals
-            .iter()
-            .filter_map(|(at, arrival)| matches!(arrival, Arrival::SceneAnim(_)).then_some(*at))
-            .collect();
-        assert_eq!(anims, vec![10.0]);
         let stats = loopback.stats();
         assert_eq!(stats.pulse_up.sent, 11);
-        assert_eq!(stats.livekit_down.delivered, 1);
         assert_eq!(stats.resyncs_up.sent, 0);
     }
 
@@ -600,23 +517,25 @@ mod tests {
     /// applies from the next send on
     #[test]
     fn a_new_net_applies_from_the_next_send() {
-        let mut loopback = Loopback::new(&Net::CLEAN, Tier::Near, 1, WALLET, Instant::now());
-        loopback.send(0.0, None, Some(anim(1)));
+        let mut loopback = Loopback::new(&net("clean"), Tier::Near, 1, WALLET, Instant::now());
+        loopback.send(0.0, state(0.0));
         loopback.set_net(&Net::both("slow", LinkSpec::delay(100.0)));
-        loopback.send(1.0, None, Some(anim(2)));
+        loopback.send(1.0, state(0.2));
+        loopback.tick(50.0);
+        loopback.tick(150.0);
         let at: Vec<f64> = loopback
             .deliver(10_000.0)
             .into_iter()
             .map(|(at, _)| at)
             .collect();
-        // the first packet crossed the sender's hop before the change and the observer's after it;
-        // the second crossed both slow hops
-        assert_eq!(at, vec![100.0, 201.0]);
+        // the first input crossed the sender's hop before the change, for the tick at 50 ms, and the
+        // observer's after it; the second reached the server at 101 ms, for the tick at 150 ms
+        assert_eq!(at, vec![150.0, 250.0]);
     }
 
     /// Run the loopback for `secs` with seed `seed`, as [`run`] does, and give what reached the
     /// observer as one line a delivery: its arrival, then the movement's sequence, kind, server
-    /// tick, position and teleport flag, or the animation packet's sequence.
+    /// tick, position and teleport flag.
     fn deliveries(net: &Net, seed: u64, secs: f64) -> Vec<String> {
         let mut loopback = Loopback::new(net, Tier::Near, seed, WALLET, Instant::now());
         let mut lines = Vec::new();
@@ -626,26 +545,17 @@ mod tests {
                 loopback.tick(t);
             }
             for (at, arrival) in loopback.deliver(t) {
-                lines.push(match arrival {
-                    Arrival::Movement {
-                        movement,
-                        timestamp,
-                        teleport,
-                        receipt,
-                    } => format!(
-                        "{at} m {} {:?} {timestamp} {} {teleport}",
-                        receipt.seq, receipt.kind, movement.position_x
-                    ),
-                    Arrival::SceneAnim(anim) => format!("{at} a {}", anim.sequence()),
-                });
+                lines.push(format!(
+                    "{at} m {} {:?} {} {} {}",
+                    arrival.receipt.seq,
+                    arrival.receipt.kind,
+                    arrival.timestamp,
+                    arrival.movement.position_x,
+                    arrival.teleport
+                ));
             }
             if t % 100.0 == 0.0 {
-                let sent = t / 100.0;
-                loopback.send(
-                    t,
-                    Some(state((sent as f32 * 0.2) % 15.0)),
-                    Some(anim(sent as u32 + 1)),
-                );
+                loopback.send(t, state(((t / 100.0) as f32 * 0.2) % 15.0));
             }
             t += 10.0;
         }
@@ -667,22 +577,17 @@ mod tests {
     /// change every cell's recorded values. A change that means to must record these again.
     #[test]
     fn the_deliveries_of_a_seed_are_as_recorded() {
-        let recorded: [(&Net, u64, usize, u64); 4] = [
-            (&Net::N1, 1, 200, 8060780293596321232),
-            (&Net::N2, 7, 181, 16892605241087558035),
-            (&Net::N3, 2, 153, 7155731098186326524),
-            (&Net::N4, 3, 197, 13981445260359750671),
+        let recorded: [(&str, u64, usize, u64); 4] = [
+            ("n1", 1, 100, 2145650379788701916),
+            ("n2", 7, 82, 15484692000372239162),
+            ("n3", 2, 76, 5543493822119961590),
+            ("n4", 3, 97, 13344674846666004619),
         ];
-        let mut got = Vec::new();
-        for (net, seed, _, _) in recorded {
-            let lines = deliveries(net, seed, 10.0);
-            got.push((net.name, seed, lines.len(), digest(&lines)));
-        }
-        let expected: Vec<_> = recorded
-            .iter()
-            .map(|(net, seed, len, digest)| (net.name, *seed, *len, *digest))
-            .collect();
-        assert_eq!(got, expected);
+        let got = recorded.map(|(case, seed, _, _)| {
+            let lines = deliveries(&net(case), seed, 10.0);
+            (case, seed, lines.len(), digest(&lines))
+        });
+        assert_eq!(got, recorded);
     }
 
     /// a teleport goes up reliable and comes back as the server's teleport, standing at the
@@ -690,7 +595,7 @@ mod tests {
     /// server took is remembered by its server time
     #[test]
     fn a_teleport_comes_back_as_one() {
-        let mut loopback = Loopback::new(&Net::N0, Tier::Near, 1, WALLET, Instant::now());
+        let mut loopback = Loopback::new(&net("n0"), Tier::Near, 1, WALLET, Instant::now());
         let mut arrivals = Vec::new();
         let mut t = 0.0;
         while t <= 1000.0 {
@@ -715,20 +620,19 @@ mod tests {
                         },
                     );
                 }
-                loopback.send(t, Some(state(x)), None);
+                loopback.send(t, state(x));
             }
             t += 10.0;
         }
         let movements: Vec<(f64, bool, PulseSampleKind, f32)> = arrivals
             .iter()
-            .filter_map(|(at, arrival)| match arrival {
-                Arrival::Movement {
-                    movement,
-                    teleport,
-                    receipt,
-                    ..
-                } => Some((*at, *teleport, receipt.kind, movement.position_x)),
-                _ => None,
+            .map(|(at, arrival)| {
+                (
+                    *at,
+                    arrival.teleport,
+                    arrival.receipt.kind,
+                    arrival.movement.position_x,
+                )
             })
             .collect();
         let teleports: Vec<_> = movements[1..].iter().filter(|m| m.1).collect();
@@ -750,7 +654,7 @@ mod tests {
     /// A resync request crosses the observer's connection, so the observer's stall holds it.
     #[test]
     fn the_observers_stall_holds_its_resync_requests() {
-        let net = Net::N4;
+        let net = net("n4");
         let (stall_start, stall_end) = net.observer_stall.expect("N4 stalls");
         let mut loopback = Loopback::new(&net, Tier::Near, 0, WALLET, Instant::now());
         loopback.resyncs.send(
@@ -770,7 +674,7 @@ mod tests {
     /// overtaken, and the decoder asks for the full state across the gap
     #[test]
     fn a_handover_holds_the_observer_every_ten_seconds() {
-        let net = Net::N9;
+        let net = net("n9");
         let (_, arrivals) = run(&net, 15.0);
         let at: Vec<f64> = arrivals.iter().map(|(at, _)| *at).collect();
         let hop = net.pulse.one_way_ms + net.pulse.jitter_ms;

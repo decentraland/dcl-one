@@ -28,7 +28,6 @@
       "about": "A mobile 4G connection on both clients",
       "up": { "delay_ms": 100, "jitter_ms": 12, "jitter": "nr", "loss_pct": 4, "burst": 2 },
       "down": { "delay_ms": 100, "jitter_ms": 12, "jitter": "nr", "loss_pct": 4, "burst": 2 },
-      "livekit": {},
       "tier": "near",
       "distance_m": 17,
       "script": "out-and-back",
