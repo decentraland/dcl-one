@@ -422,6 +422,13 @@ impl<'a> Rpc<'a> {
         self
     }
 
+    /// The same client, whose failures hold no other reader back: for a
+    /// request that a smaller one repeats.
+    pub(crate) fn without_cooldowns(mut self) -> Self {
+        self.cooldowns = None;
+        self
+    }
+
     /// Charge attempts at handoff, even if the caller drops the future.
     pub fn with_cost(mut self, cost: &'a RpcCost) -> Self {
         self.cost = Some(cost);

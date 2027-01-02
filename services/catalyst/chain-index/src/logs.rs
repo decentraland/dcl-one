@@ -26,7 +26,7 @@
 
 mod kept;
 mod timestamps;
-pub use kept::keeps_logs;
+pub use kept::{Kept, block_logs, keeps_logs};
 pub(crate) use timestamps::Outcome as TimestampOutcome;
 pub use timestamps::TimestampFlights;
 
@@ -253,7 +253,11 @@ impl LogSource for RpcSource<'_> {
     }
 
     async fn keeps_logs(&self, from: u64, to: u64) -> Result<Read<bool>, RpcError> {
-        keeps_logs(&self.rpc, from, to).await
+        let Read { value, requests } = keeps_logs(&self.rpc, from, to).await?;
+        Ok(Read {
+            value: value.shown()?,
+            requests,
+        })
     }
 
     async fn archive_window(
