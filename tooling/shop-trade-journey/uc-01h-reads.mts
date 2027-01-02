@@ -1,3 +1,4 @@
+import { creditsReads } from "./lib/stack-credits.mts";
 import { settingsReads } from "./lib/stack-settings.mts";
 import { tradeReads } from "./lib/stack-trade-cache.mts";
 import { readFileSync } from "node:fs";
@@ -75,7 +76,8 @@ if (import.meta.main) {
   const slots = process.argv[3] === "--trade-pages" ? "pages" : process.argv[3] === "--trade-slots";
   const trades = slots || process.argv[3] === "--trades";
   const settings = process.argv[3] === "--settings";
-  if (trades && net !== "amoy") throw Error("Amoy only");
+  const credits = process.argv[3] === "--credits-code";
+  if ((trades || credits) && net !== "amoy") throw Error("Amoy only");
   if (settings && net !== "sepolia") throw Error("Sepolia only");
-  console.log(JSON.stringify(settings ? settingsReads() : trades ? tradeReads(slots) : readsFor(net, purchase || process.argv[3] === "--relay", purchase)));
+  console.log(JSON.stringify(settings ? settingsReads() : credits ? creditsReads() : trades ? tradeReads(slots) : readsFor(net, purchase || process.argv[3] === "--relay", purchase)));
 }
