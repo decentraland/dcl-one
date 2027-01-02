@@ -19546,9 +19546,10 @@ sent or an external origin's own cached copies.
 Callers that already hold a connection pass it to Storage's `retrieve_on`,
 `file_info_on`, `file_path_on` or `read_range_on`: partial-world staging and reclaim,
 world publication thumbnail validation, content history
-pruning and corrupt-file eviction, GC pin reads and Social uploaded community content. This preserves the
+pruning and corrupt-file eviction, and Social uploaded community content. This preserves the
 existing transaction snapshot and avoids a nested checkout, including a pool of
-one. Ordinary request paths use the attached pool. Separate standalone Storage
+one. GC pin reads take the stored file without that check, so a denied global
+scene keeps its files. Ordinary request paths use the attached pool. Separate standalone Storage
 instances without an attached authority retain their explicitly supplied local
 source sets; root `serve` always attaches authority. Referral eligibility reads
 Explore's local-over-mirror deny decision directly through Explore's owner query.

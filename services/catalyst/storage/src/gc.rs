@@ -1061,17 +1061,15 @@ impl<'a> Pins<'a> {
 
 /// The small reference documents read whole: the global scenes the
 /// configuration names (their entity file and its content list). They pin
-/// only the content tree; empty for any other.
-pub async fn fixed_references(
-    conn: &mut sqlx::PgConnection,
-    pins: Pins<'_>,
-) -> Result<HashSet<String>, GcError> {
+/// only the content tree; empty for any other. A denied scene keeps its files
+/// too, for when the denial ends.
+pub async fn fixed_references(pins: Pins<'_>) -> Result<HashSet<String>, GcError> {
     let mut keys = HashSet::new();
     if pins.storage.namespace() != Namespace::Content {
         return Ok(keys);
     }
     for entity_id in global_scene_entity_ids(pins.global_scenes_urn) {
-        if let Some(bytes) = pins.storage.retrieve_on(&mut *conn, &entity_id).await? {
+        if let Some(bytes) = pins.storage.retrieve_checked(&entity_id).await? {
             let entity: Value = serde_json::from_slice(&bytes).map_err(|e| {
                 GcError::Unreadable(format!(
                     "global scene entity {entity_id} does not parse: {e}"
@@ -1306,7 +1304,7 @@ async fn references_among(
     if keys.is_empty() {
         return Ok(HashSet::new());
     }
-    let fixed = fixed_references(conn, pins).await?;
+    let fixed = fixed_references(pins).await?;
     let mut found = rows_among(conn, catalog, keys, include_unpublished, scenes).await?;
     found.extend(keys.iter().filter(|k| fixed.contains(*k)).cloned());
     if include_unpublished {
@@ -1656,7 +1654,7 @@ pub async fn collect(
         let catalog = catalog(tree.namespace())?;
         require_sources(pool, tree.namespace(), catalog).await?;
         let pins = Pins::new(tree, global_scenes_urn);
-        let fixed = fixed_references(&mut *pool.acquire().await?, pins).await?;
+        let fixed = fixed_references(pins).await?;
         trees.push((tree, catalog, pins, fixed));
     }
     let refuse_empty = !options.allow_empty_reference_set
@@ -1866,28 +1864,19 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
-    async fn fixed_references_reuses_the_only_held_connection_for_authority() {
-        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
-            return;
-        };
-        let directory = std::env::temp_dir().join(format!("gc-authority-{}", uuid::Uuid::new_v4()));
+    async fn a_denied_global_scene_keeps_its_files() {
+        let directory = std::env::temp_dir().join(format!("gc-denied-{}", uuid::Uuid::new_v4()));
         let storage = Storage::from_config(&directory).await.unwrap();
-        storage.denylist().bind_authority(pool.clone());
-        let body = Bytes::from_static(br#"{"content":[]}"#);
-        let hash = dcl_auth::hash_bytes_v1(&body);
-        storage.store(&hash, body).await.unwrap();
-        let urns = [format!("urn:decentraland:entity:{hash}")];
-        let mut conn = pool.acquire().await.unwrap();
-        let references = tokio::time::timeout(
-            Duration::from_secs(2),
-            fixed_references(&mut conn, Pins::new(&storage, &urns)),
-        )
-        .await
-        .expect("the reference reader must reuse the held connection")
-        .unwrap();
-        assert!(references.contains(&hash));
-        assert_eq!(storage.denylist().authority_statement_count(), 1);
-        drop(conn);
+        let file = dcl_auth::hash_bytes_v1(b"a scene file");
+        let entity = json!({ "content": [{ "file": "main.js", "hash": file }] });
+        let body = Bytes::from(entity.to_string());
+        let scene = dcl_auth::hash_bytes_v1(&body);
+        storage.store(&scene, body).await.unwrap();
+        storage.denylist().set_operator([scene.clone()]);
+        assert_eq!(storage.retrieve(&scene).await.unwrap(), None);
+        let urns = [format!("urn:decentraland:entity:{scene}")];
+        let references = fixed_references(Pins::new(&storage, &urns)).await.unwrap();
+        assert_eq!(references, HashSet::from([scene, file]));
         tokio::fs::remove_dir_all(directory).await.unwrap();
     }
 
