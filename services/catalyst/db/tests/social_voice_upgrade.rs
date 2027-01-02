@@ -1,6 +1,8 @@
 //! Upgrade genuinely prepared v2 facts through the composed v3 release and
 //! production additive executor, retaining the historical migration ledger.
 #![allow(clippy::unwrap_used, reason = "test support")]
+mod fresh;
+
 use catalyst_db::{MIGRATIONS_SQL, SCHEMA_SQL, schema_migrate};
 use sha2::{Digest, Sha256};
 use sqlx::{
@@ -95,6 +97,12 @@ impl Database {
         Self::with_schema(PREPARED_V2).await
     }
     async fn with_schema(schema: &str) -> Option<Self> {
+        Self::create(Some(schema)).await
+    }
+    async fn fresh() -> Option<Self> {
+        Self::create(None).await
+    }
+    async fn create(capture: Option<&str>) -> Option<Self> {
         let url = std::env::var("CATALYST_TEST_DATABASE_URL").ok()?;
         let options: PgConnectOptions = url.parse().unwrap();
         let admin = PgPoolOptions::new()
@@ -107,18 +115,25 @@ impl Database {
             std::process::id(),
             &uuid::Uuid::new_v4().simple().to_string()[..12]
         );
-        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{name}\"")))
-            .execute(&admin)
-            .await
-            .unwrap();
-        let options = options
-            .database(&name)
-            .options([("TimeZone", "UTC"), ("search_path", "content,meta")]);
-        let pool = PgPoolOptions::new()
-            .max_connections(2)
-            .connect_with(options.clone())
-            .await
-            .unwrap();
+        // The historical v2 captures must always start in an empty database.
+        let pool = if capture.is_some() {
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{name}\"")))
+                .execute(&admin)
+                .await
+                .unwrap();
+            PgPoolOptions::new()
+                .max_connections(2)
+                .connect_with(
+                    options
+                        .database(&name)
+                        .options([("TimeZone", "UTC"), ("search_path", "content,meta")]),
+                )
+                .await
+                .unwrap()
+        } else {
+            fresh::pool(&admin, &name, options, 2).await
+        };
+        let options = pool.connect_options().as_ref().clone();
         // Captured from c1fab3991's real v2 release and additive executor; the
         // provenance manifest beside the fixture pins these bytes and ledger.
         assert_eq!(
@@ -129,7 +144,7 @@ impl Database {
         // runs as one implicit transaction holding about 3,000 object locks
         // until commit, so overlapping imports exhaust a default cluster's
         // shared lock table ("out of shared memory").
-        {
+        if let Some(schema) = capture {
             static IMPORTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
             let _one_at_a_time = IMPORTING.lock().await;
             sqlx::raw_sql(sqlx::AssertSqlSafe(schema.to_owned()))
@@ -182,11 +197,10 @@ impl Database {
 }
 #[tokio::test]
 async fn existing_trade_item_keys_follow_their_assets_after_upgrade() {
-    let Some(db) = Database::with_schema("").await else {
+    let Some(db) = Database::fresh().await else {
         return;
     };
     let pool = &db.pool;
-    catalyst_db::apply_schema(pool).await.unwrap();
     sqlx::raw_sql(
         "DROP TRIGGER trade_item_parent_contract ON shop.trade_assets_item;
         DROP FUNCTION shop.trade_item_parent_contract();
@@ -299,11 +313,10 @@ async fn existing_trade_item_keys_follow_their_assets_after_upgrade() {
 /// migration applies nothing.
 #[tokio::test]
 async fn the_nft_autovacuum_settings_reach_an_existing_database() {
-    let Some(db) = Database::with_schema("").await else {
+    let Some(db) = Database::fresh().await else {
         return;
     };
     let pool = &db.pool;
-    catalyst_db::apply_schema(pool).await.unwrap();
     let options = || async move {
         let mut options: Vec<String> = sqlx::query_scalar(
             "SELECT coalesce(reloptions, '{}') FROM pg_class WHERE oid = 'shop.nft'::regclass",
@@ -354,11 +367,10 @@ async fn the_nft_autovacuum_settings_reach_an_existing_database() {
 /// the rows, and the object pass then adds the map's indexes over it.
 #[tokio::test]
 async fn the_land_offers_gain_their_map_column_on_upgrade() {
-    let Some(db) = Database::with_schema("").await else {
+    let Some(db) = Database::fresh().await else {
         return;
     };
     let pool = &db.pool;
-    catalyst_db::apply_schema(pool).await.unwrap();
     sqlx::raw_sql(
         "DROP INDEX shop.land_listing_map_expires_idx, shop.land_listing_map_effective_idx,
              shop.land_listing_map_mirrored_idx, shop.land_listing_map_verdict_idx, shop.land_listing_map_usd_idx;
@@ -408,11 +420,10 @@ async fn the_land_offers_gain_their_map_column_on_upgrade() {
 #[tokio::test]
 async fn the_credit_settlements_gain_their_purchase_share_columns_on_upgrade() {
     const STEP: &str = "0146_credits_purchase_share";
-    let Some(db) = Database::with_schema("").await else {
+    let Some(db) = Database::fresh().await else {
         return;
     };
     let pool = &db.pool;
-    catalyst_db::apply_schema(pool).await.unwrap();
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "DROP INDEX credits.usage_settlements_unpaid_idx;
          ALTER TABLE credits.usage_settlements DROP CONSTRAINT usage_settlements_unpaid_check,
@@ -509,11 +520,10 @@ async fn the_credit_settlements_gain_their_purchase_share_columns_on_upgrade() {
 /// one prebuilt without `transferred_block >= 0` is built again.
 #[tokio::test]
 async fn the_nft_owner_items_index_reaches_an_existing_database_with_long_wearable_ids() {
-    let Some(db) = Database::with_schema("").await else {
+    let Some(db) = Database::fresh().await else {
         return;
     };
     let pool = &db.pool;
-    catalyst_db::apply_schema(pool).await.unwrap();
     let long_row = |token: i64| {
         format!(
             "INSERT INTO shop.nft (network, contract_address, token_id, owner, wearable_id, minted_block, minted_at, \
@@ -613,11 +623,10 @@ async fn the_nft_owner_items_index_reaches_an_existing_database_with_long_wearab
 /// second migration finds nothing to do.
 #[tokio::test]
 async fn the_place_source_indexes_reach_an_existing_database_concurrently() {
-    let Some(db) = Database::with_schema("").await else {
+    let Some(db) = Database::fresh().await else {
         return;
     };
     let pool = &db.pool;
-    catalyst_db::apply_schema(pool).await.unwrap();
     sqlx::raw_sql(
         "DROP INDEX explore.place_source_fetched_idx; DROP INDEX explore.place_local_upstream_idx; \
          INSERT INTO explore.place (id, base_position, raw, origin) VALUES \
@@ -672,12 +681,11 @@ async fn the_place_source_indexes_reach_an_existing_database_concurrently() {
 
 #[tokio::test]
 async fn pending_builder_terms_acceptance_survives_claim_upgrade_and_replay() {
-    let Some(db) = Database::with_schema("").await else {
+    let Some(db) = Database::fresh().await else {
         return;
     };
     let pool = &db.pool;
     let step = "0118_builder_terms_forward_claim";
-    catalyst_db::apply_schema(pool).await.unwrap();
     sqlx::query("ALTER TABLE builder.terms_acceptances DROP COLUMN forward_claim")
         .execute(pool)
         .await
@@ -720,10 +728,9 @@ async fn pending_builder_terms_acceptance_survives_claim_upgrade_and_replay() {
 
 #[tokio::test]
 async fn earlier_webhook_retry_receipt_survives_the_renumbered_noop() {
-    let Some(db) = Database::with_schema("").await else {
+    let Some(db) = Database::fresh().await else {
         return;
     };
-    catalyst_db::apply_schema(&db.pool).await.unwrap();
     let pool = &db.pool;
     // Model an installation that applied the identical retry SQL under both
     // earlier names, retaining each hash, origin and application time.
@@ -797,10 +804,9 @@ async fn earlier_webhook_retry_receipt_survives_the_renumbered_noop() {
 
 #[tokio::test]
 async fn populated_webhook_retry_upgrade_preserves_receipts_and_replays_once() {
-    let Some(db) = Database::with_schema("").await else {
+    let Some(db) = Database::fresh().await else {
         return;
     };
-    catalyst_db::apply_schema(&db.pool).await.unwrap();
     let pool = &db.pool;
     // This disposable fixture models the schema stamped before the retry column.
     sqlx::raw_sql("ALTER TABLE social.livekit_webhook_events DROP COLUMN attempts; DELETE FROM meta.schema_steps WHERE step='0108_livekit_webhook_retry';").execute(pool).await.unwrap();
