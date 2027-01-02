@@ -701,15 +701,27 @@ jobs:
       - uses: ./.github/actions/install-nix
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
-          primary-key: nix-store-${{ runner.os }}-${{ runner.arch }}-web-${{ hashFiles('flake.nix', 'flake.lock', 'services/catalyst/rust-toolchain.toml', 'infra/dev/**', 'infra/packages/**') }}
+          primary-key: nix-store-${{ runner.os }}-${{ runner.arch }}-web-inputs-${{ hashFiles('flake.nix', 'flake.lock', 'services/catalyst/rust-toolchain.toml', 'infra/dev/**', 'infra/packages/**') }}
           restore-prefixes-first-match: nix-store-${{ runner.os }}-${{ runner.arch }}-web-
           save: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && matrix.app == 'sites' }}
           gc-max-store-size: 0
       - name: Root the shell and the flake inputs
+        env:
+          SAVE_WEB_SNAPSHOT: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && matrix.app == 'sites' }}
         run: |
           mkdir -p .cache/nix-roots
           nix develop .#web --profile .cache/nix-roots/env --command true
-          nix-store --add-root .cache/nix-roots/input -r $(nix flake archive --json | jq -r '.inputs | .. | .path? // empty') > /dev/null
+          if [[ "$SAVE_WEB_SNAPSHOT" == true ]]; then
+            # LFS materializes assets after checkout. Archive only the pinned inputs
+            # so a hash mismatch on the working tree cannot discard all source roots.
+            inputs=$(mktemp -d)
+            cp flake.nix flake.lock "$inputs/"
+            archive=$(nix flake archive --json --no-write-lock-file "path:$inputs")
+            paths=$(jq -er '[.inputs | .. | objects | .path? // empty] | unique[]' <<< "$archive")
+            while IFS= read -r path; do
+              nix-store --add-root ".cache/nix-roots/${path##*/}" -r "$path" > /dev/null
+            done <<< "$paths"
+          fi
       - name: Build the development shell and locate the pnpm store
         run: echo "PNPM_STORE=$(nix develop .#web --command pnpm store path)" >> "$GITHUB_ENV"
       - name: Restore the pnpm store

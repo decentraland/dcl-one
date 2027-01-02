@@ -723,7 +723,8 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                     develop = 'nix develop' if shell == 'default' else f'nix develop .#{shell}'
                     key = 'nix-store-${{ runner.os }}-${{ runner.arch }}-' + shell + '-'
                     self.assertTrue(snapshot.startswith('uses: nix-community/cache-nix-action@'), name)
-                    self.assertIn('primary-key: ' + key + "${{ hashFiles('flake.nix', 'flake.lock', ", snapshot)
+                    primary = key + 'inputs-' if shell == 'web' else key
+                    self.assertIn('primary-key: ' + primary + "${{ hashFiles('flake.nix', 'flake.lock', ", snapshot)
                     self.assertIn('restore-prefixes-first-match: ' + key + '\n', snapshot)
                     # One Rust test shard and the web job's Sites leg save; the other jobs save from every main run.
                     self.assertIn("save: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1'"
@@ -733,6 +734,13 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                     self.assertIn('mkdir -p .cache/nix-roots\n', roots)
                     self.assertIn(develop + ' --profile .cache/nix-roots/env --command true', roots)
                     self.assertIn('nix flake archive --json', roots)
+                    if shell == 'web':
+                        save = next(line.split('save: ', 1)[1] for line in snapshot.splitlines() if 'save: ' in line)
+                        self.assertIn('SAVE_WEB_SNAPSHOT: ' + save, roots)
+                        self.assertIn('if [[ "$SAVE_WEB_SNAPSHOT" == true ]]; then', roots)
+                        self.assertIn('cp flake.nix flake.lock "$inputs/"', roots)
+                        self.assertIn('archive=$(nix flake archive --json --no-write-lock-file "path:$inputs")', roots)
+                        self.assertIn('nix-store --add-root ".cache/nix-roots/${path##*/}" -r "$path"', roots)
                     for command in re.findall(r'nix develop(?: \.#\w+)?', job):
                         self.assertEqual(command, develop, name)
         self.assertEqual(installs, 7)
