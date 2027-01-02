@@ -76,7 +76,7 @@ export type CaptureTarget = {
 // none is left, and leave a frame for the settled styles to paint. Each is written into its element and dropped, so it
 // draws as still content: a paused one keeps a layer of its own, which the browser rasterized at another quality from
 // one run to the next.
-const SETTLE = `(async () => {
+export const SETTLE = `(async () => {
   const within = (promise, label) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(label)), 10000))])
   await within(document.fonts.ready, 'fonts did not load')
   const drawn = (image) => {
@@ -90,7 +90,9 @@ const SETTLE = `(async () => {
   await within(Promise.all(images.map((image) => image.decode().catch(() => { throw new Error('an image did not decode: ' + (image.currentSrc || image.getAttribute('src'))) }))), 'an image did not decode')
   for (let round = 0; round < 20; round++) {
     const animations = document.getAnimations()
-    if (!animations.length) return
+    // The DOM can already show the cart while the previous screen is still painted. Even a
+    // static step needs the frame pair below before the browser can capture the new screen.
+    if (round > 0 && !animations.length) return
     for (const animation of animations) {
       const timing = animation.effect?.getComputedTiming()
       const loops = !timing || timing.endTime === Infinity
