@@ -30,7 +30,7 @@ vi.mock("../market/lib/rpc", async (original) => ({ ...(await original<object>()
 
 import { setShopClient } from "@shop/api/document-client";
 import type { ShopClient } from "@shop/api/shop";
-import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
+import { primeRemoteFlags, REMOTE_FLAG, useRemoteFlag } from "@dcl/one-ui/apps/shop/remote-flags";
 import type { RentalListing } from "@shop/land/rentalTerms";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
@@ -95,6 +95,8 @@ const emptied = () => {
   (estate.nft.data as { estate: object }).estate = { ...(estate.nft.data as { estate: object }).estate, size: 0, parcels: [] };
   return estate;
 };
+/** What the hooks of the page read of the email trading switch. */
+const Switch = () => <output data-testid="switch">{useRemoteFlag(REMOTE_FLAG.emailTrading) ? "on" : "off"}</output>;
 const press = async () => fireEvent.click(within(await screen.findByTestId("shop-rent-out-confirm")).getByRole("button", { name: "List for rent" }));
 
 beforeEach(() => {
@@ -338,7 +340,11 @@ describe("when an email account puts its LAND up for rent", () => {
     await screen.findByTestId("shop-allow-confirm");
     s.view = { ...s.view, mustStayOpen: true, send: { kind: "sending", steps: [{ step: "allow-rentals", state: "sending" }] } };
     act(() => primeRemoteFlags({ ...ON, extra: true } as never));
+    await waitFor(() => expect(screen.queryByTestId("shop-allow-confirm")).toBeNull());
+    render(<Switch />);
     act(() => primeRemoteFlags(off));
+    // The page can hear of the switch a tick later.
+    await waitFor(() => expect(screen.getByTestId("switch")).toHaveTextContent("off"));
     expect(screen.queryByTestId("shop-rent-out-blocked")).toBeNull();
     expect(screen.queryByTestId("shop-allow-confirm")).toBeNull();
     expect(screen.getByRole("dialog")).toBeInTheDocument();
@@ -478,8 +484,9 @@ describe("when an email account puts its LAND up for rent", () => {
     expect(screen.queryByRole("button", { name: /List for rent|^Rent$|Edit / })).toBeNull();
     expect(screen.getByRole("link", { name: "Sell" })).toHaveAttribute("href", expect.stringMatching(/\/sell$/));
     act(() => primeRemoteFlags({ ...ON, "dapps-shop-email-trading": false }));
+    // The page can hear of the switch a tick later.
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Sell" })).toBeNull());
     expect(screen.queryByRole("note")).toBeNull();
-    expect(screen.queryByRole("link", { name: "Sell" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Sell" })).toBeNull();
   });
 });

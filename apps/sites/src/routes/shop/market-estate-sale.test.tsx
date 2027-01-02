@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 // Listing an Estate for sale, over its page: signed for the parcels on screen, with the fingerprint the Marketplace asks for.
 import "@/features/shop/test-setup";
+// Its page loads this on demand. Loaded first, it is never still loading when the last test ends.
+import "@/features/shop/detail/components/LandBranch";
 import { emptyBooks, emptyOrder } from "./listing-test-setup";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

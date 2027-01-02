@@ -42,6 +42,7 @@ import { fakeChain, fakeShop, fakeWallet, listingRow, openListings } from "../te
 import { ERC20_ABI, ERC721_ABI, LEGACY_MARKETPLACE, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
 import { AcceptEthereumOffer } from "./AcceptEthereumOffer";
+import { onceLookedAt } from "./lookAgain.testing";
 
 const LAND = landNetwork(CHAIN.ETHEREUM).land;
 const MARKET = latestOffChainMarketplace(CHAIN.ETHEREUM).address;
@@ -52,16 +53,6 @@ const view = (over: Record<string, unknown> = {}) => ({ funds: { mana: { needed:
 const token = (over: object = {}) => ({ ...toMyAsset(nftRow({ tokenId: "7", itemId: null, name: "Parcel 1,2", owner: SELLER })), category: "parcel", contractAddress: LAND, chainId: CHAIN.ETHEREUM, owner: SELLER, ...over }) as never;
 const PASSED = 1_600_000_000_000;
 const KEY = tokenKey({ chainId: CHAIN.ETHEREUM, contractAddress: LAND, tokenId: "7" });
-
-/** The next screen once the window is looked at again: over and over, since a dialog starts to listen a moment after it says what it waits for. */
-async function onceLookedAt<T>(next: () => Promise<T>): Promise<T> {
-  const looking = setInterval(() => fireEvent.focus(window), 20);
-  try {
-    return await next();
-  } finally {
-    clearInterval(looking);
-  }
-}
 
 async function offer(over: (trade: Trade) => Trade = (trade) => trade, row: Partial<Bid> = {}): Promise<Bid> {
   const bidder = fakeWallet({ key: `0x${"7".repeat(64)}`, chainId: CHAIN.ETHEREUM } as never);

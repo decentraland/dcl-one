@@ -1152,6 +1152,7 @@ async fn a_cancelled_attempt_fails_at_once() {
     let cancelled: bool = sqlx::query_scalar(
         "SELECT pg_cancel_backend(pid) FROM pg_locks \
          WHERE locktype = 'relation' AND relation = 'ul.a'::regclass \
+           AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
            AND NOT granted AND mode = 'AccessExclusiveLock'",
     )
     .fetch_one(&pool)

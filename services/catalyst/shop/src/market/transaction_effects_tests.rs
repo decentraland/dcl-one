@@ -646,7 +646,8 @@ async fn slow_rpc_leaves_only_the_remaining_time_for_a_blocked_read() {
         .execute(&mut *blocker)
         .await
         .unwrap();
-    let locks = "SELECT EXISTS (SELECT FROM pg_locks WHERE relation='shop.nft_event'::regclass AND NOT granted)";
+    let locks = "SELECT EXISTS (SELECT FROM pg_locks WHERE relation='shop.nft_event'::regclass AND NOT granted \
+                 AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))";
     let blocked = async {
         while !sqlx::query_scalar::<_, bool>(locks)
             .fetch_one(&mut *blocker)
