@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import stat
 import subprocess
 import sys
@@ -57,9 +58,14 @@ STORAGE_TOO_LARGE = {"error": "Payload Too Large",
 # budget (reads and trusted callers are not counted): each body is buffered in
 # the gateway's temp space before the service answers.
 STORAGE_UPLOADS_PER_ADDRESS = 10
+# Connections one worker of the public gateway can hold. A proxied one takes two, and the
+# players' WebSockets stay open for the whole session. README.md, "Connections and memory".
+CONNECTIONS_PER_WORKER = 16384
+# Files that worker may open: a socket for each connection, and as many again beside them.
+FILES_PER_WORKER = 2 * CONNECTIONS_PER_WORKER
 # File downloads in flight, on average per nginx worker: the workers share one count. Each
-# takes two of a worker's 1,024 connection slots, so while nginx spreads them evenly,
-# downloads waiting on a hung mount leave half of the slots to other requests.
+# takes two of a worker's connection slots and a 32 KiB buffer, so downloads waiting on a
+# hung mount leave nearly all of the slots to other requests.
 FILE_CONNECTIONS_PER_WORKER = 256
 # File downloads one address may have in flight. The Explorer asks for at most 64 at once.
 FILE_CONNECTIONS_PER_ADDRESS = 128
@@ -843,10 +849,11 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
     drain = f'worker_shutdown_timeout {cfg["worker_drain"]}s;' if active else ""
     config = f"""
 worker_processes auto;
+worker_rlimit_nofile {FILES_PER_WORKER};
 {drain}
 pid {folder}/nginx.pid;
 error_log /dev/stderr warn;
-events {{ worker_connections 1024; }}
+events {{ worker_connections {CONNECTIONS_PER_WORKER}; }}
 http {{
     include {mime};
     server_tokens off;
@@ -1238,6 +1245,18 @@ def primary_warning(cfg):
     return None
 
 
+def file_limit_error(cfg):
+    """What to tell the operator when the process may not open the files that a worker needs.
+
+    nginx itself logs an alert and keeps the lower limit, which shows only under load.
+    """
+    limit = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+    if cfg.get("mode") == SCENE_STORAGE_MODE or limit == resource.RLIM_INFINITY or limit >= FILES_PER_WORKER:
+        return None
+    return (f"error: the hard limit of open files is {limit} and each nginx worker needs {FILES_PER_WORKER}: "
+            "the gateway runs, but its workers can run out of files under load; raise the container's limit")
+
+
 def main(folder=RUNTIME):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--table", required=True, type=Path)
@@ -1252,9 +1271,9 @@ def main(folder=RUNTIME):
         text = render(table, cfg, args.mime, folder=folder)
     except ValueError as error:
         parser.error(str(error))
-    warning = primary_warning(cfg)
-    if warning:
-        print(warning, file=sys.stderr, flush=True)
+    for message in (primary_warning(cfg), file_limit_error(cfg)):
+        if message:
+            print(message, file=sys.stderr, flush=True)
     folder.mkdir(mode=0o700, exist_ok=True)
     if cfg["active"]:
         # Only the gateway user may access the trusted dispatch listener.

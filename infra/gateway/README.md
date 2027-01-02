@@ -219,10 +219,9 @@ Sites and scene insights continue to use nginx DNS and passive failover.
   Connector, Cast and client-affinity routes retain their own selection.
 - Budget four connection slots per dispatched write across the workers
   (client, both ends of the Unix connection and upstream). A worker has
-  1,024 slots. At perfect balance, 256 writes per worker is a theoretical
-  ceiling before listeners, idle connections and other requests. Leave
-  headroom in the file descriptor limit for upload files and logs. A full
-  socket backlog can return 502. Each private dispatch logs the HTTP method,
+  16,384 slots, which it shares with open WebSockets, idle connections and
+  other requests, and may open 32,768 files, so that upload files and logs
+  have room beside the sockets. A full socket backlog can return 502. Each private dispatch logs the HTTP method,
   upstream address, status, upstream response time and public request ID
   to stdout under `gateway dispatch`. Only the outer hop applies public
   limits and headers.
@@ -460,11 +459,9 @@ above after 30 seconds, one already in progress is cut after 30 seconds, and
 health checks, Sites and API requests keep working. At most 256 downloads times
 the number of nginx workers can be in flight, slow clients included, and at most
 128 from one address. More get the 503 at once. Each download takes two of a
-worker's 1,024 connection slots and a 32 KiB buffer, so waiting downloads leave
-half of the slots to other requests while nginx spreads connections evenly. The
-workers share the count, so a very uneven spread can still fill one of them. The
-supervisor restarts the file server if it exits, and keeps trying if it can't
-start. Alert on `file server exited` in its log. Without active readiness the gateway's own workers read the files,
+worker's 16,384 connection slots and a 32 KiB buffer, so waiting downloads leave
+nearly all of the slots to other requests. The supervisor restarts the file
+server if it exits, and keeps trying if it can't start. Alert on `file server exited` in its log. Without active readiness the gateway's own workers read the files,
 and a hung mount can block every request. Use a local disk there, or turn
 off file handoff.
 
@@ -504,6 +501,31 @@ Any other `/credits/...` path is taken as already prefixed: Stripe's
 URL from its realm base URL, so the realm hosts `worlds-content-server`,
 `realm-provider` and `realm-provider-ea` leave a path under `/comms-gatekeeper/`
 or `/cast-presenter-service/` unprefixed; no service of these hosts has such a path.
+
+## Connections and memory
+
+Each nginx worker holds up to 16,384 connections and may open 32,768 files. The
+container's hard limit of open files must be at least that; Docker's default
+usually is, and `--ulimit nofile=<soft>:<hard>` sets it. With a lower one the
+gateway still starts, and logs `error: the hard limit of open files is` once.
+nginx starts one worker for each processor of the machine, whatever the
+container's share of it. A proxied request or WebSocket takes two connections,
+and nginx does not spread long sockets evenly over the workers, so plan with
+about half of the sum.
+
+Size the container's memory limit from these figures, measured with eight
+workers and small messages:
+
+| | Memory |
+| --- | --- |
+| Idle | 70 to 80 MiB, of which 8 MiB for each worker |
+| Each open WebSocket | about 32 KiB |
+| Each reload while WebSockets are open | about 8 MiB for each worker, until its sockets close or the drain ends |
+
+A reload follows each change of the ready APIs or Sites, so an update of both can
+leave several generations of workers for the length of the drain. For example,
+8,000 WebSockets over four generations of eight workers take about 512 MiB,
+besides uploads and downloads in flight.
 
 ## Scene storage mode
 
