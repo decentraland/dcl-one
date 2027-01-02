@@ -306,15 +306,6 @@ pub struct RepairCounts {
     pub unknown_collections: i64,
 }
 
-impl RepairCounts {
-    /// Whether every candidate is settled: none row-less, unresolved or
-    /// unchecked. Decide on counts read live with [`repair_counts`]: the API
-    /// caches its own.
-    pub fn complete(&self) -> bool {
-        self.rowless == 0 && self.unresolved == 0 && self.unchecked == 0
-    }
-}
-
 /// A row's settlement in the read: resolved with a curator, or with a NULL
 /// curator proven under the strict rule. A row resolved NULL before it (not
 /// `strict`) is unsettled.

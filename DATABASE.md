@@ -12671,9 +12671,9 @@ unchecked. It runs in one transaction. Besides what it drops, it takes ACCESS
 EXCLUSIVE on `shop.collection_event`, `shop.collection_event_tx` and
 `shop.curation_repair_debt` until it commits, so their reads and writes wait
 behind it, also while it waits for a lock. It locks the first two before it
-counts and drops, in the order of a rewind, so neither deadlocks the other. It
-waits at most 10 s for each lock, not in total. A timeout changes nothing, so
-run it again. A second run finds nothing to drop.
+counts and drops, in the order of a rewind and of the curator resolver, so it
+deadlocks with neither. It waits at most 10 s for each lock, not in total. A
+timeout changes nothing, so run it again. A second run finds nothing to drop.
 
 An older process that is running when the tables go logs warnings and reports
 unknown counts. An older `serve` that starts after the drop fails its bootstrap

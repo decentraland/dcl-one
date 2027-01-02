@@ -2629,10 +2629,12 @@ async fn resolve_share(
     // picked ones out. Each transaction's events come together, for its one
     // read.
     // The selection's row locks end with its transaction, committed at once,
-    // so the saves after the reads find the rows free.
+    // so the saves after the reads find the rows free. `events` comes first, so
+    // the tables are locked in the order of a rewind.
     let mut tx = bounded(pool, deadline, cap).await?;
     let rows = sqlx::query(
-        "WITH due AS ( \
+        "WITH events AS NOT MATERIALIZED (SELECT * FROM shop.collection_event), \
+         due AS ( \
              SELECT block_number, log_index, tx_hash, attempts \
              FROM shop.collection_event_tx \
              WHERE network = $1 AND NOT resolved \
@@ -2653,7 +2655,7 @@ async fn resolve_share(
                     count(*) OVER () AS total \
              FROM shop.collection_event_tx x \
              JOIN txs t ON t.block_number = x.block_number AND t.tx_hash = x.tx_hash \
-             JOIN shop.collection_event e \
+             JOIN events e \
                ON e.network = x.network AND e.block_number = x.block_number \
               AND e.log_index = x.log_index \
              LEFT JOIN due d ON d.block_number = x.block_number AND d.log_index = x.log_index \
@@ -3133,9 +3135,9 @@ async fn lock_free(
     Ok(locked.into_iter().collect())
 }
 
-/// Why the unresolved curation rows' last reads settled nothing, for
-/// `/v1/indexes`: the rows of each [`Unsettled::ALL`] reason, 0 included. The
-/// statement ends by `deadline`, server side.
+/// Why the last reads of the unresolved and unchecked curation rows settled
+/// nothing, for `/v1/indexes`: the rows of each [`Unsettled::ALL`] reason, 0
+/// included. The statement ends by `deadline`, server side.
 pub(super) async fn unsettled_reasons(
     conn: &mut PgConnection,
     deadline: std::time::Instant,

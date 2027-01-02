@@ -2343,6 +2343,47 @@ async fn the_repair_tables_release_waits_for_a_rewind_without_a_deadlock() {
     release.await.unwrap().expect("the release");
 }
 
+/// The resolver waits for `collection_event` before it locks its own table, in
+/// the order of a rewind and of the release.
+#[tokio::test]
+async fn the_resolver_takes_the_events_before_their_transactions() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    seed_curation_receipt(&pool, 1, false).await;
+    let mut release = pool.begin().await.unwrap();
+    sqlx::raw_sql("LOCK TABLE shop.collection_event IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *release)
+        .await
+        .unwrap();
+    let resolver = tokio::spawn({
+        let pool = pool.clone();
+        async move {
+            let http = crate::http::Outbound::for_tests();
+            resolve_curators(&pool, &Rpc::at(&http, "http://127.0.0.1:9/")).await
+        }
+    });
+    while !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() \
+         AND wait_event_type = 'Lock')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    {
+        assert!(!resolver.is_finished(), "the resolver did not wait");
+    }
+    sqlx::raw_sql(
+        "SET LOCAL lock_timeout = '500ms'; \
+         LOCK TABLE shop.collection_event_tx IN ACCESS EXCLUSIVE MODE",
+    )
+    .execute(&mut *release)
+    .await
+    .expect("the waiting resolver holds no lock on collection_event_tx");
+    release.rollback().await.unwrap();
+    resolver.abort();
+}
+
 /// The release that drops the retired repair's tables, on a database that still
 /// has them. It refuses before `schema migrate` recorded the retirement, and
 /// exactly while the counts hold an event only a rebuild settles: one without
@@ -2542,7 +2583,7 @@ async fn the_repair_tables_release_refuses_while_an_event_needs_a_rebuild() {
     let counts = curations::repair_counts(&mut conn, chain, start + 100)
         .await
         .unwrap();
-    assert!(counts.complete(), "{counts:?}");
+    assert_eq!(counts, curations::RepairCounts::default());
 
     // `bootstrap` refuses a layout on these fatal gaps, and only warns of indexes.
     let sorted = |mut names: Vec<String>| {
@@ -3343,7 +3384,10 @@ async fn a_call_of_no_committee_function_resolves_with_no_curator() {
     }
     let (resolved, curator, strict, reason, _) = settlement_of(&pool, 97_780_435, 8).await;
     assert!(resolved && curator.is_some() && strict && reason.is_none());
-    assert!(repair_counts_now(&pool).await.complete());
+    assert_eq!(
+        repair_counts_now(&pool).await,
+        curations::RepairCounts::default()
+    );
 }
 
 /// The read: a NULL curator resolved before the strict rule leaves its

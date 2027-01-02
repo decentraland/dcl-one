@@ -21,9 +21,10 @@
 -- It takes ACCESS EXCLUSIVE on what it drops and, until it commits, on
 -- shop.collection_event, shop.collection_event_tx and
 -- shop.curation_repair_debt. It locks the first two before the rest, in the
--- order of a rewind, so the two cannot deadlock. Reads and writes of those wait
--- behind it, also while it waits for a lock. lock_timeout is 10 s for each
--- lock, not for the run. A timeout changes nothing: run it again.
+-- order of a rewind and of the curator resolver, so it deadlocks with neither.
+-- Reads and writes of those wait behind it, also while it waits for a lock.
+-- lock_timeout is 10 s for each lock, not for the run. A timeout changes
+-- nothing: run it again.
 --   psql "$DATABASE_URL" -X -f schemas/releases/curation-repair-retired.sql
 BEGIN;
 SET LOCAL lock_timeout = '10s';
