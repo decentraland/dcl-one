@@ -21,6 +21,7 @@ Run two independent reviews of the same commit, with the same rules and the same
 
 - Keep every P0 and P1 finding from either review, and one copy of a finding both raised.
 - Keep the higher severity when the two disagree.
+- Keep every item of either "For the code owner to decide" list, one copy of an item both raised.
 - Merge the two "Existing paths checked" tables: one row per new item, keeping the row that names an existing piece.
 - The verdict is REQUEST_CHANGES if the merged review has any P0 or P1 finding.
 - Publish one review.

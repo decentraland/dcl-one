@@ -45,6 +45,13 @@ An automated reviewer runs these rules as [the review procedure](review-procedur
    dismiss gets a worst-case line: what the player sees when everything it waits on fails.
    Judge whether each change should exist, not only whether it is built right; say the PR does
    what it claims only after this section.
+10. **For the code owner to decide.** After the behaviour changes, list each change that is the
+   code owner's call rather than a defect: what players see or feel traded for speed or memory
+   (fewer updates, less detail, a cutoff by distance or count, a changed feel of the controls), a
+   default that changes for every player, a new player setting, and a new patch to bevy or a
+   forked crate whose measured gain is small next to carrying it through every upgrade. For each,
+   give the gain the PR measured, what players lose, and whether it can land off by default or
+   under the graphics presets. The list alone does not change the verdict.
 
 The description's account of where the risk lies is a claim to check, not the bounds of the
 review. State what was built or run and what was only read. Leave mergeability checks and merge-conflict
