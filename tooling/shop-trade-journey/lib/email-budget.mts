@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { closeSync, fsyncSync, mkdirSync, openSync, unlinkSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
-import { parseEther } from "viem";
+import { parseEther, parseGwei } from "viem";
+import { gweiLimit } from "./fees.mts";
 import type { ChainClient } from "./funding.mts";
 import type { Scenario } from "./scenarios.mts";
 import { SEPOLIA } from "./places.mts";
@@ -12,11 +13,11 @@ const approveGas = 165_000n;
 const cancelGas = 200_000n;
 export const cancellation = cancelGas * ceiling;
 
+const runLimit = () => parseGwei(String(gweiLimit(SEPOLIA.chain.id)));
+const offerLimit = () => (runLimit() < ceiling ? runLimit() : ceiling);
+
 // The Shop quotes twice the next base fee plus the suggested tip, capped at 3 gwei.
-export async function offerBudget(chain: ChainClient, left: bigint, step: "approve" | "offer" | "cancel", tx?: { gas: bigint; maxFeePerGas: bigint }) {
-  if (left < cancellation + (step === "approve" ? approveGas * ceiling : 0n) ||
-      (tx && (tx.maxFeePerGas > ceiling || tx.gas > (step === "approve" ? approveGas : cancelGas))))
-    throw new Error("email-offer-budget");
+async function shopQuote(chain: ChainClient) {
   const [history, tip] = await Promise.all([
     chain.request({ method: "eth_feeHistory", params: ["0x1", "latest", []] }),
     chain.request({ method: "eth_maxPriorityFeePerGas" }),
@@ -25,7 +26,21 @@ export async function offerBudget(chain: ChainClient, left: bigint, step: "appro
   const next = Array.isArray(fees) && fees.length === 2 ? fees[1] : undefined;
   if (typeof next !== "string" || typeof tip !== "string" || !/^0x[0-9a-f]+$/i.test(next) || !/^0x[0-9a-f]+$/i.test(tip)) throw new Error("email-quote-unavailable");
   const quote = 2n * BigInt(next) + (BigInt(tip) > 3_000_000_000n ? 3_000_000_000n : BigInt(tip));
-  if (!quote || quote > ceiling) throw new Error("email-offer-fee-limit");
+  if (!quote) throw new Error("email-quote-unavailable");
+  return quote;
+}
+
+/** Before a paid case takes its only attempt. The gate refuses a quote over the limit, so a fifth is left for a rise. */
+export async function quoteFits(id: string, chain: ChainClient) {
+  const limit = SENDS.has(id) ? runLimit() : offerLimit();
+  if (await shopQuote(chain) > limit * 8n / 10n) throw new Error("email-quote-near-limit");
+}
+
+export async function offerBudget(chain: ChainClient, left: bigint, step: "approve" | "offer" | "cancel", tx?: { gas: bigint; maxFeePerGas: bigint }) {
+  if (left < cancellation + (step === "approve" ? approveGas * ceiling : 0n) ||
+      (tx && (tx.maxFeePerGas > offerLimit() || tx.gas > (step === "approve" ? approveGas : cancelGas))))
+    throw new Error("email-offer-budget");
+  if (await shopQuote(chain) > offerLimit()) throw new Error("email-offer-fee-limit");
 }
 const caps = new Map([
   ["UC-43h", 1_600_000_000_000_000n],
