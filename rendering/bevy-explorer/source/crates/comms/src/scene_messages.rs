@@ -65,6 +65,12 @@ pub(crate) fn filter_scene_message(data: &[u8], trusted: bool) -> Option<Cow<'_,
     filter_message(data, trusted, dcl_types::MAX_COMMS_MESSAGE_BYTES)
 }
 
+/// Whether a scene's message bus send is a string, from `CommunicationsController.send`: the SDK's
+/// `MessageBus` and the Admin Toolkit send those.
+pub fn is_string_frame(data: &[u8]) -> bool {
+    data.first() == Some(&(CommsMessageType::String as u8))
+}
+
 /// Engine egress enforces the local ban and the receiver's binary framing limit.
 pub fn outbound<'a>(
     data: &'a [u8],
