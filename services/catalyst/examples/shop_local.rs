@@ -195,6 +195,16 @@ async fn fork_head(state: &market::MarketplaceState, amoy: &str) -> anyhow::Resu
     Ok(head)
 }
 
+fn sale_links(settings: &market::Settings) -> sale_notices::Links {
+    sale_notices::Links {
+        marketplace: settings.market.marketplace_base_url.clone(),
+        land_images: String::new(),
+        item_images: settings.item_image_base_url.clone(),
+        items_mirror_enabled: false,
+        trade_chains: (11155111, 80002),
+    }
+}
+
 async fn check_publication(state: &market::MarketplaceState, amoy: &str) -> anyhow::Result<()> {
     let head = fork_head(state, amoy).await?;
     let now = chrono::Utc::now();
@@ -209,13 +219,7 @@ async fn check_publication(state: &market::MarketplaceState, amoy: &str) -> anyh
             .context("index not ready")?;
         ensure!(c.folded_block == Some(head), "publication behind");
     }
-    let links = sale_notices::Links {
-        marketplace: state.settings.market.marketplace_base_url.clone(),
-        land_images: String::new(),
-        item_images: None,
-        items_mirror_enabled: false,
-        trade_chains: (11155111, 80002),
-    };
+    let links = sale_links(&state.settings);
     let pass = sale_notices::run_once(&state.pool, &links, now).await?;
     // Only the trade sources follow the configured chains. The other sources require mainnet.
     ensure!(
@@ -266,7 +270,8 @@ fn local_market(
     let mut cfg = market::Settings::for_tests();
     cfg.eth_network = "sepolia".into();
     if picture {
-        cfg.item_image_base_url = Some(String::new());
+        // The bell displays a thumbnail only with an absolute HTTPS URL.
+        cfg.item_image_base_url = Some(if trades { links } else { "" }.to_owned());
     }
     // This node owns its trade book. The outer routes restrict each write.
     cfg.data_writes_enabled = true;
@@ -687,6 +692,27 @@ async fn main() -> anyhow::Result<()> {
     }
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+#[test]
+fn trade_notices_use_the_gateway_for_the_catalogue_thumbnail() {
+    use market::collections_fold::{IMAGE_BASE_AMOY, item_image_url};
+    let gateway = "https://127.0.0.1:4200";
+    let market = local_market(4100, true, true, true, gateway);
+    let links = sale_links(&market);
+    let pointer = "urn:decentraland:amoy:collections-v2:fixture:0/thumbnail";
+    let stored = format!("{IMAGE_BASE_AMOY}/{pointer}");
+    let expected = format!("{gateway}/lambdas/collections/contents/{pointer}");
+    assert_eq!(
+        item_image_url(links.item_images.as_deref(), stored.clone()),
+        expected
+    );
+    assert_eq!(market.item_image(stored.clone()), expected);
+    let ordinary = local_market(4100, true, true, false, "http://127.0.0.1:4100");
+    assert_eq!(
+        ordinary.item_image(stored),
+        format!("/lambdas/collections/contents/{pointer}")
+    );
 }
 
 #[test]
