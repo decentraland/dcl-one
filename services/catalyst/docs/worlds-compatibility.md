@@ -121,7 +121,8 @@ A difference not listed here is a gap, not a decision.
   grace and refuses only the owner's local DCL NAME and ENS worlds, not its
   personal world or mirrored worlds. The block follows the NAME's live
   holder: a sold world is judged by its new holder's block (the stored
-  owner's while the authority cannot answer).
+  owner's while the authority cannot answer). Places leaves a closed world
+  out of its lists and pages ([World visibility](places.md#world-visibility)).
 - **Shared-secret throttle.** Attempts are counted in Postgres per world
   and client source (`X-Real-IP`, IPv6 by /64; the wallet without one) over
   a fixed 60-second window from the first attempt

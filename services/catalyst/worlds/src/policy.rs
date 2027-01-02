@@ -788,6 +788,40 @@ impl Policy {
             })
     }
 
+    /// The Worlds a quota block closes at `now`, for a list: the rule of
+    /// [`Self::quota_blocked_since`] with the holders read once for all of them
+    /// ([`Self::shown_owners`]). It starts from the Worlds of the blocked stored
+    /// owners, so one whose NAME went to a blocked wallet joins once
+    /// `worlds.owner` names that wallet ([`crate::core::owners`]).
+    pub async fn quota_closed_worlds(
+        &self,
+        now: NaiveDateTime,
+    ) -> Result<Vec<String>, sqlx::Error> {
+        let mut rows: Vec<(Address, NaiveDateTime, Option<String>)> = sqlx::query_as(concat!(
+            "SELECT q.wallet, q.created_at, w.name FROM worlds.quota_blocks q \
+             LEFT JOIN worlds.worlds w ON w.owner = q.wallet AND ",
+            crate::core::quota::quota_blockable_world!()
+        ))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.retain(|(_, since, _)| world_blocked(None, Some(*since), now));
+        let worlds: Vec<WorldName> = rows
+            .iter()
+            .filter_map(|(.., name)| WorldName::parse(name.as_deref()?).ok())
+            .collect();
+        let holders = self.shown_owners(&worlds).await;
+        let closed = |world: &&WorldName| match holders.get(world.key()) {
+            Some(Ok(Some(holder))) => rows.iter().any(|(wallet, ..)| wallet == holder),
+            // No holder is named: the stored owner's block applies.
+            _ => true,
+        };
+        Ok(worlds
+            .iter()
+            .filter(closed)
+            .map(|world| world.key().to_string())
+            .collect())
+    }
+
     /// The owner the row names without the name authority: the personal
     /// world's address or `worlds.owner`.
     fn stored_owner(&self, world: &WorldName, row: Option<&WorldRow>) -> Option<Address> {
@@ -2605,6 +2639,85 @@ mod tests {
         assert_eq!(
             p.world_admission(&world, now()).await.unwrap(),
             WorldAdmission::Blocked
+        );
+    }
+
+    /// The list of closed Worlds answers each one as its own read does: the
+    /// live holder's block after the grace, the stored owner's without one.
+    #[tokio::test]
+    async fn the_closed_worlds_are_those_whose_own_quota_block_is_past_its_grace() {
+        let Some((p, names, _)) = scratch_with_names().await else {
+            return;
+        };
+        let _quota = crate::core::quota::test_support::QUOTA_DB.lock().await;
+        let now = now();
+        let blocked = async |hours: i64| {
+            let wallet = wallet();
+            sqlx::query(
+                "INSERT INTO worlds.quota_blocks (wallet, created_at, updated_at) VALUES ($1, $2, $2)",
+            )
+            .bind(&wallet)
+            .bind(now - chrono::TimeDelta::hours(hours))
+            .execute(p.pool())
+            .await
+            .unwrap();
+            wallet
+        };
+        let (late, later, early) = (blocked(49).await, blocked(49).await, blocked(47).await);
+        let free = wallet();
+        for (case, owner, holder, closed) in [
+            (
+                "its owner's block is past the grace",
+                &late,
+                Some(&late),
+                true,
+            ),
+            (
+                "its owner's block is in the grace",
+                &early,
+                Some(&early),
+                false,
+            ),
+            (
+                "sold to a wallet without a block",
+                &late,
+                Some(&free),
+                false,
+            ),
+            ("sold to a wallet in its grace", &late, Some(&early), false),
+            ("sold to a wallet past its grace", &late, Some(&later), true),
+            ("nobody holds its NAME", &late, None, true),
+        ] {
+            let world = world_name();
+            if let Some(holder) = holder {
+                names.set(holder, world.label());
+            }
+            seed_world(&p, &world, Some(owner), AccessType::Unrestricted, None).await;
+            let listed = p.quota_closed_worlds(now).await.unwrap();
+            assert_eq!(
+                listed.iter().any(|name| name == world.key()),
+                closed,
+                "{case}"
+            );
+            let own = p.quota_blocked_since(&world).await.unwrap();
+            assert_eq!(world_blocked(None, own, now), closed, "{case}");
+        }
+        let (mirrored, personal) = (world_name(), WorldName::personal(&late));
+        for world in [&mirrored, &personal] {
+            seed_world(&p, world, Some(&late), AccessType::Unrestricted, None).await;
+        }
+        sqlx::query(
+            "UPDATE worlds.worlds SET mirror_source = 'https://peer.example' WHERE name = $1",
+        )
+        .bind(mirrored.key())
+        .execute(p.pool())
+        .await
+        .unwrap();
+        let listed = p.quota_closed_worlds(now).await.unwrap();
+        assert!(
+            !listed
+                .iter()
+                .any(|name| name == mirrored.key() || name == personal.key())
         );
     }
 

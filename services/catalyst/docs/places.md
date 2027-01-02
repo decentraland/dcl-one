@@ -42,18 +42,25 @@ permissions use their own [migration](../../../tooling/migration/sources/worlds-
 
 A published world can appear in discovery without LAND or an active rental.
 The owner can opt out with `show_in_places`. Existing scene, blocking and
-moderation checks still apply. Storage allowance governs deployment size.
+moderation checks still apply. Storage allowance governs deployment size, and
+a World its owner's quota block closes is left out (below).
 Places removed the `/should-index` check in
 [Make All Worlds Discoverable](https://github.com/decentraland/places/pull/361).
 
 A World whose name the Worlds area refuses (on the `banned-names` list, or in
 `BLOCKED_WORLD_NAMES`) is left out too, by the same rule as its `/about`: the
 lists, the search, `/api/world_names`, its scene list and its own page, card,
-categories and scenes. Nothing about it is deleted, so its scene admins, bans and stream
-keys stay, and it is shown again once its name is allowed. While it answers
-lists, each process asks for the refused names again every 10 seconds, and a
-request waits for that answer when the last one is over a minute old; the
-Worlds area sees a change of the list in about 5.
+categories and scenes. So is a World that its owner's storage quota closes: the
+block applies after the two days its `/about` also waits, and the NAME's live
+holder decides, or the stored owner while no holder can be read. A NAME that
+moved to a wallet with a block closes its World here once `worlds.owner` names
+that wallet.
+
+Nothing about such a World is deleted, so its scene admins, bans and stream
+keys stay, and it is shown again once its name is allowed or the block is gone.
+While it answers lists, each process asks for the refused Worlds again every 10
+seconds, and a request waits for that answer when the last one is over a minute
+old; the Worlds area sees a change of the name list in about 5.
 
 ## Places derived from scene deployments
 

@@ -11,8 +11,9 @@
 //! outside the allowance.
 //! A wallet whose worlds outgrow its allowance (a NAME sold, holdings
 //! dropped) is recorded in `worlds.quota_blocks`: warned at once, its worlds
-//! refused on `/about` and comms once [`QUOTA_BLOCK_GRACE`] has passed,
-//! and restored when it is back under the allowance.
+//! refused on `/about` and comms and left out of Places once
+//! [`QUOTA_BLOCK_GRACE`] has passed, and restored when it is back under the
+//! allowance.
 
 use std::time::Duration;
 

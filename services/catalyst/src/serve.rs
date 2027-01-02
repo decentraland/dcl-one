@@ -2530,6 +2530,82 @@ mod registry_mount_tests {
         let _ = std::fs::remove_dir_all(&files);
     }
 
+    /// Places leaves out a World its owner's storage quota closes, and shows it
+    /// again once the block is gone. A block in its grace changes nothing.
+    #[tokio::test]
+    async fn places_shows_a_world_only_while_no_storage_quota_closes_it() {
+        use crate::worlds::{core, policy};
+
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let files = std::env::temp_dir().join(format!("catalyst-quota-{}", uuid::Uuid::new_v4()));
+        let storage = Arc::new(Storage::from_config(&files).await.unwrap());
+        let policy =
+            policy::Policy::new(pool.clone(), policy::PersonalWorldsPolicy::disabled(), None);
+        let core = Arc::new(core::CoreState::new(
+            pool.clone(),
+            storage,
+            Arc::new(policy),
+            core::Settings::for_tests(None),
+            None,
+        ));
+        for (name, owner, days) in [
+            ("harbour.dcl.eth", "0xaa", 3),
+            ("meadow.dcl.eth", "0xbb", 1),
+        ] {
+            let owner = format!("{owner:0<42}");
+            sqlx::query("INSERT INTO worlds.worlds (name, owner) VALUES ($1, $2)")
+                .bind(name)
+                .bind(&owner)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO worlds.quota_blocks (wallet, created_at, updated_at) VALUES ($1, $2, $2)")
+                .bind(&owner)
+                .bind(chrono::Utc::now().naive_utc() - chrono::TimeDelta::days(days))
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO explore.place (id, base_position, raw) VALUES ($1, '0,0', $2)",
+            )
+            .bind(name)
+            .bind(json!({"world": true, "world_name": name}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // A state of its own for each read, as a state keeps the answer for a while.
+        let shown = async || {
+            let explore = Arc::new(crate::explore::ExploreState::new(
+                pool.clone(),
+                crate::explore::Settings::for_tests(),
+                None,
+            ));
+            explore
+                .places
+                .set_world_names(Arc::new(super::adapters::WorldsNames(core.clone())));
+            let request = Request::get("/api/world_names")
+                .body(Body::empty())
+                .unwrap();
+            let response = crate::explore::router(explore)
+                .oneshot(request)
+                .await
+                .unwrap();
+            let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            serde_json::from_value::<Vec<String>>(body["data"].clone()).unwrap()
+        };
+        assert_eq!(shown().await, ["meadow.dcl.eth"]);
+        sqlx::query("DELETE FROM worlds.quota_blocks")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(shown().await, ["harbour.dcl.eth", "meadow.dcl.eth"]);
+        let _ = std::fs::remove_dir_all(&files);
+    }
+
     /// Both halves of `/asset-bundle-registry` as `serve` composes them:
     /// building the app panics on an overlapping route, and each half still
     /// answers its own paths.
