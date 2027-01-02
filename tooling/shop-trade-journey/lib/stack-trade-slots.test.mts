@@ -4,7 +4,7 @@ import { encodeAbiParameters, encodePacked, keccak256, toHex, type Hex } from "v
 import { AMOY_TRADE_CONTRACTS } from "./contracts.mts";
 import { AMOY } from "./places.mts";
 import { hex, pins } from "./stack-cache.mts";
-import { committee, fixtureReads, item, store, tradeSlots, word, setupBlocks } from "./stack-store.mts";
+import { committee, fixtureReads, settingsSlots, item, store, tradeSlots, word, setupBlocks } from "./stack-store.mts";
 import { tradeCases, type TradeId } from "./stack-plan.mts";
 
 const actor = (n: number) => toHex(n, { size: 20 });
@@ -183,5 +183,45 @@ test("only the cart reads what its buyer allowed the Store and signed for it, an
       else assert.throws(() => read(mana, key), /missing/);
     }
     if (!tradeCases[id].trades) for (const who of [seller, buyer]) assert.throws(() => slots.bind(who, word(7), word(8)), /Unexpected local order/);
+  }
+});
+
+test("Settings reads only the permissions that its fresh account never gave, each in its own contract", () => {
+  const mapped = (who: string, n: number) => hash(who as Hex, hash(seller, n));
+  // On Ethereum: 21 slots, and the slot number of each contract's mapping as its saved code reads it.
+  const sellers = ["0x257db44ac97789c16ab277eae87dcde0c246cc9f", "0x1b67d0e31eeb6b52d8eeed71d3616c2f5b33b8e7",
+    "0x54bdd3ffc1448bdab0251f05dd554eec803adb2f", "0xccf0c17da6cd68041b1bf0f7e015767242077d8c"];
+  const bid = "0x2c2835b95852fd975e087b3b25297322728792e2", rentals = "0xe70db6319e9cee3f604909bdade58d1f5c1cf702", names = "0xd2046364317c21fa8d121d84185c39e6e910cf89";
+  const asked: [Hex, number, string[]][] = [
+    ["0xfa04d2e2ba9aec166c93dfeeba7427b2303befa9", 2, [...sellers, bid, rentals, names]], ["0x42f4ba48791e2de32f5fbf553441c2672864bb33", 11, [...sellers, rentals]],
+    ["0x369a7fbe718c870c79f99fb423882e8dd8b20486", 4, [...sellers, rentals]], ["0x7518456ae93eb98f3e64571b689c626616bb7f30", 4, sellers]];
+  const make = (own: boolean) => fixtureReads("sepolia", [creator, buyer, seller, collection], missing, undefined, true, true, undefined, undefined, own ? settingsSlots(seller) : undefined);
+  const lookup = make(true), other = make(false), at = hex(pins.sepolia.block);
+  let count = 0;
+  for (const [to, n, whose] of asked) for (const who of whose) {
+    const key = mapped(who, n);
+    assert.equal(lookup("eth_getStorageAt", [to, key, at]), word(0));
+    count++;
+    assert.throws(() => other("eth_getStorageAt", [to, key, at]), /missing/);
+    assert.throws(() => lookup("eth_getStorageAt", [to, key, "latest"]), /missing/);
+    // Estates and NAMEs share their slot number, and so the key of each marketplace.
+    for (const [wrong, m, theirs] of asked) if (wrong !== to && (m !== n || !theirs.includes(who))) assert.throws(() => lookup("eth_getStorageAt", [wrong, key, at]), /missing/);
+    for (const bad of [hash(who as Hex, hash(buyer, n)), mapped(who, n + 1), hash(seller, hash(who as Hex, n))]) assert.throws(() => lookup("eth_getStorageAt", [to, bad, at]), /missing/);
+  }
+  assert.equal(count, 21);
+  for (const [to, who] of [[asked[3][0], rentals], [asked[1][0], bid], [asked[2][0], names]]) assert.throws(() => lookup("eth_getStorageAt", [to, mapped(who, to === asked[1][0] ? 11 : 4), at]), /missing/);
+  assert.throws(() => fixtureReads("amoy", [seller], missing, undefined, true, true, undefined, undefined, settingsSlots(seller)), /network/);
+  // On Amoy: what the same account let ten contracts spend.
+  const spenders = [store, market, sellers[1], "0x6ab20ae56673ed65f520b7be332aeb61b3ed727d", legacy, "0x4b66eab79cc03a96fb6275cfcdf23c0db431606d",
+    "0xb65fd692d15c30c3adcacdd5ccf80e1facecfc7c", "0x8052a560e6e6ac86eeb7e711a4497f639b322fb3", "0x5309ae874fc4eb21adcd63f8b6c3f766cc3b1849", "0x7d7c0b9d97385bada5fec6861e97d0df414af3c3"];
+  for (const id of ["UC-21a", "UC-20a"] as const) {
+    const amoy = fixtureReads("amoy", [creator, buyer, seller, collection], missing, undefined, true, true, undefined, tradeSlots(id, { seller, buyer }, creator));
+    for (const who of spenders) {
+      const read = (to: Hex, key: Hex) => amoy("eth_getStorageAt", [to, key, pin]);
+      if (id === "UC-21a") assert.equal(read(mana, mapped(who, 1)), word(0));
+      else assert.throws(() => read(mana, mapped(who, 1)), /missing/);
+      assert.throws(() => read(market, mapped(who, 1)), /missing/);
+    }
+    assert.throws(() => amoy("eth_getStorageAt", [mana, mapped(outsider, 1), pin]), /missing/);
   }
 });

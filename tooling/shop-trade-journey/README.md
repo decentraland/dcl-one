@@ -1014,13 +1014,13 @@ same block for the signature index, pause flag, reentrancy guard, fee collector,
 fee rate, royalty resolver and royalty rate. A missing slot stops the offline
 run. Both proofs replayed against the same cache with fresh accounts and collections.
 
-For the two browser journeys, use `--trade-pages` on both commands after
+For the ten browser journeys of the table below, use `--trade-pages` on both commands after
 `--trade-slots`. It adds ten public reads for the MANA display rate and
 Multicall3 at the same pin. It verifies the feed address, both contract
 runtimes and the unchanged block before saving. An existing row stops the
 capture before the first request.
 
-Run the offer and listing journeys from the repository root with the prepared cache.
+Run a journey, such as the offer or the listing, from the repository root with the prepared cache.
 
 ```sh
 node tooling/shop-trade-journey/local.mts UC-18a "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
@@ -1032,7 +1032,7 @@ enclosing `shop-trades-*` folder after review.
 
 The same command takes the cases below, and `--prove-13a` and the like run each
 one without a browser. Every step has one fixed call, signer and nonce. The relay
-sends once in every case.
+sends three times in UC-21a and once in every other case.
 
 | Case | Steps | Trades stored | At the end |
 | --- | --- | ---: | --- |
@@ -1045,6 +1045,7 @@ sends once in every case.
 | UC-17a | B offers, then cancels the offer | 1 | cancelled |
 | UC-18a | B offers, A accepts | 1 | sold |
 | UC-20a | A transfers its copy to B | 0 | the copy belongs to B |
+| UC-21a | A turns off its three permissions in Settings | 0 | none is on |
 
 The Shop gets one single-use ticket for each trade and for each publication, and
 refuses any other count. Cancelled, sold and open trades are told apart by the
@@ -1058,19 +1059,28 @@ transfer, from A to B, and no MANA movement. In UC-07b, the collection has two i
 with 2 MANA. Setup lets the Store spend it, so A's nonce is 1. The guard accepts the two items only in the
 order that the page sends them, and accounts for every MANA between their beneficiary and the fee collector.
 
+UC-21a stores no trade either, and publishes the indexes once, after its last call. Setup gives A its one copy and
+three permissions, for the Store and the marketplace to spend its MANA and for the marketplace to move its items,
+so A's nonce is 3. The guard accepts only their removal, in the order that the page lists them, and no token or MANA movement.
+Settings also asks Sepolia about LAND, Estates and NAMEs. The `uc-01h-reads.mts sepolia --settings` list and
+`prepare-cache.mts sepolia "$CACHE" --settings` save the 18 public reads that this needs. If a check fails, the answers
+stay in `refused-settings.json`, which no run loads.
+
 The transfer page asks a public Ethereum node whether the recipient is a contract there. The
 browser sends that one address to the local Sepolia fork, and the report counts those requests.
-A page may only read from that fork. Any other method stops the run.
+A page may only read from that fork and from the local Amoy one. Any other method stops the run.
 
 In UC-11b, UC-14a, UC-15a, UC-17a and UC-18a, setup issues one copy to A and grants the marketplace permission to transfer
 that copy and spend B's MANA. Both accounts end setup with nonce 1 and zero
 POL. The guard checks those values again after the relay pays. The same
 isolation and fresh-account requirements as the Store proof apply.
 
-The Shop must store exactly the trades of the table. The guard checks its ID and
-contents, advances the local clock by mining one empty block and publishes
-the indexes before accepting the trade. The guard checks the receipt and
-transfers, then requires the indexed trade to be sold. For this single NFT,
+The Shop must store exactly the trades of the table. After each one, the guard checks its
+ID and contents, advances the local clock by mining one empty block and publishes
+the indexes. It checks the receipt of every relayed call, and that each trade ends as
+the table says.
+
+Only UC-11b and UC-18a sell the token. There the guard also checks the transfers, and
 B pays 1 MANA. The treasury is the item beneficiary and receives the royalty.
 A receives the remainder and the fee collector receives nothing. The relay
 alone pays the acceptance gas. Forced publication measures no index delay.

@@ -7,24 +7,33 @@ import { tradePath } from "./stack-intent.mts";
 import { relayPath } from "./stack-send.mts";
 
 const sites = "https://127.0.0.1:8008";
+const asked = (method: string, body?: unknown) => ({ method: () => method, postData: () => body === undefined ? null : typeof body === "string" ? body : JSON.stringify(body) });
+const rpc = (method: unknown) => ({ jsonrpc: "2.0", id: 1, method, params: [] });
 
 test("a search stops on any wallet request or write, and passes only when it saw neither", () => {
   const stopped: string[] = [];
   const guard = () => noActions(sites, error => stopped.push(error.message));
   const clean = guard();
-  for (const path of ["/shop/overview", "/shop-api/v3/catalog/suggest?q=Store"]) assert.ok(clean.reads("GET", new URL(sites + path)));
-  assert.ok(clean.reads("POST", new URL(sites + "/rpc/amoy")));
+  for (const path of ["/shop/overview", "/shop-api/v3/catalog/suggest?q=Store"]) assert.ok(clean.reads(asked("GET"), new URL(sites + path)));
+  for (const path of ["/rpc/amoy", "/rpc/sepolia"]) for (const body of [rpc("eth_call"), [rpc("eth_call"), rpc("eth_getCode")]])
+    assert.ok(clean.reads(asked("POST", body), new URL(sites + path)));
   clean.finish();
   assert.deepEqual(stopped, []);
   for (const path of [relayPath, tradePath, "/rpc/polygon", "/shop-api/v1/new-route"]) {
     const writes = guard();
-    assert.equal(writes.reads("POST", new URL(sites + path)), false);
+    assert.equal(writes.reads(asked("POST", "{}"), new URL(sites + path)), false);
     assert.throws(() => writes.finish(), /asked for an action/);
+  }
+  // A raw write on a fork's own route, alone or hidden in a batch of reads.
+  for (const path of ["/rpc/amoy", "/rpc/sepolia"]) for (const body of [rpc("eth_sendRawTransaction"), [rpc("eth_call"), rpc("eth_sendRawTransaction")], "{"]) {
+    const raw = guard();
+    assert.equal(raw.reads(asked("POST", body), new URL(sites + path)), false);
+    assert.throws(() => raw.finish(), /asked for an action/);
   }
   const asks = guard();
   assert.throws(() => asks.wallet(), /Wallet request/);
   assert.throws(() => asks.finish(), /asked for an action/);
-  assert.equal(stopped.length, 5);
+  assert.equal(stopped.length, 11);
 });
 
 test("outside the browser a search reads only the items on sale", async t => {
@@ -83,9 +92,8 @@ test("only a POST to the exact address goes to the local fork, and the report co
   assert.deepEqual([sent, counted], [["/rpc/amoy", "/rpc/sepolia", "/rpc/polygon"], 1]);
 });
 
-test("a page may only read from the local Ethereum fork, with the methods of the other nodes", () => {
-  const asks = (body: unknown, method = "POST") => onlyReads({ method: () => method, postData: () => typeof body === "string" ? body : JSON.stringify(body) });
-  const call = (method: unknown) => ({ jsonrpc: "2.0", id: 1, method, params: [] });
+test("a page may only read from the local forks, with the methods of the other nodes", () => {
+  const asks = (body: unknown, method = "POST") => onlyReads(asked(method, body)), call = rpc;
   for (const method of ["eth_getCode", "eth_call", "eth_chainId"]) assert.ok(asks(call(method)));
   assert.ok(asks([call("eth_getCode"), call("eth_call")]));
   for (const method of ["eth_sendRawTransaction", "eth_sendTransaction", "eth_sign", "eth_signTypedData_v4", "personal_sign", "wallet_sendCalls",

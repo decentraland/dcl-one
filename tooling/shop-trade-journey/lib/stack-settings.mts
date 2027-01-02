@@ -1,14 +1,26 @@
 import { readFileSync } from "node:fs";
+import { AMOY_CREDITS_MANAGER, AMOY_TRADE_CONTRACTS, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MARKETPLACES, SEPOLIA_NAME_SALES, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { hex, pins, type Read } from "./stack-cache.mts";
 
 const registry = new URL("../../../services/catalyst/shop/src/evm/addresses.json", import.meta.url);
-const { sepolia } = JSON.parse(readFileSync(registry, "utf8"));
+const { amoy, sepolia } = JSON.parse(readFileSync(registry, "utf8"));
 // The code that the Estate proxy runs at the pinned block. The address list names another contract as EstateRegistry.
 const estateCode = "0xd27b7075917579a3d243e4b6a058cef5c0aac5d5";
 const at = (name: string): string => name === "EstateCode" ? estateCode : sepolia[name].toLowerCase();
 
 /** Where the answers go when a check fails. No run loads this file. */
 export const refusedSettings = "refused-settings.json";
+
+/** Who else Settings asks about on Amoy, beside the Store and the marketplace: whether the account lets each spend its MANA. */
+export const otherSpenders: string[] = [...AMOY_TRADE_CONTRACTS.slice(2, 6), AMOY_CREDITS_MANAGER,
+  amoy.CreditsManager, amoy["CollectionManager "], amoy.TPRV3];
+
+const [v3, v2] = SEPOLIA_MARKETPLACES, sellers = [v3, v2, sepolia.MarketplaceV3, sepolia.MarketplaceProxy];
+/** Every permission that Settings asks about on Sepolia: the contract, the slot of its mapping in the saved code, and to whom. */
+export const ethereumPermissions = ([
+  [SEPOLIA_MANA, 2, [...sellers, sepolia.ERC721Bid, SEPOLIA_RENTALS, SEPOLIA_NAME_SALES]],
+  [SEPOLIA_LAND, 11, [...sellers, SEPOLIA_RENTALS]], [SEPOLIA_ESTATES, 4, [...sellers, SEPOLIA_RENTALS]], [SEPOLIA_NAMES, 4, sellers],
+] as [string, number, string[]][]).flatMap(([contract, slot, to]) => to.map(who => [contract, slot, who] as const));
 
 /** The default Sepolia RPC from wallet.mts. The supplement accepts no other spelling. */
 export const settingsEndpoint = "https://rpc.decentraland.org/sepolia";

@@ -421,10 +421,11 @@ for (const simulated of [true, false]) test("every outside request stops the bro
         await handler({ request: () => ({ url: () => url, method: () => method }),
           async abort() { blocked.push(method); }, async continue() { outside++; } });
       }
-      // A write to the local Ethereum fork isn't an outside request, and it stops the run too.
-      await handler({ request: () => ({ url: () => sites + "/rpc/sepolia", method: () => "POST",
-        postData: () => JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_sendRawTransaction", params: ["0x"] }) }),
-        async abort() { blocked.push("write"); }, async continue() { outside++; } });
+      // A write to a local fork, alone or in a batch, isn't an outside request, and it stops the run too.
+      const [read, write] = ["eth_chainId", "eth_sendRawTransaction"].map(method => ({ jsonrpc: "2.0", id: 1, method, params: [] }));
+      for (const path of ["/rpc/sepolia", "/rpc/amoy"]) for (const body of [write, [read, write]])
+        await handler({ request: () => ({ url: () => sites + path, method: () => "POST", postData: () => JSON.stringify(body) }),
+          async abort() { blocked.push("write"); }, async continue() { outside++; } });
       throw Error("end of browser probes");
     },
   };
@@ -446,11 +447,11 @@ for (const simulated of [true, false]) test("every outside request stops the bro
       await assert.rejects(visit(life, reads.store, port, () => {}, simulated ? { reads } as ReturnType<typeof emailSession> : undefined),
         /end of browser probes/);
     });
-    assert.equal(failures.length, 8);
-    assert.equal(failures.filter(e => e.message === "Write to the local Ethereum fork").length, 1);
+    assert.equal(failures.length, 11);
+    for (const fork of ["Ethereum", "Amoy"]) assert.equal(failures.filter(e => e.message === "Write to the local " + fork + " fork").length, 2);
     assert.ok(records.some(line => line.includes("Outside browser attempts 7")));
     assert.ok(records.every(line => !line.includes(otherSite.hostname)));
-    assert.deepEqual(blocked, ["socket", "OPTIONS", "GET", "POST", "GET", "write"]);
+    assert.deepEqual(blocked, ["socket", "OPTIONS", "GET", "POST", "GET", ...Array(4).fill("write")]);
     assert.equal(outside, 0);
   });
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isTrade, itemsOf, planFor, signsTrade, tradeCases } from "./stack-plan.mts";
+import { isTrade, itemsOf, planFor, signsTrade, tradeCases, type TradeId } from "./stack-plan.mts";
 
 test("the launcher owns the immutable signers and limits for each supported plan", () => {
   for (const id of ["UC-01a", "UC-01i", "--prove-relay"]) {
@@ -19,6 +19,12 @@ test("the launcher owns the immutable signers and limits for each supported plan
       ? [["a", "listing", 0n, false], ["b", "resale", 450_000n, true]]
       : [["b", "offer", 0n, false], ["a", "accept", 450_000n, true]]);
   }
+});
+
+test("the relay sends one call in every case but UC-21a, which sends three", () => {
+  // Written by hand. A new case has to be added here with its own number.
+  assert.deepEqual(Object.fromEntries((Object.keys(tradeCases) as TradeId[]).map(id => [id, planFor(id).filter(part => !signsTrade(part.action)).length])), {
+    "UC-07b": 1, "UC-11b": 1, "UC-13a": 1, "UC-14a": 1, "UC-15a": 1, "UC-16a": 1, "UC-17a": 1, "UC-18a": 1, "UC-20a": 1, "UC-21a": 3 });
 });
 
 test("each trade case declares its exact steps, trades and publications", () => {

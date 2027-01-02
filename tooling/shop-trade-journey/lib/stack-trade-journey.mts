@@ -73,7 +73,7 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
       const reply = await submit(who, input);
       check(typeof reply === "object");
       if (path === relayPath) {
-        const hash = gate.relay[0].hash;
+        const hash = gate.relay.at(-1)?.hash;
         check(hash && reply.txHash === hash);
         c[who].relay.push({ hash, status: 200 });
         c[who].relayed.push(Promise.resolve(hash));
@@ -165,6 +165,7 @@ function actNote(id: TradeId) {
   if (end === "sold") return "The local relay paid for one mined acceptance. After forced index publication the trade was sold. B paid 1 MANA and now owns the token.";
   if (end === "given") return "The local relay paid for one mined transfer. After forced index publication B owns the token. No MANA moved.";
   if (end === "bought") return "The local relay paid for one mined purchase. After forced index publication A owns one new copy of each item. A paid 2 MANA.";
+  if (end === "revoked") return "The local relay paid for three mined calls, one for each permission that A had given. A has none left. No MANA or token moved.";
   if (end === "cancelled") return "The local relay paid for one mined cancellation. After forced index publication the trade was cancelled. No MANA or token moved.";
   if (!permitted) return "The local relay paid for one mined permission. Then the Shop stored one signed trade, open after forced index publication. No MANA or token moved.";
   return "The local relay paid for one mined cancellation of the first trade. The second one, for 1.5 MANA, was open after forced index publication.";
@@ -174,7 +175,7 @@ function scopeOf(id: TradeId) {
   if (end === "bought") return "Simulated on local forks with disposable accounts and the Marketplace switch on. Setup made two items, " +
     "funded " + buyer.toUpperCase() + " with 2 MANA and let the Collection Store spend it.";
   return "Simulated on local forks with disposable accounts and the Marketplace switch on. Setup issued one token to " + seller.toUpperCase() +
-    ", funded " + buyer.toUpperCase() + " with 1 MANA and enabled " + (permitted ? "both permissions." : "no permission.");
+    ", funded " + buyer.toUpperCase() + " with 1 MANA and enabled " + (end === "revoked" ? "A's three permissions." : permitted ? "both permissions." : "no permission.");
 }
 const limits = "Index publication is forced. Royalty, transfer and rental notifications are outside this run.";
 

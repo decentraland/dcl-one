@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { keccak256, zeroHash, toHex, type Hex } from "viem";
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { draft } from "./amoy-intent.mts";
@@ -118,6 +118,35 @@ test("one journaled empty block / " + fault, async t => {
   assert.equal(calls.length, count);
   if (["early", "future", "journal"].includes(fault)) assert.equal(count, 0);
   if (["late", "lost reply"].includes(fault)) assert.equal(count, 1);
+});
+
+test("a case with two trades mines one journaled block for each, and refuses a repeated or a third one", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const root = mkdtempSync(join(tmpdir(), "ticks-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const stamp = now / 1000, slots: number[] = [], calls: string[] = [];
+  const blocks = [{ hash: toHex(1, { size: 32 }), number: toHex(1), timestamp: toHex(stamp - 1000), parentHash: zeroHash as Hex, transactions: [] as Hex[] }];
+  let next = 0;
+  const tick = clockStep(root, async (method, params) => {
+    if (method === "eth_getBlockByNumber") return blocks.at(-1);
+    calls.push(method);
+    if (method === "evm_setNextBlockTimestamp") next = Number(params[0]);
+    else blocks.push({ hash: toHex(blocks.length + 1, { size: 32 }), number: toHex(blocks.length + 1), timestamp: toHex(next), parentHash: blocks.at(-1)!.hash, transactions: [] });
+  }, time => slots.push(time), () => true, 2);
+  const [one, two, three] = [1, 2, 3].map(() => crypto.randomUUID());
+  assert.equal(await tick(one, stamp), 2n);
+  await assert.rejects(tick(one, stamp), /refused/);
+  assert.equal(calls.length, 2);
+  assert.equal(await tick(two, stamp), 3n);
+  for (const id of [one, two, three]) await assert.rejects(tick(id, stamp), /refused/);
+  assert.deepEqual(calls, ["evm_setNextBlockTimestamp", "evm_mine", "evm_setNextBlockTimestamp", "evm_mine"]);
+  // The second block needs a later second than the first.
+  assert.deepEqual(slots, [stamp, stamp + 1, stamp + 1, stamp + 2]);
+  assert.deepEqual(readdirSync(root).sort(), ["trade-clock-mined", "trade-clock-mined-2", "trade-clock-reserved", "trade-clock-reserved-2"]);
+  for (const [suffix, id, height] of [["", one, 1], ["-2", two, 2]] as const) for (const [phase, n] of [["reserved", height], ["mined", height + 1]] as const) {
+    const { id: kept, height: at } = JSON.parse(readFileSync(join(root, "trade-clock-" + phase + suffix), "utf8"));
+    assert.deepEqual([kept, at], [id, toHex(n)]);
+  }
 });
 
 test("the trade gateway forwards only the exact signed POST, once", async t => {

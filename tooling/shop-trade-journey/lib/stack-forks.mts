@@ -12,7 +12,7 @@ import { writeGate } from "./stack-send.mts";
 import { isTrade, itemsOf, tradeCases, type TradeId } from "./stack-plan.mts";
 import { signedHeaders } from "./signed.mts";
 import { walletDeadline, clockStep, tradePath } from "./stack-intent.mts";
-import { nativeBaseline, addBeacon, tradeSlots, fixtureReads, fundProof, item, provision, type Rpc } from "./stack-store.mts";
+import { nativeBaseline, addBeacon, tradeSlots, fixtureReads, settingsSlots, fundProof, item, provision, type Rpc } from "./stack-store.mts";
 import { randomBytes } from "node:crypto";
 import { generatePrivateKey, privateKeyToAccount, privateKeyToAddress } from "viem/accounts";
 import { disposableWallets } from "./cancelled-gate.mts";
@@ -178,7 +178,7 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
     const pinned = replay(opts.cache, net);
     const header = pinned("eth_getBlockByNumber", [hex(pins[net].block), false]) as { timestamp: string };
     return start(net, root, fixtureReads(net, fresh, pinned, Number(header.timestamp), proof, finality, trade ? clock : undefined,
-      net === "amoy" ? slots : undefined), life, finality);
+      net === "amoy" ? slots : undefined, net === "sepolia" && holders?.gives ? settingsSlots(holders.seller) : undefined), life, finality);
   }
   const amoy = await fork("amoy");
   const sepolia = await fork("sepolia");

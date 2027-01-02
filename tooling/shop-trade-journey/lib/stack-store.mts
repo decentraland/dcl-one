@@ -1,3 +1,4 @@
+import { ethereumPermissions, otherSpenders } from "./stack-settings.mts";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -137,7 +138,7 @@ export function tradeSlots(id: TradeId, { seller, buyer }: Pick<Holders, "seller
   }
   if (tradeCases[id].end === "revoked") {
     // Before setup the holder had allowed nobody, and had signed nothing for MANA.
-    for (const spender of [store, market]) allow(AMOY_MANA, mapping(spender, mapping(seller, 1)));
+    for (const spender of [store, market, ...otherSpenders]) allow(AMOY_MANA, mapping(spender as Hex, mapping(seller, 1)));
     allow(AMOY_MANA, mapping(seller, 10));
   }
   // tradeState checks both actors' signature indexes and meta-nonces on both sides of the sale.
@@ -189,6 +190,16 @@ export function tradeSlots(id: TradeId, { seller, buyer }: Pick<Holders, "seller
   };
 }
 
+/** What Settings asks the Sepolia fork: the fresh account had given none of these permissions at the pinned block. */
+export function settingsSlots(holder: Hex) {
+  const asked = ethereumPermissions.map(([contract, slot, who]) => ({ key: mapping(who as Hex, mapping(holder, slot)), contract: contract.toLowerCase() }));
+  // Estates and NAMEs keep theirs at the same slot number, so one key can belong to both.
+  return { targets(key: Hex) {
+    const found = asked.filter(a => a.key === key).map(a => a.contract);
+    return found.length ? found : undefined;
+  } };
+}
+
 // Only local identities and the two beacon slots overwritten per one-second setup block.
 export const beaconRoots = "0x000f3df6d732807ef1319fb7b8bb8522d0beac02";
 export function addBeacon(ring: Set<bigint>, second: number) {
@@ -196,13 +207,13 @@ export function addBeacon(ring: Set<bigint>, second: number) {
   ring.add(slot).add(slot + 8191n);
 }
 export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<typeof replay>, timestamp?: number, relay = false, purchase = false, clock?: ReadonlySet<bigint>,
-    trade?: ReturnType<typeof tradeSlots>) {
+    trade?: ReturnType<typeof tradeSlots>, settings?: ReturnType<typeof settingsSlots>) {
   const ring = new Set<bigint>();
   if (timestamp !== undefined) for (let i = 1; i <= (net === "amoy" ? (purchase ? 73 : relay ? 72 : 70) : 12); i++) {
     addBeacon(ring, timestamp + i);
   }
   const local = new Set(fresh.map(a => a.toLowerCase()));
-  if (trade && net !== "amoy") throw Error("Unexpected trade network");
+  if ((trade && net !== "amoy") || (settings && net !== "sepolia")) throw Error("Unexpected trade network");
   trade?.validate(local);
   const slots = new Set<string>();
   const contracts = net === "sepolia" ? [SEPOLIA_MANA] : trade ? [committee, factory] : [AMOY_MANA, committee, factory, ...(relay ? [store] : [])];
@@ -230,9 +241,9 @@ export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<type
       if (params.length === 3 && method === "eth_getStorageAt") {
         const slot = BigInt(String(params[1]));
         // A trade slot must never fall through to a different contract's setup rules.
-        const expected = trade?.target(word(slot));
+        const one = trade?.target(word(slot)), expected = one ? [one] : settings?.targets(word(slot));
         if (expected) {
-          if (target !== expected || typeof params[0] !== "string" ||
+          if (!expected.includes(target) || typeof params[0] !== "string" ||
               typeof params[1] !== "string" || !/^0x[0-9a-f]{1,64}$/i.test(params[1]) || !atPin) return pinned(method, params);
           return word(0);
         }

@@ -68,6 +68,13 @@ test("the cancellation event of a real contract call names the digest of the sig
     "0x0d931b7705efa3cc7d31cb9568b42bdb81b1e8b5cb1b33e553605682aaee126d"] };
   const seller = "0x1111111111111111111111111111111111111111", collection = "0x077b8d2304f93d8983e0a90979f1fc8da9ad153f";
   const effective = 1798896502;
+  // In some time zones this moment falls in the minutes that a deadline refuses.
+  const prior = process.env.TZ;
+  t.after(() => {
+    if (prior === undefined) delete process.env.TZ;
+    else process.env.TZ = prior;
+  });
+  process.env.TZ = "UTC";
   t.mock.timers.enable({ apis: ["Date"], now: effective * 1000 });
   const order = { ...terms(seller, collection), other: fresh().address, token: "1", id: "UC-15a" };
   const draft = walletDraft(order, "list", String(effective), "0x3a9999f7da1993f2e834cd48ce72ac553eb7bd440a69c8fde95bfee15720fa3a", walletDeadline());
