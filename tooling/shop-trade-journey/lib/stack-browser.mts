@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import type { LocalSession } from "../local.mts";
 import { denyBalance, laneCertificate } from "./stack-gateway.mts";
+import { mayRead } from "./stack-forks.mts";
 import { chromium, type Page, type Request } from "playwright-core";
 import { hexToString, type Hex } from "viem";
 import { initiate, complete } from "./email-login.mts";
@@ -64,6 +65,14 @@ export function walletBalance(req: Request, page: Page, sites: string, account: 
   } catch (error) {
     throw error instanceof ReadFailure ? error : fail(check);
   }
+}
+
+/** Whether a page's request to the local Sepolia fork only reads. That fork refuses every other method, and here it also stops the run. */
+export function onlyReads(req: Pick<Request, "method" | "postData">) {
+  try {
+    const calls = [JSON.parse(req.postData() ?? "")].flat();
+    return req.method() === "POST" && calls.length > 0 && calls.every(call => mayRead(call?.method));
+  } catch { return false; }
 }
 
 /** A search signs and sends nothing. Any wallet request, even a passive one, or any write stops the run. */
@@ -253,6 +262,11 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
           life.abort(error);
           return route.abort().catch(() => {});
         }
+      }
+      if (url.pathname === "/rpc/sepolia" && !onlyReads(req)) {
+        store.gate?.refuse();
+        life.abort(Error("Write to the local Ethereum fork"));
+        return route.abort().catch(() => {});
       }
       if (trade) {
         try {

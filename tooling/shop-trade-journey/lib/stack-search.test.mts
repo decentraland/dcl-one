@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { LISTED } from "./cases-browse.mts";
-import { askLocally, leftOut, listedOnly, localNodes, noActions, publicEthereum } from "./stack-browser.mts";
+import { askLocally, leftOut, listedOnly, localNodes, noActions, onlyReads, publicEthereum } from "./stack-browser.mts";
 import { tradePath } from "./stack-intent.mts";
 import { relayPath } from "./stack-send.mts";
 
@@ -73,7 +73,7 @@ test("only a POST to the exact address goes to the local fork, and the report co
   const ask = page.fetch as unknown as typeof fetch, post = { method: "POST", body: "{}" };
   void ask(publicEthereum, post);
   assert.deepEqual([sent.pop(), counted], ["/rpc/sepolia", 1]);
-  const others = [publicEthereum + "/", publicEthereum + "/x", publicEthereum + "?x", publicEthereum + ".example.com", publicEthereum.replace("sepolia", "holesky"),
+  const others = [publicEthereum + "/", publicEthereum + "/x", publicEthereum + "?x", publicEthereum + ".example.com", publicEthereum.replace("https://", "https://x."), publicEthereum.replace("https:", "http:"), publicEthereum + ":8443", publicEthereum.replace("sepolia", "holesky"),
     "https://ethereum-rpc.publicnode.com", "https://polygon-bor-rpc.publicnode.com"];
   for (const url of others) void ask(url, post);
   void ask(publicEthereum);
@@ -81,4 +81,18 @@ test("only a POST to the exact address goes to the local fork, and the report co
   // Decentraland's own nodes were answered locally before, and aren't part of this count.
   for (const [url] of localNodes) if (url !== publicEthereum) void ask(url, post);
   assert.deepEqual([sent, counted], [["/rpc/amoy", "/rpc/sepolia", "/rpc/polygon"], 1]);
+});
+
+test("a page may only read from the local Ethereum fork, with the methods of the other nodes", () => {
+  const asks = (body: unknown, method = "POST") => onlyReads({ method: () => method, postData: () => typeof body === "string" ? body : JSON.stringify(body) });
+  const call = (method: unknown) => ({ jsonrpc: "2.0", id: 1, method, params: [] });
+  for (const method of ["eth_getCode", "eth_call", "eth_chainId"]) assert.ok(asks(call(method)));
+  assert.ok(asks([call("eth_getCode"), call("eth_call")]));
+  for (const method of ["eth_sendRawTransaction", "eth_sendTransaction", "eth_sign", "eth_signTypedData_v4", "personal_sign", "wallet_sendCalls",
+    "anvil_setBalance", "evm_mine", "debug_traceCall", "", undefined, ["eth_call"]]) {
+    assert.equal(asks(call(method)), false);
+    assert.equal(asks([call("eth_call"), call(method)]), false);
+  }
+  for (const body of [[], "", "{", "null"]) assert.equal(asks(body), false);
+  assert.equal(asks(call("eth_call"), "GET"), false);
 });

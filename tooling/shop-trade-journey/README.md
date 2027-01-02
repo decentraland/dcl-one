@@ -1060,6 +1060,7 @@ order that the page sends them, and accounts for every MANA between their benefi
 
 The transfer page asks a public Ethereum node whether the recipient is a contract there. The
 browser sends that one address to the local Sepolia fork, and the report counts those requests.
+A page may only read from that fork. Any other method stops the run.
 
 In UC-11b, UC-14a, UC-15a, UC-17a and UC-18a, setup issues one copy to A and grants the marketplace permission to transfer
 that copy and spend B's MANA. Both accounts end setup with nonce 1 and zero

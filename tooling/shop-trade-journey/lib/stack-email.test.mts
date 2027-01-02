@@ -405,7 +405,7 @@ for (const simulated of [true, false]) test("every outside request stops the bro
   const records: string[] = [];
   t.mock.method(console, "log", (...args: unknown[]) => { records.push(args.join(" ")); });
   const blocked: string[] = [];
-  let outside = 0;
+  let outside = 0, sites = "";
   const context = {
     on(event: string, handler: Function) {
       if (event === "serviceworker") handler();
@@ -421,6 +421,10 @@ for (const simulated of [true, false]) test("every outside request stops the bro
         await handler({ request: () => ({ url: () => url, method: () => method }),
           async abort() { blocked.push(method); }, async continue() { outside++; } });
       }
+      // A write to the local Ethereum fork isn't an outside request, and it stops the run too.
+      await handler({ request: () => ({ url: () => sites + "/rpc/sepolia", method: () => "POST",
+        postData: () => JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_sendRawTransaction", params: ["0x"] }) }),
+        async abort() { blocked.push("write"); }, async continue() { outside++; } });
       throw Error("end of browser probes");
     },
   };
@@ -436,15 +440,17 @@ for (const simulated of [true, false]) test("every outside request stops the bro
   await withGateway(async (port, reads) => {
     const life = new Lifetime();
     const failures: Error[] = [];
+    sites = "https://127.0.0.1:" + port;
     await life.run(async () => {
       life.abort = error => { failures.push(error); };
       await assert.rejects(visit(life, reads.store, port, () => {}, simulated ? { reads } as ReturnType<typeof emailSession> : undefined),
         /end of browser probes/);
     });
-    assert.equal(failures.length, 7);
+    assert.equal(failures.length, 8);
+    assert.equal(failures.filter(e => e.message === "Write to the local Ethereum fork").length, 1);
     assert.ok(records.some(line => line.includes("Outside browser attempts 7")));
     assert.ok(records.every(line => !line.includes(otherSite.hostname)));
-    assert.deepEqual(blocked, ["socket", "OPTIONS", "GET", "POST", "GET"]);
+    assert.deepEqual(blocked, ["socket", "OPTIONS", "GET", "POST", "GET", "write"]);
     assert.equal(outside, 0);
   });
 });

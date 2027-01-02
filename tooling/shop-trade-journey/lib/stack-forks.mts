@@ -32,9 +32,10 @@ const reads = new Set([
   "eth_getTransactionReceipt", "eth_getTransactionByHash", "eth_getTransactionByBlockNumberAndIndex", "eth_call", "eth_estimateGas", "eth_getBlockReceipts",
   "eth_gasPrice", "eth_feeHistory", "eth_maxPriorityFeePerGas", "eth_syncing",
 ]);
+export const mayRead = (method: unknown) => typeof method === "string" && reads.has(method);
 export function readOnly(rpc: Rpc): Rpc {
   return async (method, params) => {
-    if (!reads.has(method)) throw Error("The case may only read from the fork");
+    if (!mayRead(method)) throw Error("The case may only read from the fork");
     return rpc(method, params);
   };
 }
