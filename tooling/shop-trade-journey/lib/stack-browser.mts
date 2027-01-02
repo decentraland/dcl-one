@@ -1,0 +1,103 @@
+import { createHash, X509Certificate } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { chromium } from "playwright-core";
+import { hexToString, type Hex } from "viem";
+import { BUY_NEW } from "./cases-new.mts";
+import type { Context } from "./scenarios.mts";
+import type { StepTools } from "./evidence.mts";
+import { DEFAULT_RPC, PAGE_PROVIDER } from "./wallet.mts";
+import { profile, type Lifetime } from "./stack-life.mts";
+import type { Store } from "./stack-gateway.mts";
+
+export function loginOnly(account: Pick<Store["lane"]["actors"]["a"], "address" | "signMessage">) {
+  let connected = false, signed = false;
+  const wallet = { signsIn: false };
+  async function ask(login: boolean, method: string, params: unknown[]) {
+    const accounts = [account.address];
+    if (method === "eth_chainId") return "0x13882";
+    if (method === "net_version") return "80002";
+    if (method === "eth_accounts") return connected ? accounts : [];
+    if (method === "eth_requestAccounts" && login && wallet.signsIn) connected = true;
+    if (method === "eth_requestAccounts" && connected) return accounts;
+    if (method === "personal_sign" && login && connected && wallet.signsIn && !signed && params.length === 2 &&
+        String(params[1]).toLowerCase() === account.address.toLowerCase()) {
+      const raw = params[0] as Hex;
+      const message = hexToString(raw);
+      const end = Date.parse(message.split("Expiration: ")[1]);
+      if (/^Decentraland Login\nEphemeral address: 0x[a-f0-9]{40}\nExpiration: /.test(message) &&
+          message.slice(message.indexOf("Expiration: ")) === "Expiration: " + new Date(end).toISOString() &&
+          Math.abs(end - Date.now() - 30 * 86400000) <= 60000) {
+        signed = true;
+        return account.signMessage({ message: { raw } });
+      }
+    }
+    throw Error("Unexpected wallet request");
+  }
+  return { ask, wallet, signed: () => signed };
+}
+
+export async function visit(life: Lifetime, store: Store, port: number, progress: (step: number) => void) {
+  const sites = "https://127.0.0.1:" + port;
+  const root = store.root;
+  const cert = new X509Certificate(readFileSync(root + "/cert"));
+  const pin = createHash("sha256").update(cert.publicKey.export({ type: "spki", format: "der" })).digest("base64");
+  const executablePath = root + "/browser";
+  writeFileSync(executablePath, '#!/bin/sh\nexec /usr/bin/sandbox-exec -p "$POLICY" "$CHROME" "$@"\n', { mode: 0o700 });
+  const opening = chromium.launch({ executablePath, handleSIGINT: false, handleSIGTERM: false,
+    env: { HOME: root, CHROME: chromium.executablePath(), POLICY: profile(port), PATH: process.env.PATH! },
+    args: ["--disable-background-networking", "--disable-component-update", "--disable-extensions",
+      "--disable-sync", "--disable-quic", "--disable-domain-reliability", "--no-proxy-server",
+      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--ignore-certificate-errors-spki-list=" + pin] });
+  life.own(async () => (await opening).close());
+  const browser = await opening;
+  browser.on("disconnected", () => life.abort(Error("Browser stopped")));
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  let blocked = 0, external = 0;
+  context.on("response", response => {
+    const url = new URL(response.url());
+    if (/^https?:$/.test(url.protocol) && url.origin !== sites) {
+      external++;
+      life.abort(Error("Unexpected external response"));
+    }
+  });
+  context.on("serviceworker", () => life.abort(Error("Unexpected service worker")));
+  await context.routeWebSocket("**/*", socket => { blocked++; void socket.close(); });
+  await context.route("**/*", route => {
+    const url = new URL(route.request().url());
+    if (url.origin === sites && !url.username && !url.password) return route.continue();
+    blocked++;
+    return route.abort();
+  });
+  const page = await context.newPage();
+  const signer = loginOnly(store.lane.actors.a);
+  await page.exposeBinding("__e2eWallet", async ({ frame }, { method, params }) => {
+    try {
+      const url = new URL(frame.url());
+      if (frame !== page.mainFrame() || url.origin !== sites) throw Error();
+      return { result: await signer.ask(url.pathname === "/auth/login", method, params) };
+    } catch { life.abort(Error("Wallet refused a request")); throw Error("Refused"); }
+  });
+  await page.addInitScript(PAGE_PROVIDER);
+  // Production bundles omit the development RPC override.
+  await page.addInitScript(nodes => {
+    const fetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const path = nodes.find(([target]) => target === url)?.[1];
+      return fetch(path && init?.method === "POST" ? path : input, init);
+    };
+  }, [[DEFAULT_RPC[80002], "/rpc/amoy"], [DEFAULT_RPC[11155111], "/rpc/sepolia"]]);
+  const c = { a: { page, name: "A", wallet: signer.wallet }, sites, gas: false,
+    item: { contract: store.collection, itemId: "0" } } as Context;
+  const steps = BUY_NEW.find(test => test.id === "UC-01h")!.steps(c);
+  const tools = { async shot() {}, async screen() {} } as unknown as StepTools;
+  for (const [index, step] of steps.entries()) {
+    await store.verify();
+    progress(index + 1);
+    console.log(step.name);
+    await step.run(tools);
+  }
+  if (!signer.signed() || steps.length !== 3) throw Error("Incomplete login");
+  await context.close();
+  console.log("Blocked browser requests", blocked, "external responses", external);
+}
