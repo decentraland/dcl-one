@@ -61,6 +61,33 @@ groups:
         labels: {team: operators, severity: critical}
         annotations:
           summary: '{{ $labels.source }} on {{ $labels.network }} has stopped advancing while behind'
+      # A failing fold leaves the cursor advancing, so lag alone hides it.
+      # The 6m clause spans failures up to five minutes apart, and the 15m one
+      # passes that take longer to fail. Each clause looks for a completed pass
+      # as far back as for a failed one, and a failure leaves the 6m clause
+      # before the 6m hold ends, so one between completed passes stays silent.
+      - alert: CatalystIndexPassesFailing
+        expr: |
+          (
+            (sum by (cluster, job, indexer, network) (
+              increase(catalyst_index_passes_total{job="catalyst-index",result="failed"}[6m])
+            ) > 0)
+            unless (sum by (cluster, job, indexer, network) (
+              increase(catalyst_index_passes_total{job="catalyst-index",result=~"published|paused|unpublished"}[6m])
+            ) > 0)
+          ) or (
+            (sum by (cluster, job, indexer, network) (
+              increase(catalyst_index_passes_total{job="catalyst-index",result="failed"}[15m])
+            ) > 0)
+            unless (sum by (cluster, job, indexer, network) (
+              increase(catalyst_index_passes_total{job="catalyst-index",result=~"published|paused|unpublished"}[15m])
+            ) > 0)
+          )
+        for: 6m
+        labels: {team: operators, severity: warning}
+        annotations:
+          summary: 'Passes of {{ $labels.indexer }} on {{ $labels.network }} fail and none has completed recently'
+          description: 'Read the index process log for the error. Readers keep the last publication until it is 30 minutes old.'
       - alert: CatalystIndexQuarantined
         expr: catalyst_index_quarantined{job="catalyst-index"} == 1
         labels: {team: operators, severity: critical}

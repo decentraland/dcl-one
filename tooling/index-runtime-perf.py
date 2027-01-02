@@ -24,6 +24,48 @@ WORK = {"advance": (4096, 1024), "empty_advance": (4096, 0),
 LIMITS = {"http_requests": 0, "sql_calls": 0}
 METRICS = {*LIMITS, "wal_bytes", "p50_us", "p95_us", "blocks_per_s",
            "post_fold_requests_per_pair", "peak_rss_bytes", "startup_us"}
+# Edits that left the measured work as it was, as (before, after). An older
+# writer's text is read as the newer one. Any other difference is refused.
+KNOWN_EDITS = [
+    # The fixture takes the wait from production, and no longer sums the walks.
+    ("""            post_fold_wait: Duration::from_millis(1),
+            stats: Arc::default(),
+""", """            post_fold_wait: chain_jobs::POST_FOLD_WAIT,
+"""),
+    ("""            // The benchmark keeps the production one-millisecond window.
+""", """            // The benchmark keeps the production window.
+"""),
+    ("""        let stats = sup.stats.clone();
+        let jobs = Jobs::new().with_first_pass_now(true);
+""", """        let jobs = Jobs::new().with_first_pass_now(true);
+"""),
+    # A pass was shared when one walk opened, now read from its requests alone.
+    ("""            let before = stats.walks.load(Ordering::SeqCst);
+            admit.add_permits(2);
+""", """            admit.add_permits(2);
+"""),
+    ("""            let grouped = stats.walks.load(Ordering::SeqCst) > before;
+            assert_eq!(openings, if grouped { 1 } else { 2 }, "{calls:?}");
+""", """            assert!((1..=2).contains(&openings), "{calls:?}");
+            let grouped = openings == 1;
+"""),
+    # A hook that only another benchmark sets.
+    ("""        fold_trace: Option<Arc<FakeChain>>,
+        // Synchronize""", """        fold_trace: Option<Arc<FakeChain>>,
+        /// When each fold ended.
+        fold_ends: Option<Arc<Mutex<Vec<std::time::Instant>>>>,
+        // Synchronize"""),
+    ("""                    .push(format!("folded {}", self.indexer()));
+            }
+            Ok(result)
+""", """                    .push(format!("folded {}", self.indexer()));
+            }
+            if let Some(ends) = &self.fold_ends {
+                ends.lock().push(std::time::Instant::now());
+            }
+            Ok(result)
+"""),
+]
 
 
 def harness(ref):
@@ -58,6 +100,9 @@ def harness(ref):
         raise ValueError(f"{ref} lacks the expected harness attributes for {heads}")
 
     heads_section = section(index[start:], "#[tokio::test", heads, "    ")
+
+    for before, after in KNOWN_EDITS:
+        index = index.replace(before, after)
 
     # Normalize the known helper rename and the post-measurement assertion:
     # older writers required a new timestamp even on a valid idle pass.

@@ -82,6 +82,98 @@ tests:
           - {labels: '{alertname="CatalystIndexMirrorLagging",source="items"}', value: 1}
           - {labels: '{alertname="CatalystIndexMirrorStalled",source="items"}', value: 1}
 
+  - name: failing passes warn after twelve minutes without a completed one
+    interval: 1m
+    input_series:
+      # Published until minute 5, then every pass fails until minute 20.
+      - series: 'catalyst_index_passes_total{job="catalyst-index",instance="a",indexer="nft",network="matic",result="published"}'
+        values: '0+10x5 50x15 60+10x10'
+      - series: 'catalyst_index_passes_total{job="catalyst-index",instance="a",indexer="nft",network="matic",result="failed"}'
+        values: '0x5 2+2x14 30x11'
+      # A long catch-up with failures between its windows.
+      - series: 'catalyst_index_passes_total{job="catalyst-index",instance="a",indexer="sales",network="matic",result="paused"}'
+        values: '0+1x30'
+      - series: 'catalyst_index_passes_total{job="catalyst-index",instance="a",indexer="sales",network="matic",result="failed"}'
+        values: '0+1x30'
+      # The lease moved to an instance that publishes.
+      - series: 'catalyst_index_passes_total{job="catalyst-index",instance="a",indexer="mana",network="matic",result="failed"}'
+        values: '0+2x30'
+      - series: 'catalyst_index_passes_total{job="catalyst-index",instance="b",indexer="mana",network="matic",result="published"}'
+        values: '0+10x30'
+      # Waiting at its gate is not a failure.
+      - series: 'catalyst_index_passes_total{job="catalyst-index",instance="a",indexer="collections",network="matic",result="waiting"}'
+        values: '0+10x30'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="CatalystIndexPassesFailing",alertstate="firing"}'
+        eval_time: 15m
+        exp_samples: []
+      - expr: 'ALERTS{alertname="CatalystIndexPassesFailing",alertstate="firing"}'
+        eval_time: 18m
+        exp_samples:
+          - {labels: 'ALERTS{alertname="CatalystIndexPassesFailing",alertstate="firing",job="catalyst-index",indexer="nft",network="matic",team="operators",severity="warning"}', value: 1}
+      - expr: 'ALERTS{alertname="CatalystIndexPassesFailing"}'
+        eval_time: 23m
+        exp_samples: []
+
+  - name: one failure every five minutes warns as soon
+    interval: 1m
+    input_series:
+      # Fails from minute 5 on, after its last completed pass at minute 1.
+      - series: 'catalyst_index_passes_total{job="catalyst-index",instance="a",indexer="nft",network="matic",result="failed"}'
+        values: '0x4 1x4 2x4 3x4 4x4 5x4 6x4'
+      - series: 'catalyst_index_passes_total{job="catalyst-index",instance="a",indexer="nft",network="matic",result="published"}'
+        values: '0 1x40'
+    promql_expr_test:
+      - expr: 'count by (indexer) (ALERTS{alertname="CatalystIndexPassesFailing",alertstate="firing"})'
+        eval_time: 14m
+        exp_samples:
+          - {labels: '{indexer="nft"}', value: 1}
+      - expr: 'count_over_time(ALERTS{alertname="CatalystIndexPassesFailing",alertstate="firing"}[20m:1m])'
+        eval_time: 33m
+        exp_samples:
+          - {labels: '{alertname="CatalystIndexPassesFailing",alertstate="firing",job="catalyst-index",indexer="nft",network="matic",team="operators",severity="warning"}', value: 20}
+
+  - name: passes that take minutes to fail still warn
+    interval: 30s
+    input_series:
+      # One failure every 330 s: a solo gate at its total limit.
+      - series: 'catalyst_index_passes_total{job="catalyst-index",instance="a",indexer="collections",network="matic",result="failed"}'
+        values: '0x10 1x10 2x10 3x10 4x10 5x10 6x10 7x10 8x10'
+      # One failure every 630 s: a rentals fold at its statement timeout.
+      - series: 'catalyst_index_passes_total{job="catalyst-index",instance="a",indexer="rentals",network="ethereum",result="failed"}'
+        values: '0x20 1x20 2x20 3x20 4x20'
+      - series: 'catalyst_index_passes_total{job="catalyst-index",instance="a",indexer="rentals",network="ethereum",result="published"}'
+        values: '7x110'
+    promql_expr_test:
+      - expr: 'count by (indexer) (ALERTS{alertname="CatalystIndexPassesFailing",alertstate="firing"})'
+        eval_time: 25m
+        exp_samples:
+          - {labels: '{indexer="collections"}', value: 1}
+          - {labels: '{indexer="rentals"}', value: 1}
+      - expr: 'count by (indexer) (count_over_time(ALERTS{alertname="CatalystIndexPassesFailing",alertstate="firing"}[20m:1m]) == 20)'
+        eval_time: 45m
+        exp_samples:
+          - {labels: '{indexer="collections"}', value: 1}
+          - {labels: '{indexer="rentals"}', value: 1}
+
+  - name: a single failure among completed passes does not warn
+    interval: 30s
+    input_series:
+      # Publishes every 12 minutes and fails once, at minute 14.
+      - series: 'catalyst_index_passes_total{job="catalyst-index",instance="a",indexer="nft",network="matic",result="published"}'
+        values: '3x23 4x23 5x23 6x23 7x23'
+      - series: 'catalyst_index_passes_total{job="catalyst-index",instance="a",indexer="nft",network="matic",result="failed"}'
+        values: '0x27 1x92'
+      # Its first pass fails and the next publishes, then as above.
+      - series: 'catalyst_index_passes_total{job="catalyst-index",instance="a",indexer="sales",network="matic",result="failed"}'
+        values: '0x1 1x118'
+      - series: 'catalyst_index_passes_total{job="catalyst-index",instance="a",indexer="sales",network="matic",result="published"}'
+        values: '_ _ 0x1 1x23 2x23 3x23 4x23 5x19'
+    promql_expr_test:
+      - expr: 'count_over_time(ALERTS{alertname="CatalystIndexPassesFailing",alertstate="firing"}[1h:1m])'
+        eval_time: 1h
+        exp_samples: []
+
   - name: missing scrape target
     promql_expr_test:
       - expr: 'sum by (alertname,team) (ALERTS{alertstate="firing"})'

@@ -151,7 +151,7 @@ For `eth_getLogs`, transport errors and unclassified HTTP 504 or 524 gateway tim
 
 A wide range can exceed a gateway timeout, client timeout or response size limit. Untyped transport errors, including connection failures, follow the same narrowing policy as opaque refusals. The caller's request budget and a shared 120 s deadline bound each log range read. This allows a 60 s request timeout and one narrower retry. A successful single-block probe can supply that block if the deadline interrupts a later attempt. Without a successful probe, the deadline ends the read in error. For a finite request budget, the error carries any narrowed upper bound so the next pass can retry from the same starting block through that bound. If the deadline interrupts a single-block probe, the retry hint keeps the halved range. LAND transfer repair remembers that hint independently of the live walk while the first missing block stays the same. The 30 s repair limit expires before the 120 s log deadline. Before awaiting logs, the repair saves a halved range for the next attempt. A request-budget error replaces it with the reader's bound. Committing the repair clears it.
 
-Shop's chain-walk supervisor defers new attempts using a failed URL, including solo fallback after a grouped read. The hold lasts 2 seconds for availability failures, 5 for throttling and 30 for credentials. Each delayed attempt adds up to one second of jitter. A later failure can extend a hold. Existing work, other supervisors and independent RPC users continue. The carried budget and checkpoint survive the wait.
+Shop's chain-walk supervisor defers new attempts using a failed URL, including solo fallback after a grouped read. The hold lasts 2 seconds for availability failures, 5 for throttling and 30 for credentials. A delayed attempt then waits up to one more second, the same for all projections at one checkpoint, so they still walk together. One that has to walk alone draws its own. When a shared read or a close of a shared walk fails after the endpoint went on hold during it, its members walk together once more before they back off or go on alone, also if the hold has ended by then. A later failure can extend a hold. The index process keeps one set of holds: its supervisors, their gates, sales accounting and the creation reads before a Collections publication set them and wait for them. The LAND walk only waits. Sales accounting and LAND wait for the hold that stands when a pass is due, and then go on, so renewed holds delay them without stopping them. Creation reads wait within their 10 s limit. Work that has started continues. Reads that answer a request, the mirrors' block pin and the daily MANA prices neither wait nor set a hold. The carried budget and checkpoint survive the wait.
 
 **Loopback measurements (2026-12-12).** The `log_range_request_costs` test counts requests received by a local HTTP server on a 10,000-block `eth_getLogs` call. The control used the original reader on the same scripted replies. No provider cost or production failure frequency is inferred.
 
@@ -218,11 +218,36 @@ sum by (network, outcome) (increase(catalyst_index_walks_total[1d]))
 sum by (network) (increase(catalyst_index_walks_total[1d]))
 ```
 
+`catalyst_index_passes_total{indexer,network,result}` counts how each of those
+passes ended, once it has:
+
+| Result | How the pass ended |
+| --- | --- |
+| `published` | Published its fold |
+| `paused` | Stopped at its request budget, still behind |
+| `unpublished` | Without an error or a publication, such as a rewind, a held fold, a stop block or a quarantine |
+| `waiting` | At its gate, or on a held sales admission fence |
+| `regrouped` | Left a shared walk before its end, to walk next from its own position |
+| `fell_back` | A shared read failed, and it goes on alone |
+| `interrupted` | Its lease was lost, the process stopped, or its shared walk was cut short, as when another member loses its lease |
+| `failed` | An error, a deadline or a panic, which the log names |
+
+A repair that fails after the publication leaves its pass `published`, unless
+another owner has taken the projection: then the pass counts as `failed`. The
+`CatalystIndexPassesFailing` alert compares `failed` with `published`, `paused`
+and `unpublished`. The process exposes zero for these four when a pass starts.
+
 `catalyst_index_walk_dispatches_total{network}` counts the same dispatches, but
-a shared walk once. The average number of projections a walk serves is
+a shared walk once. The average number of projections a walk serves leaves out
+the members that left it. It is approximate while passes fail: a member that an
+error or a deadline ended still counts.
 
 ```promql
-sum by (network) (increase(catalyst_index_walks_total[1d]))
+(
+  sum by (network) (increase(catalyst_index_walks_total[1d]))
+  - (sum by (network) (increase(catalyst_index_passes_total{result=~"regrouped|fell_back"}[1d]))
+     or sum by (network) (increase(catalyst_index_walks_total[1d])) * 0)
+)
 / sum by (network) (increase(catalyst_index_walk_dispatches_total[1d]))
 ```
 
@@ -231,6 +256,33 @@ outside these counters. Only the sender counts an attempt when projections
 share a response. Each Shop follower increments
 `catalyst_index_shared_heads_total{indexer,network}` once per reused head
 observation. On Polygon this observation includes the finalized height.
+
+The closes of a shared walk read the heads once if their folds end within 50 ms
+of the first (`POST_FOLD_WAIT`). A slower fold reads them for itself. Five
+projections on a test chain that keeps moving, 30 walks and 150 closes per
+cell, with a loopback RPC and a local PostgreSQL
+(`benchmark_shared_advancing_heads`, 2026-12-30):
+
+| Wait | Closing reads, no logs | Closing reads, 22 logs a walk |
+| ---: | ---: | ---: |
+| 1 ms | 120 | 119 |
+| 5 ms | 90 | 82 |
+| 10 ms | 35 | 62 |
+| 25 ms | 30 | 30 |
+| 50 ms | 30 | 30 |
+
+The folds of one walk ended up to 32 ms apart. Folds over a full catalogue can
+be further apart. One read for each walk is expected, and only the closes that
+reuse it count. So this share is 1 when no close of a shared walk reads alone.
+Members that end without a closing read lower it too:
+
+```promql
+sum by (network) (increase(catalyst_index_shared_heads_total[1d]))
+/ (
+  sum by (network) (increase(catalyst_index_walks_total[1d]))
+  - sum by (network) (increase(catalyst_index_walk_dispatches_total[1d]))
+)
+```
 
 With timestamp sharing enabled,
 `catalyst_index_shared_timestamps_total{indexer,network,outcome}` counts

@@ -79,11 +79,9 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
         settings,
     ));
     market.spawn_index_jobs(&jobs, config.shop.shop_rentals_index_enabled);
-    let land = Arc::new(land_authz::LandAuthzState::new(
-        pool.clone(),
-        http,
-        land_settings(&config)?,
-    ));
+    let mut land = land_authz::LandAuthzState::new(pool.clone(), http, land_settings(&config)?);
+    land.rpc_holds = market.rpc_holds.clone();
+    let land = Arc::new(land);
     let rentals = Arc::new(shop::rentals::status::OwnershipChecks::new(market.clone()));
     land.spawn_jobs_with(&jobs, move || {
         let rentals = rentals.clone();

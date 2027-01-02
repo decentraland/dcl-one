@@ -14,7 +14,7 @@ type Observation = Result<Heads, Arc<str>>;
 
 #[derive(Default)]
 pub(in super::super) struct Batch {
-    idle_members: usize,
+    members: usize,
     max_wait: Duration,
     ready: tokio::sync::Notify,
     deadline: OnceLock<Instant>,
@@ -22,9 +22,9 @@ pub(in super::super) struct Batch {
 }
 
 impl Batch {
-    pub(in super::super) fn new(idle_members: usize, max_wait: Duration) -> Self {
+    pub(in super::super) fn new(members: usize, max_wait: Duration) -> Self {
         Self {
-            idle_members,
+            members,
             max_wait,
             ..Self::default()
         }
@@ -34,7 +34,7 @@ impl Batch {
         let mut pending = self.pending.lock().expect("post-fold batch lock");
         if let Some(sender) = pending.as_ref().and_then(broadcast::WeakSender::upgrade) {
             let receiver = sender.subscribe();
-            if sender.receiver_count() + 1 == self.idle_members {
+            if sender.receiver_count() + 1 == self.members {
                 self.ready.notify_one();
             }
             return Err(receiver);
@@ -88,7 +88,7 @@ mod tests {
     use std::cell::Cell;
 
     #[tokio::test(start_paused = true)]
-    async fn idle_peers_dispatch_as_soon_as_ready_and_a_missing_peer_has_one_deadline() {
+    async fn peers_dispatch_as_soon_as_ready_and_a_missing_peer_has_one_deadline() {
         let start = Instant::now();
         let batch = Batch::new(2, Duration::from_millis(1));
         let (a, b) = tokio::join!(

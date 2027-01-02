@@ -22,7 +22,9 @@ python3 tooling/index-runtime-perf.py --check-baseline-ref "$BASELINE"
 ```
 
 The check compares the committed loopback provider, replay setup, SQL
-counter, timing and supervisor benchmark code. The previous writer must
+counter, timing and supervisor benchmark code. It accepts a few edits that
+left the measured work unchanged, each by its exact text, and refuses any
+other difference. The previous writer must
 include both supervisor benchmarks introduced on the runtime branch.
 A release predating them can still run the separate writer handoff check.
 For a performance comparison with an older writer, first port the same
@@ -102,7 +104,7 @@ limit applies independently to each workload that produces it.
 
 Use successive paired rounds for confirmation. Ten direct samples make
 the direct p95 the maximum sample. Shared head timing depends on scheduling
-and the one-millisecond wait. Background SQL activity and statistics eviction
+and the post-fold wait. Background SQL activity and statistics eviction
 can skew the database counters. Review these measurements alongside the
 leased supervisor results before changing a production setting.
 

@@ -11031,6 +11031,88 @@ async fn each_sales_operation_starts_the_same_dispatcher_as_trade_listings() {
     }
 }
 
+/// An endpoint that refused one reader gets no request from any other until
+/// its hold is over: the supervisors, their gates and sales accounting share
+/// one process's holds.
+#[tokio::test]
+async fn a_hold_keeps_every_index_job_off_its_endpoint() {
+    use crate::jobs::{Jobs, LeaseSettings};
+    use crate::market::chain_jobs;
+
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let sent = Arc::new(AtomicUsize::new(0));
+    let counter = sent.clone();
+    let app = Router::new().fallback(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+        async { StatusCode::TOO_MANY_REQUESTS }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut settings = index_settings(100, 1000);
+    settings.sales_enabled = true;
+    settings.collections_enabled = true;
+    let state = state_over(db.pool.clone(), &url, settings, false);
+    for job in ["sales-index", "collections-index"] {
+        let gate = chain_jobs::projections(&state, ChainNet::Matic, None)
+            .into_iter()
+            .find(|p| p.lease.starts_with(job))
+            .and_then(|p| p.gate)
+            .unwrap();
+        let started = tokio::time::Instant::now();
+        assert!(gate().await.is_err(), "{job}");
+        assert!(state.rpc_holds.set_since(&url, started), "{job}");
+    }
+    let refused = sent.load(Ordering::SeqCst);
+    let jobs =
+        Jobs::with_leases(db.pool.clone(), LeaseSettings::default()).with_first_pass_now(true);
+    chain_jobs::spawn_jobs(&state, &jobs, None);
+    let passes = |name: &str| {
+        let ops = jobs.group_reports();
+        ops.iter().find(|op| op.name == name).unwrap().passes
+    };
+    let waiting = || {
+        let supervisors: Vec<_> = jobs
+            .report()
+            .into_iter()
+            .filter(|j| j.name.starts_with("chain-walk-"))
+            .collect();
+        supervisors.len() == 2
+            && supervisors.iter().all(|j| {
+                let progress = j.progress.as_deref().unwrap_or_default();
+                progress.contains("waiting for the RPC endpoint to recover")
+            })
+    };
+    let hold = state.rpc_holds.until(&url).expect("the hold stands");
+    while !waiting() || passes("trade-listing-legs") == 0 {
+        assert!(tokio::time::Instant::now() < hold, "{:?}", jobs.report());
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep_until(hold - std::time::Duration::from_millis(200)).await;
+    assert_eq!(passes("sales-accounting-matic"), 0);
+    assert_eq!(
+        sent.load(Ordering::SeqCst),
+        refused,
+        "a request in the hold"
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while sent.load(Ordering::SeqCst) == refused || passes("sales-accounting-matic") == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the readers go on after the hold");
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(5))
+            .await
+            .is_empty()
+    );
+    server.abort();
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn coupon_group_keeps_the_import_writer_gate() {
     let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
@@ -12683,6 +12765,8 @@ mod supervisor {
     struct Hooked {
         /// Interleave successful folds and publications with physical RPCs.
         fold_trace: Option<Arc<FakeChain>>,
+        /// When each fold ended.
+        fold_ends: Option<Arc<Mutex<Vec<std::time::Instant>>>>,
         // Synchronize publication of the pair before their next scheduled pass.
         published_pair: Option<Arc<tokio::sync::Barrier>>,
         pending_repair: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -12823,6 +12907,9 @@ mod supervisor {
                     .lock()
                     .push(format!("folded {}", self.indexer()));
             }
+            if let Some(ends) = &self.fold_ends {
+                ends.lock().push(std::time::Instant::now());
+            }
             Ok(result)
         }
         async fn publish(
@@ -12923,8 +13010,7 @@ mod supervisor {
             settings: st.settings.market.indexes.clone(),
             projections,
             member_deadline: Duration::from_secs(60),
-            post_fold_wait: Duration::from_millis(1),
-            stats: Arc::default(),
+            post_fold_wait: chain_jobs::POST_FOLD_WAIT,
             shadow: None,
             portal: test_portal(),
         }
@@ -13119,10 +13205,9 @@ mod supervisor {
         let mut sup = network_config(&st, net, projections);
         if check_repair_and_failure {
             // Give the database time to schedule both owner checks even on busy CI.
-            // The benchmark keeps the production one-millisecond window.
+            // The benchmark keeps the production window.
             sup.post_fold_wait = Duration::from_secs(5);
         }
-        let stats = sup.stats.clone();
         let jobs = Jobs::new().with_first_pass_now(true);
         chain_jobs::spawn(&jobs, sup);
         let await_admission = || async {
@@ -13154,14 +13239,13 @@ mod supervisor {
         let mut shared = 0;
         for _ in 0..passes {
             chain.calls.lock().clear();
-            let before = stats.walks.load(Ordering::SeqCst);
             admit.add_permits(2);
             await_admission().await;
             let calls = std::mem::take(&mut *chain.calls.lock());
             let count = |tag: &str| calls.iter().filter(|call| call.as_str() == tag).count();
             let openings = count("chain id");
-            let grouped = stats.walks.load(Ordering::SeqCst) > before;
-            assert_eq!(openings, if grouped { 1 } else { 2 }, "{calls:?}");
+            assert!((1..=2).contains(&openings), "{calls:?}");
+            let grouped = openings == 1;
             shared += usize::from(grouped);
             assert!(
                 !calls.iter().any(|tag| tag.starts_with("logs")),
@@ -14361,72 +14445,196 @@ mod supervisor {
         })
     }
 
-    /// The supervisor counts each walk once per projection: alone while
-    /// neither has a recorded position, then shared as often as walks ran.
-    #[test]
-    fn walks_are_counted_by_whether_they_had_a_companion() {
-        let registry = dcl_metrics::Registry::new(&[chain_walk::FAMILIES]).unwrap();
-        let recorder = registry
-            .builder(dcl_metrics::PrometheusBuilder::new())
-            .unwrap()
-            .build_recorder();
-        let handle = recorder.handle();
-        let counted = |indexer: &str, outcome: &str| {
-            let series = format!(
-                "catalyst_index_walks_total{{indexer=\"{indexer}\",network=\"matic\",outcome=\"{outcome}\"}} "
-            );
-            handle
-                .render()
-                .lines()
-                .find_map(|l| l.strip_prefix(&series).map(|n| n.parse::<usize>().unwrap()))
+    /// The closing head reads of five projections whose chain keeps moving,
+    /// for a range of waits. The spread is the time from the first fold of a
+    /// walk to its last.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "measures the closing head reads of advancing walks on scratch PostgreSQL"]
+    async fn benchmark_shared_advancing_heads() {
+        for busy in [false, true] {
+            for wait in [0, 1, 2, 5, 10, 25, 50] {
+                measure_advancing_heads(Duration::from_millis(wait), busy).await;
+            }
+        }
+    }
+
+    /// Five projections walking together from 0 over `chain`, a pass every
+    /// 150 ms, with the end of each fold.
+    async fn five(
+        db: &ScratchDb,
+        chain: &Arc<FakeChain>,
+        wait: Duration,
+    ) -> (Jobs, Arc<Mutex<Vec<std::time::Instant>>>) {
+        let c1 = "0x00000000000000000000000000000000000000c1";
+        let urn = "urn:decentraland:matic:collections-v2:0xc1";
+        seed_collection(&db.pool, "matic", c1, 10, urn, "Pirates").await;
+        chain.finalized_lag.store(2, Ordering::SeqCst);
+        let url = serve(chain.clone()).await;
+        let st = state_over(db.pool.clone(), &url, walk_settings(), false);
+        let net = ChainNet::Matic;
+        let makes: [(&str, MakeIndex); 3] = [
+            ("mana-transfers-index", mana(net)),
+            (
+                "trade-events-index",
+                Arc::new(move || Arc::new(TradeEventsIndex { net, chain_id: 137 })),
+            ),
+            (
+                "committee-index",
+                Arc::new(|| Arc::new(super::super::committee_index::POLYGON)),
+            ),
+        ];
+        let mut projections = nft_and_sales(&url);
+        projections.extend(makes.map(|(job, make)| projection(job, net, &url, make)));
+        let folds = Arc::new(Mutex::new(Vec::new()));
+        for p in &mut projections {
+            let (make, trace, folds) = (p.make.clone(), chain.clone(), folds.clone());
+            p.cfg = PeriodicCfg::every(Duration::from_millis(150))
+                .with_error_backoff(Duration::from_millis(400));
+            p.make = Arc::new(move || {
+                Arc::new(Hooked {
+                    inner: Some(make()),
+                    fold_trace: Some(trace.clone()),
+                    fold_ends: Some(folds.clone()),
+                    ..Hooked::default()
+                })
+            });
+        }
+        let mut sup = network_config(&st, net, projections);
+        sup.post_fold_wait = wait;
+        let jobs = Jobs::new().with_first_pass_now(true);
+        chain_jobs::spawn(&jobs, sup);
+        // Each has published several times, so they walk together.
+        eventually("the five walk together", || async {
+            tagged(chain, "published ") >= 20
+        })
+        .await;
+        (jobs, folds)
+    }
+
+    fn tagged(chain: &FakeChain, tag: &str) -> usize {
+        let calls = chain.calls.lock();
+        calls.iter().filter(|t| t.starts_with(tag)).count()
+    }
+
+    async fn measure_advancing_heads(wait: Duration, busy: bool) {
+        let db = ScratchDb::create()
+            .await
+            .expect("set CATALYST_TEST_DATABASE_URL");
+        let c1 = "0x00000000000000000000000000000000000000c1";
+        let chain = FakeChain::new(1_000, vec![], 1_000_000, 10_000);
+        let (jobs, folds) = five(&db, &chain, wait).await;
+        let members = 5;
+        let mut passes = 0;
+        let (mut closing, mut spreads) = (Vec::new(), Vec::new());
+        let started = std::time::Instant::now();
+        for step in 0..30u64 {
+            let block = 1_003 + 3 * step;
+            if busy {
+                let token = v2_token(0, step + 1);
+                let mut logs = vec![
+                    sales_index::tests::issue_log(c1, CARL, token, 0, CARL, block, 0),
+                    transfer(c1, ZERO, CARL, token, block, 1),
+                ];
+                logs.extend((2..22).map(|i| {
+                    let mut log = mana_at(block, i);
+                    log.log_index = format!("0x{i:x}");
+                    log
+                }));
+                chain.logs.lock().extend(logs.iter().map(log_json));
+            }
+            chain.calls.lock().clear();
+            folds.lock().clear();
+            *chain.head.lock() = block + 2;
+            eventually("the five published", || async {
+                tagged(&chain, "logs") > 0 && tagged(&chain, "published ") >= members
+            })
+            .await;
+            let calls = std::mem::take(&mut *chain.calls.lock());
+            let count = |tag: &str| calls.iter().filter(|t| *t == tag).count();
+            let folds = std::mem::take(&mut *folds.lock());
+            // Count the steps that one shared walk served whole.
+            if count("chain id") == 1 && folds.len() == members {
+                passes += 1;
+                closing.push(count("head") - 1);
+                let (first, last) = (folds.iter().min(), folds.iter().max());
+                spreads.push(*last.unwrap() - *first.unwrap());
+            }
+        }
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        db.drop().await;
+        spreads.sort_unstable();
+        let reads: usize = closing.iter().sum();
+        println!(
+            "busy={busy} wait={wait:?} shared_walks={passes} closes={} closing_head_reads={reads} alone_would_be={} spread_p50={:?} spread_p95={:?} spread_max={:?} elapsed={:?}",
+            passes * members,
+            passes * members,
+            spreads.get(spreads.len() / 2),
+            spreads.get(spreads.len() * 95 / 100),
+            spreads.last(),
+            started.elapsed(),
+        );
+    }
+
+    /// The supervisor counts each walk once per projection as it starts
+    /// (alone while neither has a recorded position, then shared as often as
+    /// walks ran) and its pass once as it ends, whatever its result.
+    #[tokio::test]
+    async fn each_walk_is_counted_by_its_companions_and_its_pass_by_its_result() {
+        let (_recording, counts) = counting();
+        let Some(db) = ScratchDb::create().await else {
+            return;
         };
-        dcl_metrics::with_local_recorder(&recorder, || {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(async {
-                    let Some(db) = ScratchDb::create().await else {
-                        return;
-                    };
-                    let s = Deployments::mainnet(ChainNet::Matic).start;
-                    let chain = FakeChain::new(s + 500, vec![], 1_000_000, 100);
-                    chain.finalized_lag.store(2, Ordering::SeqCst);
-                    let url = serve(chain.clone()).await;
-                    let st =
-                        state_over(db.pool.clone(), &url, index_settings(100, 1_000_000), false);
-                    let jobs = Jobs::new().with_first_pass_now(true);
-                    let sup = network_config(&st, ChainNet::Matic, nft_and_sales(&url));
-                    let stats = sup.stats.clone();
-                    chain_jobs::spawn_with(&jobs, sup, None);
-                    eventually("nft and sales walk together", || async {
-                        stats.walks.load(Ordering::SeqCst) > 1
-                    })
-                    .await;
-                    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
-                    let walks = stats.walks.load(Ordering::SeqCst);
-                    for indexer in [INDEXER_NFT, INDEXER_SALES] {
-                        let shared = counted(indexer, "shared").unwrap_or_default();
-                        assert_eq!(shared, walks, "{}", handle.render());
-                        assert_eq!(counted(indexer, "unplaced"), Some(1), "{}", handle.render());
-                    }
-                    let total = |family: &str, skip: &str| -> usize {
-                        handle
-                            .render()
-                            .lines()
-                            .filter(|l| l.starts_with(family) && !l.contains(skip))
-                            .map(|l| l.rsplit(' ').next().unwrap().parse::<usize>().unwrap())
-                            .sum()
-                    };
-                    assert_eq!(
-                        total("catalyst_index_walk_dispatches_total{", "none"),
-                        walks + total("catalyst_index_walks_total{", "outcome=\"shared\""),
-                        "{}",
-                        handle.render()
-                    );
-                    db.drop().await;
-                });
-        });
+        let s = Deployments::mainnet(ChainNet::Matic).start;
+        let chain = FakeChain::new(s + 500, vec![], 1_000_000, 100);
+        chain.finalized_lag.store(2, Ordering::SeqCst);
+        let url = serve(chain.clone()).await;
+        let st = state_over(db.pool.clone(), &url, index_settings(100, 1_000_000), false);
+        let jobs = Jobs::new().with_first_pass_now(true);
+        let sup = network_config(&st, ChainNet::Matic, nft_and_sales(&url));
+        chain_jobs::spawn_with(&jobs, sup, None);
+        eventually("nft and sales walk together", || async {
+            counts.shared(INDEXER_NFT) > 2
+        })
+        .await;
+        // `CatalystIndexPassesFailing` misses a count its series starts with.
+        let scrape = counts.0.render();
+        for result in ["failed", "published", "paused", "unpublished"] {
+            let series = format!(
+                "catalyst_index_passes_total{{indexer=\"{INDEXER_NFT}\",network=\"matic\",result=\"{result}\"}} "
+            );
+            assert!(scrape.contains(&series), "no {result} series: {scrape}");
+        }
+        assert_eq!(counts.passes(INDEXER_NFT, "failed"), 0, "{scrape}");
+        chain.fail_chain_id.store(true, Ordering::SeqCst);
+        eventually("both fail and back off", || async {
+            [INDEXER_NFT, INDEXER_SALES]
+                .iter()
+                .all(|i| counts.passes(i, "failed") > 1)
+        })
+        .await;
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        let walks = counts.shared(INDEXER_NFT);
+        assert_eq!(counts.shared(INDEXER_SALES), walks, "{}", counts.0.render());
+        let all = |family: &str, indexer: &str| counts.total(family, &[("indexer", indexer)]);
+        let mut alone = 0;
+        for indexer in [INDEXER_NFT, INDEXER_SALES] {
+            assert!(counts.passes(indexer, "published") > 1);
+            let started = all("catalyst_index_walks_total", indexer);
+            alone += started - walks;
+            assert_eq!(
+                all("catalyst_index_passes_total", indexer),
+                started,
+                "every walk ended once: {}",
+                counts.0.render()
+            );
+        }
+        assert_eq!(
+            counts.total("catalyst_index_walk_dispatches_total", &[]),
+            walks + alone,
+            "{}",
+            counts.0.render()
+        );
+        db.drop().await;
     }
 
     /// A shared walk loses sales' lease alone while sales waits in its
@@ -14490,8 +14698,8 @@ mod supervisor {
             p.cfg = PeriodicCfg::every(Duration::from_secs(1))
                 .with_error_backoff(Duration::from_millis(400));
         }
+        let (_recording, counts) = counting();
         let sup = network_config(&st, ChainNet::Matic, projections);
-        let stats = sup.stats.clone();
         chain_jobs::spawn_with(&first, sup, Some(leases));
         for indexer in [INDEXER_NFT, INDEXER_SALES] {
             eventually("each walked alone to the head", || async {
@@ -14499,9 +14707,9 @@ mod supervisor {
             })
             .await;
         }
-        let walks = stats.walks.load(Ordering::SeqCst);
-        eventually("nft and sales walk together", || async {
-            stats.walks.load(Ordering::SeqCst) > walks
+        let walks = counts.shared(INDEXER_SALES);
+        eventually("nft and sales walked together", || async {
+            counts.shared(INDEXER_SALES) > walks + 1
         })
         .await;
         let before = cursor(&db.pool, INDEXER_SALES, ChainNet::Matic)
@@ -14530,6 +14738,10 @@ mod supervisor {
             "nft committed the window first"
         );
         lose_lease(&db.pool, "sales-index-matic").await;
+        eventually("the walk ends for both", || async {
+            [INDEXER_NFT, INDEXER_SALES].map(|i| counts.passes(i, "interrupted")) == [1, 1]
+        })
+        .await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(
             last_block(&db.pool, INDEXER_SALES).await,
@@ -14702,7 +14914,7 @@ mod supervisor {
         }
         let mut sup = network_config(&st, ChainNet::Matic, projections);
         sup.member_deadline = Duration::from_millis(300);
-        let stats = sup.stats.clone();
+        let (_recording, counts) = counting();
         let jobs = Jobs::new().with_first_pass_now(true);
         chain_jobs::spawn(&jobs, sup);
         for indexer in [INDEXER_NFT, INDEXER_SALES] {
@@ -14718,18 +14930,25 @@ mod supervisor {
                 .and_then(|j| j.progress)
                 .is_some_and(|p| p.contains("sales-index-matic: walking together"))
         };
-        let mut recovered = 0;
-        for round in 1u64..=8 {
+        // A round in which sales walks its window alone cuts no commit, so go
+        // on until one was lost and one landed.
+        let (mut recovered, mut round) = (0, 0);
+        while recovered < 2 {
+            assert!(
+                round < 30,
+                "sales kept walking its windows alone: {recovered} of 2 commits were cut"
+            );
+            round += 1;
             let landed = recovered == 1;
-            let walks = stats.walks.load(Ordering::SeqCst);
-            eventually("nft and sales walk together again", || async {
-                stats.walks.load(Ordering::SeqCst) > walks
+            let walks = counts.shared(INDEXER_SALES);
+            eventually("nft and sales walked together again", || async {
+                counts.shared(INDEXER_SALES) > walks + 1
             })
             .await;
             let start = last_block(&db.pool, INDEXER_SALES).await;
             let sales = sale_events(&db.pool).await;
             let entered = hooks.write_entered.load(Ordering::SeqCst);
-            let cut_short = stats.cut_short.load(Ordering::SeqCst);
+            let failed = counts.passes(INDEXER_SALES, "failed");
             let flag = if landed {
                 &hooks.commit_armed
             } else {
@@ -14751,10 +14970,10 @@ mod supervisor {
             .await;
             // The cut is counted before the progress leaves the shared walk.
             eventually("the supervisor took sales' commit as cut short", || async {
-                !sales_walks_together() || stats.cut_short.load(Ordering::SeqCst) > cut_short
+                !sales_walks_together() || counts.passes(INDEXER_SALES, "failed") > failed
             })
             .await;
-            let cut = stats.cut_short.load(Ordering::SeqCst) > cut_short;
+            let cut = counts.passes(INDEXER_SALES, "failed") > failed;
             if !cut {
                 // Sales walks this window alone: nothing to recover from.
             } else if landed {
@@ -14792,11 +15011,7 @@ mod supervisor {
             let gate = gate.as_ref().unwrap();
             gate.forget_permits(gate.available_permits());
             recovered += usize::from(cut);
-            if recovered == 2 {
-                break;
-            }
         }
-        assert_eq!(recovered, 2, "sales kept walking its windows alone");
         assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
         db.drop().await;
     }
@@ -15727,7 +15942,7 @@ mod supervisor {
         let budgets: Vec<_> = ends
             .iter()
             .map(|(slot, end)| match end {
-                chain_group::MemberEnd::Fallback { budget } => (*slot, *budget),
+                chain_group::MemberEnd::Fallback { budget, .. } => (*slot, *budget),
                 _ => panic!("member {slot} did not fall back"),
             })
             .collect();
@@ -16215,7 +16430,7 @@ mod supervisor {
                 paced("mana-transfers-index", a),
             ],
         );
-        let stats = sup.stats.clone();
+        let (_recording, counts) = counting();
         let jobs = Jobs::new().with_first_pass_now(true);
         chain_jobs::spawn(&jobs, sup);
         let (mana, committee) = (chain_walk::INDEXER_MANA, chain_walk::INDEXER_COMMITTEE);
@@ -16270,10 +16485,8 @@ mod supervisor {
         // 90, wait: until then, no shared walk starts.
         from.store(90, Ordering::SeqCst);
         a_answer.store(true, Ordering::SeqCst);
-        let (walks, mixed) = (
-            stats.walks.load(Ordering::SeqCst),
-            chain.watched.load(Ordering::SeqCst),
-        );
+        let shared = || counts.shared(mana) + counts.shared(committee);
+        let (walks, mixed) = (shared(), chain.watched.load(Ordering::SeqCst));
         gate.add_permits(2);
         eventually(
             "A's and C's hints after their pause at 90 are held",
@@ -16288,7 +16501,7 @@ mod supervisor {
             );
         }
         assert_eq!(
-            stats.walks.load(Ordering::SeqCst),
+            shared(),
             walks,
             "A walked alone and C had no companion: no shared walk started"
         );
@@ -17105,8 +17318,8 @@ mod supervisor {
     /// together once their closes are let out.
     struct Paired {
         chain: Arc<FakeChain>,
+        outages: Outages,
         jobs: Jobs,
-        stats: Arc<chain_jobs::SharedStats>,
         fold_gate: Arc<tokio::sync::Semaphore>,
         fold_armed: Arc<std::sync::atomic::AtomicBool>,
         folding: Arc<AtomicUsize>,
@@ -17119,7 +17332,8 @@ mod supervisor {
     ) -> Paired {
         let chain = FakeChain::new(1_000, logs, 10_000, 1_000);
         chain.finalized_lag.store(2, Ordering::SeqCst);
-        let url = serve(chain.clone()).await;
+        let outages = Outages::default();
+        let url = serve_through(outages.clone(), chain.clone()).await;
         let settings = IndexSettings {
             window_blocks: 100,
             requests_per_pass: 100,
@@ -17134,12 +17348,14 @@ mod supervisor {
         let hooked = |inner: Arc<dyn ChainIndex>| -> MakeIndex {
             let (fold_gate, fold_armed, folding) =
                 (fold_gate.clone(), fold_armed.clone(), folding.clone());
+            let trace = chain.clone();
             Arc::new(move || {
                 Arc::new(Hooked {
                     inner: Some(inner.clone()),
                     armed_fold_gate: Some(fold_gate.clone()),
                     armed: fold_armed.clone(),
                     entered: folding.clone(),
+                    fold_trace: Some(trace.clone()),
                     ..Hooked::default()
                 }) as Arc<dyn ChainIndex>
             })
@@ -17169,7 +17385,8 @@ mod supervisor {
             ],
         );
         sup.member_deadline = deadline;
-        let stats = sup.stats.clone();
+        // Long enough for both closes to share their read on a busy machine.
+        sup.post_fold_wait = deadline / 10;
         let jobs = Jobs::new().with_first_pass_now(true);
         chain_jobs::spawn(&jobs, sup);
         for indexer in [INDEXER_TRADE_EVENTS, chain_walk::INDEXER_MANA] {
@@ -17181,8 +17398,8 @@ mod supervisor {
         }
         Paired {
             chain,
+            outages,
             jobs,
-            stats,
             fold_gate,
             fold_armed,
             folding,
@@ -17202,6 +17419,278 @@ mod supervisor {
             meanwhile(&self.chain);
             self.fold_armed.store(false, Ordering::SeqCst);
             self.fold_gate.add_permits(2);
+        }
+    }
+
+    /// The market's counters on this thread, for as long as the guard lives.
+    fn counting() -> (dcl_metrics::LocalRecorderGuard<'static>, Counts) {
+        let recorder: &'static dcl_metrics::PrometheusRecorder = Box::leak(Box::new(
+            dcl_metrics::Registry::new(&[chain_walk::FAMILIES])
+                .unwrap()
+                .builder(dcl_metrics::PrometheusBuilder::new())
+                .unwrap()
+                .build_recorder(),
+        ));
+        (
+            dcl_metrics::set_default_local_recorder(recorder),
+            Counts(recorder.handle()),
+        )
+    }
+
+    struct Counts(dcl_metrics::PrometheusHandle);
+
+    impl Counts {
+        /// The sum of the series of `family` that carry each of `labels`.
+        fn total(&self, family: &str, labels: &[(&str, &str)]) -> usize {
+            self.0
+                .render()
+                .lines()
+                .filter(|l| l.strip_prefix(family).is_some_and(|l| l.starts_with('{')))
+                .filter(|l| {
+                    labels
+                        .iter()
+                        .all(|(k, v)| l.contains(&format!("{k}=\"{v}\"")))
+                })
+                .map(|l| l.rsplit(' ').next().unwrap().parse::<usize>().unwrap())
+                .sum()
+        }
+
+        /// The shared walks `indexer` started in. A walk is over once the
+        /// next one of the same projection starts.
+        fn shared(&self, indexer: &str) -> usize {
+            self.total(
+                "catalyst_index_walks_total",
+                &[("indexer", indexer), ("outcome", "shared")],
+            )
+        }
+
+        fn passes(&self, indexer: &str, result: &str) -> usize {
+            self.total(
+                "catalyst_index_passes_total",
+                &[("indexer", indexer), ("result", result)],
+            )
+        }
+    }
+
+    /// From the next walk on, `failing` requests whose [`call_tag`] is `like`,
+    /// or a `like` with more after it, get HTTP 503 once `answered` succeeded.
+    /// With a `lag` they are answered that much later instead.
+    struct Outage {
+        like: &'static str,
+        answered: usize,
+        failing: usize,
+        lag: Option<Duration>,
+        walking: bool,
+    }
+
+    impl Outage {
+        fn new(like: &'static str, answered: usize, failing: usize) -> Self {
+            Self {
+                like,
+                answered,
+                failing,
+                lag: None,
+                walking: false,
+            }
+        }
+
+        fn meets(&mut self, tag: &str) -> bool {
+            self.walking |= tag == "chain id";
+            let alike = |rest: &str| rest.is_empty() || rest.starts_with(' ');
+            if !self.walking || self.failing == 0 || !tag.strip_prefix(self.like).is_some_and(alike)
+            {
+                return false;
+            }
+            if self.answered > 0 {
+                self.answered -= 1;
+                return false;
+            }
+            self.failing -= 1;
+            true
+        }
+    }
+
+    type Outages = Arc<Mutex<Vec<Outage>>>;
+
+    /// [`serve`], with `outages` between the caller and the chain.
+    async fn serve_through(outages: Outages, chain: Arc<FakeChain>) -> String {
+        let app = Router::new()
+            .route("/", post(failing_rpc))
+            .with_state((outages, chain));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}/")
+    }
+
+    async fn failing_rpc(
+        State((outages, chain)): State<(Outages, Arc<FakeChain>)>,
+        headers: axum::http::HeaderMap,
+        body: axum::Json<Value>,
+    ) -> axum::response::Response {
+        if body.is_object() {
+            let tag = call_tag(&body);
+            let met = |o: &mut Outage| o.meets(&tag).then_some(o.lag);
+            // Each one sees every request.
+            let met: Vec<_> = outages.lock().iter_mut().filter_map(met).collect();
+            match met.first() {
+                Some(Some(lag)) => tokio::time::sleep(*lag).await,
+                Some(None) => {
+                    chain.calls.lock().push(tag);
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                None => {}
+            }
+        }
+        rpc(State(chain), headers, body).await
+    }
+
+    const PAIR: [&str; 2] = [INDEXER_TRADE_EVENTS, chain_walk::INDEXER_MANA];
+
+    /// The pair stands at 998 when the head moves to 1,100 and its next
+    /// shared walk meets `outages`. Returns the requests from that walk until
+    /// both published at 1,098, failed ones included, and the counts.
+    async fn recovery(outages: Vec<Outage>) -> Option<(Vec<String>, Counts)> {
+        let db = ScratchDb::create().await?;
+        let (_recording, counts) = counting();
+        let p = paired(&db, vec![], Duration::from_secs(60)).await;
+        p.between_turns(|chain| {
+            chain.calls.lock().clear();
+            *chain.head.lock() = 1_100;
+            *p.outages.lock() = outages;
+        })
+        .await;
+        for indexer in PAIR {
+            eventually("each published at 1,098", || async {
+                last_block(&db.pool, indexer).await == 1_098
+                    && published(&db.pool, indexer, ChainNet::Matic).await
+            })
+            .await;
+            // The trace is written after the commit, and a stop can cut it.
+            let line = format!("published {indexer}");
+            eventually("its publication traced", || async {
+                let calls = p.chain.calls.lock();
+                let walk = calls.iter().position(|t| t == "chain id");
+                walk.is_some_and(|walk| calls[walk..].contains(&line))
+            })
+            .await;
+        }
+        assert!(p.jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        let mut calls = std::mem::take(&mut *p.chain.calls.lock());
+        let unmet = p.outages.lock().iter().any(|o| o.failing > 0);
+        assert!(!unmet, "an outage was not met: {calls:?}");
+        calls.drain(..calls.iter().position(|t| t == "chain id").unwrap());
+        let last = PAIR.map(|i| {
+            let published = format!("published {i}");
+            calls.iter().position(|t| *t == published).unwrap()
+        });
+        calls.truncate(last[0].max(last[1]));
+        calls.retain(|t| !t.starts_with("folded ") && !t.starts_with("published "));
+        println!("{} requests {calls:?}", calls.len());
+        db.drop().await;
+        Some((calls, counts))
+    }
+
+    /// The number of requests that open a walk.
+    fn walks(calls: &[String]) -> usize {
+        calls.iter().filter(|t| *t == "chain id").count()
+    }
+
+    /// The members of a shared walk whose window read met a failed endpoint
+    /// walk together again after the hold.
+    #[tokio::test]
+    async fn a_failed_shared_window_is_read_again_by_the_group() {
+        let Some((calls, counts)) = recovery(vec![Outage::new("logs", 0, 1)]).await else {
+            return;
+        };
+        assert_eq!(walks(&calls), 2, "{calls:?}");
+        for indexer in PAIR {
+            assert_eq!(counts.passes(indexer, "regrouped"), 1);
+            assert_eq!(counts.passes(indexer, "fell_back"), 0);
+            assert_eq!(counts.passes(indexer, "failed"), 0);
+        }
+    }
+
+    /// The same when the endpoint fails before the walk has opened.
+    #[tokio::test]
+    async fn a_shared_walk_that_could_not_open_is_opened_again_by_the_group() {
+        let Some((calls, counts)) = recovery(vec![Outage::new("chain id", 0, 2)]).await else {
+            return;
+        };
+        // The refused read, its repeat, and the one shared walk.
+        assert_eq!(walks(&calls), 3, "{calls:?}");
+        for indexer in PAIR {
+            assert_eq!(counts.passes(indexer, "failed"), 1);
+            assert_eq!(counts.passes(indexer, "fell_back"), 0);
+        }
+    }
+
+    /// The closes of a shared walk that advanced use one head read, sent
+    /// after both folds.
+    #[tokio::test]
+    async fn an_advancing_group_reads_the_heads_once_after_its_folds() {
+        let Some((calls, _)) = recovery(vec![]).await else {
+            return;
+        };
+        let count = |tag: &str| calls.iter().filter(|t| *t == tag).count();
+        assert_eq!(walks(&calls), 1, "{calls:?}");
+        assert_eq!((count("head"), count("finalized")), (2, 2), "{calls:?}");
+    }
+
+    /// The same when the endpoint fails their closes: the folds are kept.
+    #[tokio::test]
+    async fn closes_that_met_a_failed_endpoint_are_retried_by_the_group() {
+        let Some((calls, counts)) = recovery(vec![Outage::new("head", 1, 1)]).await else {
+            return;
+        };
+        assert_eq!(walks(&calls), 2, "{calls:?}");
+        let retry = calls.iter().rposition(|t| t == "chain id").unwrap();
+        let read = calls[retry..].iter().any(|t| t.starts_with("logs"));
+        assert!(!read, "the window was folded already: {calls:?}");
+        for indexer in PAIR {
+            assert_eq!(counts.passes(indexer, "failed"), 1);
+        }
+    }
+
+    /// Polygon's finalized read is still open when the head read beside it
+    /// fails, and answers after the endpoint's hold of two seconds has ended.
+    async fn outlasts_the_hold(answered: usize, failing: usize) {
+        let mut finalized = Outage::new("finalized", answered, failing);
+        finalized.lag = Some(Duration::from_secs(3));
+        let outages = vec![Outage::new("head", answered, failing), finalized];
+        let Some((calls, counts)) = recovery(outages).await else {
+            return;
+        };
+        assert_eq!(walks(&calls), 2, "{calls:?}");
+        for indexer in PAIR {
+            assert_eq!(counts.passes(indexer, "failed"), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_opening_that_outlasts_the_hold_is_retried_by_the_group() {
+        // The opening repeats its failed reads once.
+        outlasts_the_hold(0, 2).await;
+    }
+
+    #[tokio::test]
+    async fn closes_that_outlast_the_hold_are_retried_by_the_group() {
+        outlasts_the_hold(1, 1).await;
+    }
+
+    /// Only once in a row: when the group's retry fails too, each member goes
+    /// on alone.
+    #[tokio::test]
+    async fn a_second_failed_shared_window_sends_each_member_on_alone() {
+        let Some((calls, counts)) = recovery(vec![Outage::new("logs", 0, 2)]).await else {
+            return;
+        };
+        // The first one ready can walk again before the other publishes.
+        assert!(walks(&calls) >= 4, "{calls:?}");
+        for indexer in PAIR {
+            assert_eq!(counts.passes(indexer, "regrouped"), 1);
+            assert_eq!(counts.passes(indexer, "fell_back"), 1);
+            assert_eq!(counts.passes(indexer, "failed"), 0);
         }
     }
 
@@ -17245,6 +17734,7 @@ mod supervisor {
         let Some(db) = ScratchDb::create().await else {
             return;
         };
+        let (_recording, counts) = counting();
         let p = paired(&db, vec![mana_at(960, 1)], Duration::from_secs(60)).await;
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         p.between_turns(|chain| {
@@ -17279,7 +17769,8 @@ mod supervisor {
                 "{indexer} not moved"
             );
         }
-        assert_eq!(p.stats.fallbacks.load(Ordering::SeqCst), 0, "no fallback");
+        let fell_back = [("result", "fell_back")];
+        assert_eq!(counts.total("catalyst_index_passes_total", &fell_back), 0);
         gate.add_permits(100);
         for indexer in [INDEXER_TRADE_EVENTS, chain_walk::INDEXER_MANA] {
             eventually("each rewound once and published again", || async {

@@ -268,6 +268,9 @@ pub struct LandAuthzState {
     /// This process's walk of the token time fill ([`indexer::fill_token_times`]).
     /// Losing it on restart costs one more walk, which writes nothing.
     pub(crate) token_time_fill: parking_lot::Mutex<indexer::TokenTimeFill>,
+    /// The endpoint holds of the process's other chain readers: a scheduled
+    /// pass waits for the one that stands.
+    pub rpc_holds: crate::chain_index::rpc::Cooldowns,
 }
 
 pub type SharedState = Arc<LandAuthzState>;
@@ -370,6 +373,7 @@ impl LandAuthzState {
             transfer_retry: parking_lot::Mutex::new(None),
             single_timestamp_headers: AtomicUsize::new(0),
             token_time_fill: parking_lot::Mutex::new(indexer::TokenTimeFill::default()),
+            rpc_holds: Default::default(),
         }
     }
 
@@ -618,6 +622,9 @@ impl LandAuthzState {
                 let state = state.clone();
                 let after = after.clone();
                 async move {
+                    if let Some(url) = &state.settings.rpc_url {
+                        ctx.interruptible(state.rpc_holds.ended(url)).await?;
+                    }
                     indexer::run_job_pass(&state, &ctx).await?;
                     after().await;
                     Ok(())

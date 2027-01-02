@@ -255,6 +255,15 @@ next full attempt runs alone. A failed chain ID, checkpoint header or
 head read instead clears each member's checkpoint and applies failure
 backoff. Each member gets a fresh budget on its next attempt.
 
+An endpoint hold says nothing about the shared filter. If the endpoint
+went on hold during a shared walk or a member's close that failed, the
+members keep their committed checkpoints and walk together once more, on a
+fresh budget, when the hold ends. The hold can end before the failure is
+known: Polygon's head and finalized reads go out together, and the failure
+of one is reported once both are answered. A second failure before a pass
+succeeds follows the rules above. The opening reads the cursor again, so a
+stale checkpoint only regroups the member.
+
 ## Interfaces in the implementation
 
 | Boundary | Contract | Invariant |
@@ -262,7 +271,7 @@ backoff. Each member gets a fresh budget on its next attempt.
 | Registration | [`Registration::expected` and `bind`](../../services/catalyst/shop/src/market/chain_jobs/registration.rs) | Monitoring can retain a missing source. Execution needs a bound source, lease name and factory. |
 | Network driver | [`NetworkDriver`](../../services/catalyst/chain-index/src/runtime/supervisor.rs) | Keep slot identities stable, mark all participants busy at dispatch and handle a failed task by its ID. |
 | Network supervisor | `supervisor::run` | Observe shutdown, drain completions and release leases. Release builds also assert that expiry clears the acquisition and dispatch starts work, acquires a lease or defers the slot. A violation panics the network supervisor to prevent a busy loop. The jobs harness marks the job failed and does not restart it. Check lease handoff to another eligible replica and restart the affected process to restore its supervisor. A single replica stops indexing that network until restart. |
-| Scheduling | [`Slot` and `IdleCadence`](../../services/catalyst/chain-index/src/runtime/schedule.rs) | A fallback spends its remaining budget. Losing a lease clears the in-memory checkpoint and fallback state. |
+| Scheduling | [`Slot` and `IdleCadence`](../../services/catalyst/chain-index/src/runtime/schedule.rs) | A fallback spends its remaining budget. A held endpoint allows one shared retry until a pass succeeds. Losing a lease clears the in-memory checkpoint, fallback and retry state. |
 | Gate deadlines | [`runtime::admission`](../../services/catalyst/chain-index/src/runtime/admission.rs) | A solo gate scopes timers and split retry allowances to one future. Shop defines what counts as progress, what to persist and when to retry. Shared gates retain a fixed deadline. |
 | Read admission | [`Budget` and `ScanRange`](../../services/catalyst/chain-index/src/runtime/scan.rs) | Shop allows a first paid read for progress. LAND applies a strict remaining allowance. A returned prefix must end inside the requested inclusive range. |
 | Source | [`LogSource`](../../services/catalyst/chain-index/src/logs.rs) | The source supplies headers, logs and block times. A network label such as `matic` alone cannot distinguish Polygon from Amoy. |
@@ -377,7 +386,7 @@ and undo dependent state before extending the history. Follow the domain's
 rebuild or quarantine policy if no trusted prefix remains.
 
 The [post-fold coordinator](../../services/catalyst/shop/src/market/chain_walk/post_fold.rs)
-shares a head observation only for an idle group. Each participating
+shares a head observation among the closes of one shared walk. Each participating
 writer must finish recording its fold before dispatch. A late
 fold needs a fresh read. Each projection applies its own lag and publication
 checks. Sharing a response therefore creates neither a group transaction

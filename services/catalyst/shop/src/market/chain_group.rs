@@ -24,7 +24,8 @@
 //! chunk it refuses, so a shared window may cost more than its members were
 //! debited; the count shows it. A shared read
 //! that fails ends the group: each member goes on alone with what is left of
-//! its budget, from its last committed checkpoint.
+//! its budget, from its last committed checkpoint. If the endpoint itself
+//! failed, the group first walks together once more after the hold.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -103,8 +104,12 @@ pub enum MemberEnd {
         checkpoint: Option<Checkpoint>,
         solo: bool,
     },
-    /// A shared read failed: it goes on alone with `budget`.
-    Fallback { budget: Budget },
+    /// A shared read failed: it goes on alone with `budget`, or once more
+    /// with its group from `checkpoint` when the endpoint itself failed.
+    Fallback {
+        budget: Budget,
+        checkpoint: Checkpoint,
+    },
 }
 
 /// A member's step that did not finish.
@@ -583,9 +588,11 @@ pub async fn walk_together(
         } = match read {
             Ok(r) => r,
             Err(e) => {
-                tracing::warn!(error = %format!("{e:#}"), "marketplace chain index: a shared read failed; its members go on alone");
+                tracing::warn!(error = %format!("{e:#}"), "marketplace chain index: a shared read failed");
                 for w in walking {
-                    ends.push((w.member.slot, MemberEnd::Fallback { budget: w.budget }));
+                    let checkpoint = w.checkpoint(at.full_history);
+                    let budget = w.budget;
+                    ends.push((w.member.slot, MemberEnd::Fallback { budget, checkpoint }));
                 }
                 return ends;
             }
