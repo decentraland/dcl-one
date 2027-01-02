@@ -336,6 +336,27 @@ describe('signOutCli', () => {
     await expect(signOutCli('codex')).rejects.toThrow('ENOENT');
   });
 
+  it('should still run the logout when an update has removed the binary for a moment', async () => {
+    installManaged('codex');
+    const npm = deferred();
+    mocks.npmInstall.mockImplementation(async () => {
+      fs.rmSync(managedBin('codex'));
+      await npm.promise;
+      installManaged('codex');
+    });
+    const { signOutCli, updateManagedClis } = await loadModule();
+    const updating = updateManagedClis();
+    await vi.waitFor(() => expect(mocks.npmInstall).toHaveBeenCalled());
+    const signOut = signOutCli('codex');
+    npm.resolve();
+    await Promise.all([updating, signOut]);
+    expect(mocks.crossSpawn).toHaveBeenCalledWith(
+      managedBin('codex'),
+      ['logout'],
+      expect.anything(),
+    );
+  });
+
   it('should give up on a logout that never exits', async () => {
     installManaged('codex');
     const hung = fakeLogout('hang');
@@ -348,6 +369,38 @@ describe('signOutCli', () => {
     await vi.advanceTimersByTimeAsync(15_000);
     await assertion;
     expect(child?.kill).toHaveBeenCalled();
+  });
+});
+
+describe("when Claude Code comes from the user's own terminal install", () => {
+  const terminalBin = '/usr/local/bin/claude';
+
+  it('should sign it out with its own logout command', async () => {
+    const { signOutCli } = await loadModule();
+    await signOutCli('claude', terminalBin);
+    expect(mocks.crossSpawn).toHaveBeenCalledWith(
+      terminalBin,
+      ['auth', 'logout'],
+      expect.anything(),
+    );
+  });
+
+  it('should report a logout that fails', async () => {
+    mocks.crossSpawn.mockImplementation(fakeLogout('exit', 1));
+    const { signOutCli } = await loadModule();
+    await expect(signOutCli('claude', terminalBin)).rejects.toThrow('exit code 1');
+  });
+
+  it('should sign in through it without installing another copy', async () => {
+    mocks.ptySpawn.mockImplementation((_file, _args, { cwd }: { cwd: string }) => {
+      expect(fs.existsSync(cwd)).toBe(true);
+      return fakeLogin(0)();
+    });
+    const { signInCli } = await loadModule();
+    await signInCli('claude', terminalBin);
+    expect(mocks.npmInstall).not.toHaveBeenCalled();
+    const [file, args] = mocks.ptySpawn.mock.calls[0];
+    expect([file, ...args].join(' ')).toContain(`${terminalBin} auth login --claudeai`);
   });
 });
 

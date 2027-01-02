@@ -1055,6 +1055,13 @@ export function usableBin(bin: string | null, provider: AiProvider): string | nu
   return bin;
 }
 
+/** The user's own install of `provider`'s CLI when turns run on it, or null when they run on the
+ *  app's copy or no CLI is found. */
+export function terminalInstall(provider: AiProvider): string | null {
+  const bin = findExecutable(PROVIDERS[provider].binNames);
+  return bin === null || bin.startsWith(getManagedBinDir()) ? null : bin;
+}
+
 /** Whether Claude Desktop has run on this machine (it keeps its data in `<appData>/Claude`). */
 export function isClaudeDesktopInstalled(appDataDir: string): boolean {
   return fs.existsSync(path.join(appDataDir, 'Claude'));
@@ -1082,7 +1089,7 @@ const scan = (apiKeyFromEnv: boolean): AiProviderInfo[] =>
       models: def.models,
       defaultModel: def.defaultModel,
       available,
-      managedSignIn: CLI_SPECS[id].managedSignIn && (bin === null || managed),
+      managedSignIn: CLI_SPECS[id].managedSignIn,
       version: bin !== null ? getCliVersion(bin) : undefined,
       desktopInstalled:
         id === 'claude' && !available ? isClaudeDesktopInstalled(getAppDataPath()) : undefined,

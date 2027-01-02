@@ -13,7 +13,7 @@ import { ai, misc } from '#preload';
 import { cliSetup, type AiProviderInfo } from '/shared/types/ai';
 import { t } from '/@/modules/store/translation/utils';
 import { ContentCopyIcon, InfoOutlinedIcon, KeyboardArrowDownIcon } from '/@/atoms/icons-material';
-import { useCliSignIn } from '/@/hooks/useCliSignIn';
+import { signOutCli, useCliSignIn } from '/@/hooks/useCliSignIn';
 import { SignInCodeField } from '/@/components/SignInCodeField';
 import { ToggleRow } from '../../ToggleRow';
 import type { BaseTabProps } from '../../types';
@@ -143,17 +143,14 @@ function AgentConnect({
   const recheck = useCallback(() => track(onRecheck()), [track, onRecheck]);
   const { signIn, start, cancel, submitCode } = useCliSignIn(info.id, recheck);
   const reloginInTerminal = info.needsLogin === true && !info.managedSignIn;
-  const [terminalOpen, setTerminalOpen] = useState(
-    reloginInTerminal || (info.desktopInstalled === true && !info.managedSignIn),
-  );
+  const [terminalOpen, setTerminalOpen] = useState(reloginInTerminal);
   const cmds = cliSetup(info.id, navigator.userAgent.includes('Windows'));
 
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const handleSignOut = useCallback(() => {
     setSignOutError(null);
     track(
-      ai
-        .signOutCli(info.id)
+      signOutCli(info.id, 'settings')
         .catch(e => setSignOutError(e instanceof Error ? e.message : String(e)))
         .then(onRecheck),
     );

@@ -29,7 +29,7 @@ export interface AiProviderInfo {
   // Absent when the binary isn't found or didn't report a parseable version. Used to
   // warn when the CLI is too old for the newest models (see isClaudeCliOutdated).
   version?: string;
-  /** Whether the app signs this CLI in and out: the vendor allows it and no terminal install is in use. */
+  /** Whether the app signs this CLI in and out, whoever installed it. When false, only its own terminal does. */
   managedSignIn: boolean;
   desktopInstalled?: boolean;
   needsLogin?: boolean;

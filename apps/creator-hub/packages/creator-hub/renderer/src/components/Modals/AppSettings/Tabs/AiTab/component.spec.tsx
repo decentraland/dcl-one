@@ -19,6 +19,12 @@ const claude: AiProviderInfo = {
   available: true,
   models: [],
   defaultModel: 'default',
+  managedSignIn: true,
+};
+const cursor: AiProviderInfo = {
+  ...claude,
+  id: 'cursor',
+  label: 'Cursor',
   managedSignIn: false,
 };
 
@@ -50,9 +56,9 @@ describe('AI settings agent card', () => {
     });
   });
 
-  describe('when the agent asked the user to sign in', () => {
+  describe('when an agent that signs in from its own terminal asked the user to sign in', () => {
     beforeEach(() => {
-      renderWith({ ...claude, needsLogin: true });
+      renderWith({ ...cursor, needsLogin: true });
     });
 
     it('should say sign-in is needed instead of connected', async () => {
@@ -61,24 +67,24 @@ describe('AI settings agent card', () => {
     });
 
     it('should show the sign-out and sign-in steps and the install guide without expanding anything', async () => {
-      expect(await screen.findByText('claude auth logout')).toBeTruthy();
-      expect(screen.getByText('claude auth login')).toBeTruthy();
+      expect(await screen.findByText('cursor-agent logout')).toBeTruthy();
+      expect(screen.getByText('cursor-agent login')).toBeTruthy();
       expect(screen.getByText('editor.ai.setup.install_guide')).toBeTruthy();
       expect(screen.getByText('editor.ai.setup.api_key_alternative')).toBeTruthy();
     });
 
     it('should not offer an in-app sign out that leaves the terminal sign-in untouched', async () => {
-      await screen.findByText('claude auth logout');
+      await screen.findByText('cursor-agent logout');
       expect(screen.queryByText('modal.app_settings.fields.ai_connect.sign_out')).toBeNull();
     });
 
     it('should copy a command through the app instead of the browser clipboard', async () => {
       const copy = vi.spyOn(misc, 'copyToClipboard').mockResolvedValue();
-      const field = (await screen.findByText('claude auth logout')).parentElement as HTMLElement;
+      const field = (await screen.findByText('cursor-agent logout')).parentElement as HTMLElement;
       fireEvent.click(
         within(field).getByRole('button', { name: 'modal.app_settings.fields.ai_connect.copy' }),
       );
-      expect(copy).toHaveBeenCalledWith('claude auth logout');
+      expect(copy).toHaveBeenCalledWith('cursor-agent logout');
     });
   });
 
@@ -100,9 +106,9 @@ describe('AI settings agent card', () => {
       renderWith({ ...claude, available: false, desktopInstalled: true });
     });
 
-    it('should show the Desktop note with the install steps already open', async () => {
+    it('should show the Desktop note next to the in-app sign-in', async () => {
       expect(await screen.findByText('editor.ai.setup.desktop_detected')).toBeTruthy();
-      expect(screen.getByText('curl -fsSL https://claude.ai/install.sh | bash')).toBeTruthy();
+      expect(screen.getByText('modal.app_settings.fields.ai_connect.sign_in')).toBeTruthy();
     });
   });
 
@@ -116,7 +122,7 @@ describe('AI settings agent card', () => {
         await screen.findByText('modal.app_settings.fields.ai_connect.connected'),
       ).toBeTruthy();
       expect(screen.queryByText('editor.ai.setup.needs_login_status')).toBeNull();
-      expect(screen.queryByText('claude')).toBeNull();
+      expect(screen.queryByText('claude auth login')).toBeNull();
     });
   });
 

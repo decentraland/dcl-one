@@ -21,7 +21,7 @@ export type CliSpec = {
   /** args that drive an interactive subscription login (browser OAuth), storing creds in
    *  the CLI's standard location so a later `-p` turn reads them via the inherited HOME. */
   loginArgs: string[];
-  /** Whether the app installs this CLI on demand and drives its login (#1531). When false,
+  /** Whether the app drives this CLI's login, installing it when the user has none (#1531). When false,
    *  the UI shows terminal install and sign-in steps instead, and a managed binary is ignored. */
   managedSignIn: boolean;
   /** args that make the CLI report its own sign-in state, exiting non-zero when signed out.

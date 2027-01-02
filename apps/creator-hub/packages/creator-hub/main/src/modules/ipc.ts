@@ -214,14 +214,18 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
     ai.aiDeleteSession(path, sessionId),
   );
   handle('ai.isBusy', async () => ai.aiBusy());
-  // AI sign-in without a CLI (#1531): install the official CLI on demand + drive its
-  // subscription login; steps stream over AI_CLI_LOGIN_EVENTS.
+  // AI sign-in (#1531): drive the subscription login of the user's own CLI, or of the official
+  // one installed on demand when they have none; steps stream over AI_CLI_LOGIN_EVENTS.
   handle('ai.signInCli', (_event, provider) =>
-    aiCli.signInCli(provider).then(() => ai.clearNeedsLogin(provider)),
+    aiCli
+      .signInCli(provider, ai.terminalInstall(provider))
+      .then(() => ai.clearNeedsLogin(provider)),
   );
   handle('ai.submitSignInCode', (_event, code) => aiCli.submitSignInCode(code));
   handle('ai.cancelSignInCli', () => aiCli.cancelSignInCli());
-  handle('ai.signOutCli', (_event, provider) => aiCli.signOutCli(provider));
+  handle('ai.signOutCli', (_event, provider) =>
+    aiCli.signOutCli(provider, ai.terminalInstall(provider)),
+  );
   handle('ai.getCliState', async () => aiCli.getCliState());
   handle('ai.screenshotResult', (_event, id, dataUrl) => resolveEditorScreenshot(id, dataUrl));
   handle('ai.captureViewport', (_event, rect) => captureViewport(rect));

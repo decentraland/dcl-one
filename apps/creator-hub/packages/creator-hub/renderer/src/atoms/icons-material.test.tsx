@@ -7,8 +7,8 @@ import * as icons from './icons-material';
 import { CloseIcon, InfoOutlinedIcon } from './icons-material';
 
 describe('material icons', () => {
-  test('the file exports the 65 icons the Creator Hub uses', () => {
-    expect(Object.keys(icons)).toHaveLength(65);
+  test('the file exports the 66 icons the Creator Hub uses', () => {
+    expect(Object.keys(icons)).toHaveLength(66);
   });
 
   test('an icon is decorative by default', () => {
