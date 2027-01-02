@@ -136,7 +136,8 @@ impl Plugin for VisualsPlugin {
             .add_systems(Startup, setup.in_set(SetupSets::Main));
 
         app.insert_resource(AtmosphereSettings {
-            resolution: 1024,
+            // a multiple of 64; the screen does not show the cube (see decisions.md)
+            resolution: 512,
             dithering: true,
             skybox_creation_mode:
                 bevy_atmosphere::settings::SkyboxCreationMode::FromProjectionFarWithFallback(
@@ -178,7 +179,7 @@ impl Plugin for VisualsPlugin {
         render_app.init_resource::<AtmosphereImageBindGroupLayout>();
         if snapshots_only {
             // The player camera is inactive and snapshot cameras have no sky or
-            // environment map. Do not draw an unused 1024px sky cubemap every
+            // environment map. Do not draw an unused sky cubemap every
             // frame; scene lighting and snapshot rendering still run normally.
             render_app.add_systems(
                 Render,

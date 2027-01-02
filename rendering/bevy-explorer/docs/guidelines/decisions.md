@@ -177,7 +177,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **The screen draws the sky per pixel; the cube serves the rest.** As Unity's skybox, the
   sky material (`StylizedSkyMaterial`) evaluates the sky for every pixel, so the cloud strips
   and the disc keep their detail; it replaces bevy_atmosphere's skybox material, which shows the
-  cube, on every skybox. The compute model draws the same sky into the 1024 cube, one texel in
+  cube, on every skybox. The compute model draws the same sky into a 512 cube (12 MiB), one texel in
   64 a frame, for the reflections, the ambient and the stars' cloud cover: its refresh smears
   scrolling cloud and its texels soften the disc's edge, which those uses do not show. The
   strips ship at 1024 by 128, a quarter of their authored 4096 by 512 (about 2.8

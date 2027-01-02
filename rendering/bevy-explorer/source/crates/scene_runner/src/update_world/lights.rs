@@ -5,7 +5,10 @@ use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddCo
 
 use bevy::{
     math::FloatOrd,
-    pbr::decal::clustered::{CubemapLayout, PointLightTexture, SpotLightTexture},
+    pbr::{
+        decal::clustered::{CubemapLayout, PointLightTexture, SpotLightTexture},
+        PointLightShadowMap,
+    },
     prelude::*,
     render::view::RenderLayers,
 };
@@ -45,6 +48,7 @@ pub struct LightsPlugin;
 impl Plugin for LightsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LightSwitches>()
+            .insert_resource(point_shadow_map(false))
             .add_console_command::<LightCommand, _>(light_command)
             .add_preview_console_command::<SetLightSwitch, _>(set_light_switch)
             .add_preview_debug_inputs(DebugSection {
@@ -142,12 +146,27 @@ struct SetLightSwitch {
     value: bool,
 }
 
-fn set_light_switch(mut cmd: ConsoleCommand<SetLightSwitch>, mut switches: ResMut<LightSwitches>) {
+/// The shadow map of the point lights. Bevy always allocates the six faces of one, 24 MiB at its
+/// 1024, so the map is one texel while the point shadows are off.
+fn point_shadow_map(point_shadows: bool) -> PointLightShadowMap {
+    PointLightShadowMap {
+        size: if point_shadows { 1024 } else { 1 },
+    }
+}
+
+fn set_light_switch(
+    mut cmd: ConsoleCommand<SetLightSwitch>,
+    mut switches: ResMut<LightSwitches>,
+    mut shadow_map: ResMut<PointLightShadowMap>,
+) {
     let Some(Ok(args)) = cmd.take() else { return };
     match args.setting.as_str() {
         "lights" => switches.lights = args.value,
         "shadows" => switches.shadows = args.value,
-        _ => switches.point_shadows = args.value,
+        _ => {
+            switches.point_shadows = args.value;
+            *shadow_map = point_shadow_map(args.value);
+        }
     }
     cmd.reply_ok(format!("{} {}", args.setting, args.value));
 }
@@ -954,6 +973,7 @@ pub fn manage_shadow_casters(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy_console::ConsoleCommandEntered;
     use dcl_component::proto_components::common::{Color3, Color4, ColorKey};
 
     fn gradient(keys: &[(f32, f32)]) -> ColorGradient {
@@ -1291,5 +1311,32 @@ mod tests {
         // by day the moon is below the horizon, past 1
         let noon = moon_progress(0.5);
         assert!(noon > 1.0 && noon < 2.0, "{noon}");
+    }
+    #[test]
+    fn the_point_shadow_map_is_full_size_only_while_point_shadows_are_on() {
+        let mut app = App::new();
+        app.add_plugins(console::ConsolePlugin {
+            add_bevy_console: false,
+        })
+        .insert_resource(LightSwitches {
+            lights: true,
+            shadows: true,
+            point_shadows: false,
+        })
+        .insert_resource(point_shadow_map(false))
+        .add_console_command::<SetLightSwitch, _>(set_light_switch);
+        let mut size_after = |setting: &str, value: &str| {
+            app.world_mut().send_event(ConsoleCommandEntered {
+                command_name: "/set_scene_lights".into(),
+                args: vec![setting.into(), value.into()],
+                responder: None,
+            });
+            app.update();
+            app.world().resource::<PointLightShadowMap>().size
+        };
+
+        assert_eq!(size_after("shadows", "true"), 1);
+        assert_eq!(size_after("point-shadows", "true"), 1024);
+        assert_eq!(size_after("point-shadows", "false"), 1);
     }
 }

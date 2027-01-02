@@ -1424,34 +1424,18 @@ impl NodeProcessing<'_, '_> {
                 return Ok(());
             }
 
-            // enable shadows for other lights
-            if let Some(point) = maybe_point {
-                commands.entity(spawned_ent).try_insert((
-                    PointLight {
-                        shadows_enabled: true,
-                        ..*point
-                    },
-                    LightEntity {
-                        scene: dcl_scene_entity.root,
-                        enabled: true,
-                        shadows_enabled: true,
-                        range: point.range,
-                    },
-                ));
-            }
-            if let Some(spot) = maybe_spot {
-                commands.entity(spawned_ent).try_insert((
-                    SpotLight {
-                        shadows_enabled: true,
-                        ..*spot
-                    },
-                    LightEntity {
-                        scene: dcl_scene_entity.root,
-                        enabled: true,
-                        shadows_enabled: true,
-                        range: spot.range,
-                    },
-                ));
+            // other lights ask for shadows; `manage_shadow_casters` turns them on for those that
+            // get a slot
+            if let Some(range) = maybe_point
+                .map(|point| point.range)
+                .or(maybe_spot.map(|spot| spot.range))
+            {
+                commands.entity(spawned_ent).try_insert(LightEntity {
+                    scene: dcl_scene_entity.root,
+                    enabled: true,
+                    shadows_enabled: true,
+                    range,
+                });
             }
 
             // collect named nodes to push to scene on request
