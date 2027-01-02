@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { encodeFunctionData, erc20Abi, keccak256, parseEther, toHex, zeroHash, type Hex } from "viem";
+import { encodeAbiParameters, encodeFunctionData, erc20Abi, erc721Abi, hashTypedData, keccak256, parseEther, toHex, zeroHash, type Hex } from "viem";
 import { openActor } from "./actor.mts";
 import { SEPOLIA_LAND } from "./contracts.mts";
 import { cancelCall } from "./direct.mts";
 import { cancellation } from "./email-budget.mts";
 import { checkedTransaction, emailHandlers, guardEmail, emailDiagnostics, offerAllowance, protectEmail, refusedRead, simulateOfferAllowance } from "./email-gate.mts";
+import type { EmailAudit } from "./email-funds.mts";
 import { initiate, complete } from "./email-login.mts";
 import { SEPOLIA } from "./places.mts";
 import { TYPES } from "./staged.mts";
-import { maskEnd, signs, onlyThe, cancels } from "./stops.mts";
+import { maskEnd, signs, onlyThe, cancels, letsSell } from "./stops.mts";
 import { testnetWallet } from "./wallet.mts";
 
 const account = privateKeyToAccount(generatePrivateKey());
@@ -205,6 +206,209 @@ const setup = (budget = parseEther("0.0016")) => {
   const approve = transaction(SEPOLIA.mana, encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [SEPOLIA.marketplace, BigInt(amount)] }));
   return { gate, request, publication, wallet, state, sign, approve, transaction, audit };
 };
+const listing = (price = "1", salted = 1, days: 7 | 30 = 30) => {
+  const effective = Date.now();
+  const expiration = maskEnd(days);
+  const value = String(parseEther(price));
+  const checks = { uses: "1", expiration: String(expiration), effective: String(Math.floor(effective / 1000)), salt: toHex(salted, { size: 32 }),
+    contractSignatureIndex: "0", signerSignatureIndex: "0", allowedRoot: zeroHash, externalChecks: [] };
+  const typedData = {
+    domain: { name: SEPOLIA.signsAs, version: "1.0.0", verifyingContract: SEPOLIA.marketplace, salt: toHex(chainId, { size: 32 }) },
+    types: TYPES, primaryType: "Trade", message: { checks,
+      sent: [{ assetType: "3", contractAddress: token.contract, value: token.tokenId, extra: "0x" }],
+      received: [{ assetType: "1", contractAddress: SEPOLIA.mana, value, extra: "0x", beneficiary: signer }],
+    },
+  };
+  const publication = (signature: Hex) => ({
+    signer, signature, chainId, network: "ETHEREUM", type: "public_nft_order",
+    checks: { ...checks, uses: 1, effective, expiration: expiration * 1000, contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x" },
+    sent: [{ assetType: 3, contractAddress: token.contract, tokenId: token.tokenId, extra: "" }],
+    received: [{ assetType: 1, contractAddress: SEPOLIA.mana, amount: value, extra: "", beneficiary: signer }],
+  });
+  return { request: { kind: "typedData", from: signer, token: "session", typedData, chainId }, publication };
+};
+
+const sale = (caseId: "UC-26d" | "UC-26e" = "UC-26d", budget = parseEther(caseId === "UC-26e" ? "0.0024" : "0.0016")) => {
+  const wallet = testnetWallet({ chainId, address: account.address, allowedTo: [SEPOLIA_LAND, SEPOLIA.marketplace], holds: false });
+  const state = { signatures: 0, nonce: 0, owner: account.address as string, index: 0n, cancelled: new Set<Hex>(), bought: new Set<Hex>(), base: 1n };
+  const chain = {
+    request: async ({ method }: { method: string }) => method === "eth_feeHistory" ? { baseFeePerGas: ["0x1", toHex(state.base)] } : toHex(1_000_000_000n),
+    readContract: async ({ functionName, args }: { functionName: string; args?: [Hex] }) => functionName === "cancelledSignatures" ? state.cancelled.has(args![0])
+      : functionName === "signatureUses" ? BigInt(state.bought.has(args![0])) : functionName === "ownerOf" ? state.owner : state.index,
+    getTransactionReceipt: async ({ hash }: { hash: Hex }) => ({ transactionHash: hash, from: account.address, gasUsed: 2n, effectiveGasPrice: 3n, status: "success" }),
+  };
+  const audit: EmailAudit = { attempts: [] };
+  const gate = guardEmail(wallet, { audit, nonce: 0, budget, chain: chain as never, caseId, land: token.tokenId, pending: async () => state.nonce,
+    mainnets: async () => {}, lag: { ms: 0, every: 0 } });
+  const key = (typedData: object) => keccak256(encodeAbiParameters([{ type: "address" }, { type: "bytes32" }], [account.address, hashTypedData(typedData as never)]));
+  const list = async (made = listing(), price = "1") => {
+    wallet.allows = signs("listing", token, price, SEPOLIA);
+    await gate.offer(made.request, async () => { state.signatures++; return account.signTypedData(made.request.typedData as never); });
+    gate.publish(made.publication(wallet.signed.at(-1)!.signature));
+  };
+  const send = async (to: Hex, data: Hex, gas = 170_000n, fee = 256n) => {
+    const body = { transactionPayload: { type: 2, to, data, nonce: toHex(state.nonce), chainId: toHex(chainId), value: "0x0", gas: toHex(gas), maxFeePerGas: toHex(fee), maxPriorityFeePerGas: "0x1" } };
+    const raw = await account.signTransaction(checkedTransaction(body, state.nonce, budget));
+    await gate.sign(body, async () => { state.signatures++; return raw; });
+    await gate.release(raw, async value => keccak256(value));
+    state.nonce++;
+  };
+  const allow = (gas?: bigint, fee?: bigint) => {
+    wallet.allows = letsSell(SEPOLIA_LAND, true, SEPOLIA.marketplace, SEPOLIA);
+    return send(SEPOLIA_LAND, encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [SEPOLIA.marketplace, true] }), gas, fee);
+  };
+  const cancel = async (trade = wallet.signed.at(-1)!, mined = true) => {
+    wallet.allows = onlyThe(() => ({ signer: account.address, trade: wallet.signed.at(-1)! }), cancels(token, true, SEPOLIA));
+    await send(SEPOLIA.marketplace, cancelCall(account.address, trade));
+    if (mined) state.cancelled.add(key({ domain: listing().request.typedData.domain, types: TYPES, primaryType: "Trade", message: trade.message }));
+  };
+  return { gate, wallet, state, audit, list, allow, cancel, send, key };
+};
+
+test("a dry LAND sale is compared whole at each of its case's prices, and never forwarded", async () => {
+  for (const [caseId, price, land, ok] of [["UC-26d", "1", "6", true], ["UC-26e", "1.5", "6", true], ["UC-26d", "1.5", "6", false],
+    ["UC-26d", "1", "7", false], ["UC-26d", "1", undefined, false]] as const) {
+    const wallet = testnetWallet({ chainId, address: account.address, allowedTo: [SEPOLIA.marketplace], holds: true });
+    wallet.allows = signs("listing", token, price, SEPOLIA);
+    const frame = {};
+    let handler!: (route: unknown) => Promise<void>;
+    const context = { route: async (_: string, f: typeof handler) => { handler = f; } };
+    const cut: string[] = [];
+    const chain = { readContract: async ({ functionName }: { functionName: string }) => functionName === "ownerOf" ? account.address : 0n };
+    await protectEmail(context as never, { mainFrame: () => frame, url: () => origin + "/shop" } as never, origin, wallet, cut,
+      { nonce: 0, pending: async () => 0, chain: chain as never, budget: 0n, rpc: "", diagnostics: emailDiagnostics(), dry: true, caseId, ...(land ? { land } : {}) });
+    let forwarded = 0;
+    await handler({
+      request: () => ({ method: () => "POST", url: () => origin + "/internal/thirdweb-sign", frame: () => frame,
+        resourceType: () => "fetch", isNavigationRequest: () => false, postData: () => JSON.stringify(listing(price).request) }),
+      fetch: async () => { forwarded++; }, fallback: async () => { forwarded++; }, abort: async () => {}, fulfill: async () => {},
+    });
+    assert.equal(forwarded, 0);
+    assert.deepEqual(wallet.signed, []);
+    assert.equal(wallet.wanted.filter(x => x.declined).length, Number(ok));
+    assert.equal(cut.length, Number(!ok));
+  }
+});
+
+test("a LAND sale is signed once, sent as signed and cancelled before the case can pass", async () => {
+  for (const allowed of [true, false]) {
+    const { gate, state, audit, list, allow, cancel } = sale();
+    if (!allowed) await allow();
+    await list();
+    assert.equal(audit.listing?.price, "1");
+    assert.equal(await audit.listing!.state(), "open");
+    await assert.rejects(list(listing("1", 2)), /email-offer-unexpected/);
+    await assert.rejects(allow());
+    await cancel();
+    await assert.rejects(cancel(), /email-call-unexpected/);
+    await assert.rejects(list(listing("1", 2)), /email-offer-unexpected/);
+    await gate.finish();
+    assert.equal(audit.listing, undefined);
+    assert.equal(state.signatures, allowed ? 2 : 3);
+  }
+});
+
+test("a second price is signed only once the chain shows the first listing cancelled", async () => {
+  const { gate, state, audit, list, allow, cancel, wallet, key } = sale("UC-26e");
+  await allow(200_000n, 4_000_000_000n);
+  await list();
+  const second = listing("1.5", 2);
+  await assert.rejects(list(second, "1.5"), /email-offer-unexpected/);
+  const first = wallet.signed[0]!;
+  await cancel(first, false);
+  await assert.rejects(list(second, "1.5"), /email-offer-still-open/);
+  assert.equal(await audit.listing!.state(), "open");
+  // A cancellation read by the signature alone is not this listing's.
+  state.cancelled.add(keccak256(first.signature));
+  await assert.rejects(list(second, "1.5"), /email-offer-still-open/);
+  state.cancelled.add(key({ domain: second.request.typedData.domain, types: TYPES, primaryType: "Trade", message: first.message }));
+  const signatures = state.signatures;
+  await assert.rejects(list(listing("1", 3)), /email-offer-mismatch/);
+  assert.equal(state.signatures, signatures);
+  await list(second, "1.5");
+  assert.equal(audit.listing?.price, "1.5");
+  await assert.rejects(cancel(first));
+  await cancel();
+  await gate.finish();
+  assert.equal(wallet.sent.length, 3);
+});
+
+test("a listing that nobody cancelled fails the end of the case", async () => {
+  const { gate, audit, list } = sale();
+  await list();
+  await assert.rejects(gate.finish(), /email-cancellation-missing/);
+  assert.equal(await audit.listing!.state(), "open");
+});
+
+test("a listing that was bought is told apart from one left open", async () => {
+  for (const end of ["bought", "open"]) {
+    const { gate, state, audit, list, cancel, wallet, key } = sale();
+    await list();
+    await cancel(undefined, false);
+    const { message } = wallet.signed[0]!;
+    if (end === "bought") state.bought.add(key({ domain: listing().request.typedData.domain, types: TYPES, primaryType: "Trade", message }));
+    await assert.rejects(gate.finish(), end === "bought" ? /email-listing-bought/ : /email-offer-still-open/);
+    assert.equal(await audit.listing!.state(), end);
+  }
+});
+
+test("any other term of a LAND sale stops before signing", async () => {
+  const wrong: Record<string, (made: ReturnType<typeof listing>, at: ReturnType<typeof sale>) => unknown> = {
+    name: ({ request: r }) => { r.typedData.domain.name += "other"; },
+    contract: ({ request: r }) => { r.typedData.domain.verifyingContract = SEPOLIA.mana as never; },
+    chain: ({ request: r }) => { r.chainId++; },
+    land: ({ request: r }) => { r.typedData.message.sent[0]!.value = "7"; },
+    "another contract": ({ request: r }) => { r.typedData.message.sent[0]!.contractAddress = SEPOLIA.mana as never; },
+    "two lands": ({ request: r }) => { r.typedData.message.sent.push({ ...r.typedData.message.sent[0]!, value: "7" }); },
+    price: ({ request: r }) => { r.typedData.message.received[0]!.value = "1"; },
+    "no price": ({ request: r }) => { r.typedData.message.received = []; },
+    beneficiary: ({ request: r }) => { r.typedData.message.received[0]!.beneficiary = SEPOLIA.mana.toLowerCase(); },
+    uses: ({ request: r }) => { r.typedData.message.checks.uses = "2"; },
+    salt: ({ request: r }) => { r.typedData.message.checks.salt = zeroHash; },
+    root: ({ request: r }) => { r.typedData.message.checks.allowedRoot = toHex(1, { size: 32 }) as never; },
+    condition: ({ request: r }) => { r.typedData.message.checks.externalChecks = [{}] as never; },
+    later: ({ request: r }) => { r.typedData.message.checks.effective = String(Math.floor(Date.now() / 1000) + 30); },
+    extra: ({ request: r }) => { Object.assign(r.typedData.message, { other: true }); },
+    index: (_, { state }) => { state.index = 1n; },
+    owner: (_, { state }) => { state.owner = SEPOLIA.mana; },
+    fee: (_, { state }) => { state.base = 1_500_000_001n; },
+  };
+  for (const [name, change] of Object.entries(wrong)) {
+    const at = sale();
+    const made = listing();
+    change(made, at);
+    at.wallet.allows = () => {};
+    await assert.rejects(at.gate.offer(made.request, async () => { at.state.signatures++; return "0x01"; }), Error, name);
+    assert.equal(at.state.signatures, 0, name);
+  }
+  const short = sale();
+  short.wallet.allows = () => {};
+  await assert.rejects(short.gate.offer(listing("1", 1, 7).request, async () => { short.state.signatures++; return "0x01"; }), /email-offer-mismatch/);
+  assert.equal(short.state.signatures, 0);
+});
+
+test("only the signed sale reaches the Shop, and the budget keeps every cancellation paid", async () => {
+  const { gate, wallet, state } = sale();
+  const made = listing();
+  wallet.allows = signs("listing", token, "1", SEPOLIA);
+  await gate.offer(made.request, async () => { state.signatures++; return account.signTypedData(made.request.typedData as never); });
+  const body = made.publication(wallet.signed[0]!.signature);
+  for (const change of [{ type: "bid" }, { other: true }, { signature: "0x01" }, { received: [{ ...body.received[0], amount: "1" }] }, { sent: [{ ...body.sent[0], tokenId: "7" }] }])
+    assert.throws(() => gate.publish({ ...body, ...change }));
+  gate.publish(body);
+  for (const [id, cancellations] of [["UC-26d", 1n], ["UC-26e", 2n]] as const) {
+    const short = sale(id, cancellations * cancellation - 1n);
+    await assert.rejects(short.list(), /email-offer-unexpected/);
+    await assert.rejects(short.allow());
+    assert.equal(short.state.signatures, 0);
+    await sale(id, cancellations * cancellation).list();
+    const tight = sale(id, cancellations * cancellation + 200_000n * 4_000_000_000n - 1n);
+    await assert.rejects(tight.allow(), /email-offer-budget/);
+    await assert.rejects(sale(id).allow(200_001n), /email-offer-budget/);
+    await sale(id).allow(200_000n, 4_000_000_000n);
+  }
+});
+
 test("the next nonce cannot authorize a second payment for the same offer", async () => {
   const { gate, wallet, state, approve } = setup();
   wallet.allows = () => {};

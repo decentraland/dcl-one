@@ -73,6 +73,22 @@ test("final checks survive a cut, missing cancellation, revert, lost reply or un
   }
 });
 
+test("a listing that ends bought, open or unread fails the run and is named in the report", async () => {
+  for (const state of ["cancelled", "bought", "open", "unknown"] as const) {
+    const run = { uc: "UC-26d", steps: [] } as unknown as RunRecord;
+    const id = "00000000-0000-4000-8000-000000000001";
+    await reconcileEmail(run, { wallet: { address: SEPOLIA.mana, sent: [], submissions: 0, lost: 0 }, cut: [], finishEmail: async () => {} } as never, [], {
+      audit: { attempts: [], listing: { price: "1", expires: 1800000000, published: true, id,
+        state: async () => { if (state === "unknown") throw new Error("private marker"); return state; } } },
+      expected: { nonce: 4, gas: 20n, mana: 4n, lands: ["1"] }, receipt: async () => { throw new Error(); },
+      final: async () => ({ nonce: async () => 4, gas: async () => 20n, mana: async () => 4n, lands: async () => ["1"] }),
+    });
+    assert.deepEqual(run.emailFailures, state === "cancelled" ? undefined : ["email-listing-" + state]);
+    assert.deepEqual(run.emailListing, state === "cancelled" ? undefined
+      : { price: "1", until: new Date(1800000000000).toISOString(), published: true, state, id });
+  }
+});
+
 test("the report says how much gas the email account asked for and used", async () => {
   for (const gas of [9n, undefined]) {
     const hash = ("0x" + "12".repeat(32)) as Hex;

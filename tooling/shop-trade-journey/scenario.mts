@@ -91,7 +91,7 @@ const placeFor = (scenario: Scenario) => scenario.on ?? AMOY;
 
 const startsOn = (s: Scenario) => s.polygonFirst || s.id === "UC-22e" ? SEPOLIA : placeFor(s);
 
-export async function windowSettings(scenario: Scenario, o: Pick<Setup, "at" | "site" | "gas" | "paidEmail" | "mainnets">,
+export async function windowSettings(scenario: Scenario, o: Pick<Setup, "at" | "site" | "gas" | "paidEmail" | "mainnets"> & Partial<Pick<Setup, "parcels">>,
   address: Hex, spent: number, read = emailFunds) {
   const on = startsOn(scenario);
   const { chain, maxGas, maxBatchGas, rpc } = o.at[on.name];
@@ -101,7 +101,7 @@ export async function windowSettings(scenario: Scenario, o: Pick<Setup, "at" | "
   const emailGuard = check ? {
     chain, audit: check.audit,
     dry: !o.gas, diagnostics: emailDiagnostics(),
-    caseId: scenario.id, rpc, nonce: check.expected.nonce, pending: check.pending, mainnets: check.mainnets,
+    caseId: scenario.id, land: o.parcels?.shared, rpc, nonce: check.expected.nonce, pending: check.pending, mainnets: check.mainnets,
     budget: o.paidEmail ?? parseEther(Math.max(0, budget).toFixed(15)),
   } : undefined;
   return { chainId: on.chain.id, check, emailGuard };

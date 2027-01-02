@@ -30,7 +30,7 @@ test("a fee quote near the run's gas price limit stops a paid case before its cl
   // With the default limit, 10 gwei on Sepolia, an offer keeps its own 4. The Shop counts at most 3 of a tip.
   capGas(MAX_GWEI);
   // The permission, at 165,000 gas, and the payment have to fit in four fifths of the budget at the quoted fee.
-  for (const [id, budget, gas] of [["UC-27d", "0.003", 1_165_000n], ["UC-29f", "0.003", 1_765_000n], ["UC-29f", "0.0015", 1_765_000n],
+  for (const [id, budget, gas] of [["UC-27d", "0.003", 1_200_000n], ["UC-26d", "0.0005", 400_000n], ["UC-26e", "0.0005", 600_000n], ["UC-29f", "0.003", 1_765_000n], ["UC-29f", "0.0015", 1_765_000n],
     ["UC-25j", "0.0022", 1_165_000n], ["UC-31c", "0.0022", 450_000n]] as const) {
     const quote = (parseEther(budget) * 8n / 10n) / gas;
     await quoteFits(id, at(quote / 2n, quote % 2n), parseEther(budget));
@@ -47,9 +47,10 @@ test("one paid email case per invocation and one durable claim per case, includi
   try {
     let total = 0n;
     for (const s of CASES.filter(s => s.email)) {
-      const offer = ["UC-43h", "UC-27c"].includes(s.id);
+      const lists = ["UC-26d", "UC-26e"].includes(s.id);
+      const offer = lists || ["UC-43h", "UC-27c"].includes(s.id);
       const two = ["UC-27d", "UC-29f"].includes(s.id);
-      const limit = offer ? "0.0016" : two ? "0.003" : "0.0022";
+      const limit = s.id === "UC-26e" ? "0.0024" : offer ? "0.0016" : two ? "0.003" : "0.0022";
       const plan = (one = limit, batch = "0.0054") => emailBudget([s], [s.id], one, batch);
       if (!offer && !two && !["UC-31c", "UC-25j"].includes(s.id)) {
         assert.throws(() => plan());
@@ -64,13 +65,14 @@ test("one paid email case per invocation and one durable claim per case, includi
       assert.throws(() => emailBudget([s, s], [s.id], limit, limit));
       assert.throws(() => emailBudget([s], ["all"], limit, limit));
       if (offer) {
-        assert.equal(plan("0.00146"), parseEther("0.00146"));
-        assert.throws(() => plan("0.001459999999999999"));
+        // The permission and every cancellation, all at the highest fee. A case that lists needs its whole cap.
+        if (!lists) assert.equal(plan("0.00146"), parseEther("0.00146"));
+        assert.throws(() => plan(lists ? limit.slice(0, -1) + (Number(limit.at(-1)) - 1) + "9" : "0.001459999999999999"));
       }
       claimCase(s.id, plan()!, dir);
       assert.throws(() => claimCase(s.id, plan()!, dir));
     }
-    assert.equal(total, parseEther("0.0136"));
+    assert.equal(total, parseEther("0.0176"));
     assert.equal(cancellation, parseEther("0.0008"));
   } finally {
     rmSync(dir, { recursive: true, force: true });

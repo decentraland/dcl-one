@@ -17,7 +17,7 @@ import { shownAsOwner, type Scenario, accepted, checkSale, landReceived, notifie
 import { finishSending, sendTo, shopApi, tokenUrl, appears, finishListing, finishWith, freeToken, idleTokens, removeListing, makeOffer, offersOn, openOffers, ready, tokenRecord, type Token } from "./shop.mts";
 import { onlyOf, previewLandSale } from "./staged.mts";
 import { seesAllowance, seesApproval, seesGasBalance, seesNameRecord, seesPermissionGas } from "./stage.mts";
-import { claimsBack, handsRecord, rents, rentsOut, stopsRenting, transfers, type Period, accepts, cancels, either, letsSell, letsSpendMana, signs } from "./stops.mts";
+import { claimsBack, handsRecord, rents, rentsOut, stopsRenting, transfers, type Period, accepts, cancels, either, letsSell, letsSpendMana, signs, onlyThe } from "./stops.mts";
 
 async function target(c: Context, wearable: boolean): Promise<Token> {
   const contract = wearable ? SEPOLIA_MASKS : SEPOLIA_LAND;
@@ -476,7 +476,11 @@ export function emailListing(change: boolean): Variant {
       const allow = letsSell(SEPOLIA_LAND, true, SEPOLIA.marketplace, SEPOLIA);
       const cycle = (price: string, last: boolean): Step[] => {
         const list: Stops = asked => signs("listing", land, price, SEPOLIA)(asked);
-        const cancel: Stops = asked => onlyOf(c.a, land, cancels(land, true, SEPOLIA))(asked);
+        // Exactly the listing that the account signed last: another one of this LAND could name another price.
+        const cancel: Stops = asked => onlyThe(() => {
+          const trade = c.a.wallet.signed.at(-1);
+          return trade && { signer: c.a.address, trade };
+        }, cancels(land, true, SEPOLIA))(asked);
         return [
           {
             name: `A lists it at ${price} MANA`, part: "when", actor: "A", stops: either(allow, list), asks: [{ maybe: allow }, list],
