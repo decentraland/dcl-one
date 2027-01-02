@@ -460,6 +460,20 @@ jobs:
           cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib --target-dir target/fork-tests \
             --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests-pbr.jsonl
           cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib --target-dir target/fork-tests
+      # What `GpuImage` uploads and what it drops, on Mesa's software Vulkan driver and no other:
+      # without that driver the tests fail. Fail too if the filter stops matching all of them.
+      - name: Test texture uploads in the patched Bevy
+        if: runner.os == 'Linux'
+        env:
+          WGPU_BACKEND: vulkan
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+        run: |
+          set -o pipefail
+          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_render --lib --target-dir target/fork-tests \
+            --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests-render.jsonl
+          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_render --lib --target-dir target/fork-tests \
+            -- --include-ignored texture::gpu_image::tests:: | tee target/fork-tests/texture-uploads.log
+          grep -F 'test result: ok. 11 passed' target/fork-tests/texture-uploads.log
       # The crate the colliders use. Its code is the same on every system, so one job tests it.
       - name: Test the patched parry crate
         if: runner.os == 'Linux'
