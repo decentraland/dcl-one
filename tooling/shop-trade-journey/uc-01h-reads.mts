@@ -16,7 +16,7 @@ const range = (start: number | string, count: number) =>
 // MANA balance mapping for the public fee recipient at the Store's pinned slot 5.
 const feeBalance = "0x64593ecff9ad11ece3f9bb762b79d760f1d00f200df2b6fad98277d0d849d2ca";
 
-export function readsFor(net: Network, relay = false) {
+export function readsFor(net: Network, relay = false, purchase = false) {
   const block = hex(pins[net].block);
   const reads: Read[] = [block, ...Object.keys(anchors[net])].map(height =>
     ({ method: "eth_getBlockByNumber", params: [height, height === block] }));
@@ -29,7 +29,8 @@ export function readsFor(net: Network, relay = false) {
   }
   account(zeroAddress);
   account(beaconRoots);
-  const blocks = net === "amoy" ? (relay ? 72 : 70) : 12;
+  // A fresh quote after buying estimates gas for the next block.
+  const blocks = net === "amoy" ? (purchase ? 73 : relay ? 72 : 70) : 12;
   account(history, ...range(pins[net].block % 8191, blocks));
   for (const address of [withdrawals, consolidations]) account(address, ...range(0, net === "amoy" ? 0 : 4));
   if (net === "sepolia") {
@@ -54,6 +55,11 @@ export function readsFor(net: Network, relay = false) {
     if (relay) {
       account(toHex(1, { size: 20 })); // ecrecover precompile
       account(contracts.CollectionStore, 1, 3, 4, 5);
+      if (purchase) {
+        // The sales index checks both venues' royalties cut at startup.
+        account(contracts.MarketplaceV2, 8);
+        account(contracts.ERC721Bid, 9);
+      }
     }
     account(implementation);
   }
@@ -63,5 +69,6 @@ export function readsFor(net: Network, relay = false) {
 if (import.meta.main) {
   const net = process.argv[2];
   if (net !== "amoy" && net !== "sepolia") throw Error("Choose amoy or sepolia");
-  console.log(JSON.stringify(readsFor(net, process.argv[3] === "--relay")));
+  const purchase = process.argv[3] === "--purchase";
+  console.log(JSON.stringify(readsFor(net, purchase || process.argv[3] === "--relay", purchase)));
 }

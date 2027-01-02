@@ -15,7 +15,8 @@ let stage = "arguments";
 try {
   await life.run(async () => {
     const [id, revision, cache, exclusions] = process.argv.slice(2);
-    const proof = id === "--prove-relay";
+    const buying = id === "UC-01a";
+    const proof = id === "--prove-relay" || buying;
     if ((!proof && id !== "UC-01h") || !exclusions || process.argv.length !== 6) throw Error();
     stage = "platform";
     profile();
@@ -25,7 +26,7 @@ try {
     verifyBuilds(revision);
     console.log("Verified Sites and Shop at", revision);
     stage = "fork setup";
-    const store = await startStore({ revision, cache, exclusions }, life, proof);
+    const store = await startStore({ revision, cache, exclusions }, life, proof, buying);
     const reads = await endpoint(life, store);
     const cwd = fileURLToPath(new URL("../../", import.meta.url));
     const env = { HOME: store.root, PATH: process.env.PATH, LC_ALL: "C", POLYGON_CHAIN_ID: "80002", ETHEREUM_CHAIN_ID: "11155111" };
@@ -44,7 +45,7 @@ try {
       }
       const child = spawn("/usr/bin/sandbox-exec", ["-p", profile(port, extra), ...args], {
         cwd: dir, env: { ...env, SHOP_LOCAL_REVISION: revision, PORT: "0", HOST: "127.0.0.1", READ_PORT: String(port ?? ""),
-          ...(gate && { WRITE_PORT: String(extra[0]), SPLIT_PORT: String(extra[1]) }) },
+          ...(gate && { WRITE_PORT: String(extra[0]), SPLIT_PORT: String(extra[1]), ...(buying && { PURCHASE: "1" }) }) },
         stdio: ["pipe", "pipe", "pipe"],
       });
       life.watch(child, name);
@@ -69,7 +70,7 @@ try {
     db("psql", "-X", "-U", "forktest", "-h", store.root, "-d", "postgres", "-v", "ON_ERROR_STOP=1",
       "-c", 'CREATE COLLATION IF NOT EXISTS pg_catalog."en_US.utf8" (provider=libc, locale=\'en_US.UTF-8\')');
     const api = await start("Shop", [cwd + "services/catalyst/target/debug/examples/shop_local"], /^shop (\d+)$/, reads);
-    if (store.gate) {
+    if (store.gate && !buying) {
       stage = "guarded relay";
       const port = await gateway(life, store.root, reads, api, undefined, revision, store.gate);
       const costs = await store.gate.run(port);
@@ -79,12 +80,12 @@ try {
     const web = await start("Sites", [process.execPath, "scripts/serve/main.mts", "build/server/index.js"],
       /^\[sites\] http:\/\/127\.0\.0\.1:(\d+)$/, undefined, cwd + "apps/sites");
     stage = "gateway";
-    const port = await gateway(life, store.root, reads, api, web, revision);
-    stage = "UC-01h";
-    await visit(life, store, port, step => { stage = "UC-01h step " + step; });
+    const port = await gateway(life, store.root, reads, api, web, revision, store.gate);
+    stage = id;
+    await visit(life, store, port, step => { stage = id + " step " + step; });
     await store.verify();
   });
-  console.log(process.argv[2] === "--prove-relay" ? "Relay proof passed" : "UC-01h passed");
+  console.log(process.argv[2] === "--prove-relay" ? "Relay proof passed" : process.argv[2] + " passed");
 } catch (error) {
   // Never print page text, wallet details or a raw exception.
   const reason = error instanceof Error && [

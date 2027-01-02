@@ -10,12 +10,15 @@ import { anchors, cacheFolder, hex, pins, replay, type Network } from "./stack-c
 import { forkSource, localEndpoint } from "./stack-source.mts";
 import { writeGate } from "./stack-send.mts";
 import { fixtureReads, fundProof, item, provision, type Rpc } from "./stack-store.mts";
-import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { randomBytes } from "node:crypto";
+import { generatePrivateKey, privateKeyToAccount, privateKeyToAddress } from "viem/accounts";
 import { disposableWallets } from "./cancelled-gate.mts";
 
-export function anvilArgs(net: Network, url: string, ipc: string) {
+export function anvilArgs(net: Network, url: string, ipc: string, buying = false) {
   const { chain, block } = pins[net];
   return ["--quiet", "--host", "127.0.0.1", "--no-cors", "--port", "0", "--gas-price", net === "sepolia" ? "10000000000" : "70000000000", "--accounts", "0", "--ipc", ipc,
+    // The local purchase needs a finalized header without reopening setup to mine empty blocks.
+    ...(buying && net === "amoy" ? ["--slots-in-an-epoch", "0"] : []),
     "--chain-id", String(chain), "--fork-url", localEndpoint(url, Number(new URL(url).port)),
     "--fork-block-number", String(block), "--no-storage-caching", "--retries", "0"];
 }
@@ -48,7 +51,7 @@ function request(path: string, method: string, params: unknown[]): Promise<unkno
       let reply;
       try { reply = JSON.parse(text); } catch { return; }
       if (!reply || reply.id !== 1 || reply.jsonrpc !== "2.0") return fail();
-      if (method === "eth_call" && reply.error?.code === 3 && !("result" in reply)) {
+      if ((method === "eth_call" || method === "eth_estimateGas") && reply.error?.code === 3 && !("result" in reply)) {
         socket.destroy();
         return reject(new CallReverted());
       }
@@ -69,12 +72,12 @@ export async function proveNode(net: Network, rpc: Rpc) {
       chain !== hex(pin.chain) || block?.hash !== pin.hash || block.number !== hex(pin.block)) throw Error("Unexpected fork");
 }
 
-async function start(net: Network, root: string, lookup: ReturnType<typeof replay>, life: Lifetime) {
+async function start(net: Network, root: string, lookup: ReturnType<typeof replay>, life: Lifetime, buying: boolean) {
   const home = mkdtempSync(join(root, net + "-"));
   const ipc = join(home, "node.ipc");
   const source = await forkSource(net, lookup);
   life.own(source.close);
-  const args = anvilArgs(net, source.url, ipc);
+  const args = anvilArgs(net, source.url, ipc, buying);
   const child = spawn("/usr/bin/sandbox-exec",
     ["-p", profile(Number(new URL(source.url).port)), "anvil", ...args], {
     cwd: home, env: { HOME: home, PATH: process.env.PATH }, stdio: "ignore",
@@ -118,31 +121,39 @@ function freshLane(folder: string) {
   };
   const env = { E2E_LOCAL_DENY_WALLETS: read("exclude"), E2E_LOCAL_DENY_WALLETS_SHA256: read("exclude.sha256") };
   const fresh = () => privateKeyToAccount(generatePrivateKey());
-  const secret = generatePrivateKey();
-  const actors = { a: fresh(), b: fresh(), treasury: fresh(), curator: fresh(), relay: privateKeyToAccount(secret) };
+  const a = generatePrivateKey(), b = generatePrivateKey();
+  // Keep no relay signer in the launcher. The address conversion uses a temporary hex value.
+  const secret = randomBytes(32);
+  const relay = { address: privateKeyToAddress(`0x${secret.toString("hex")}`) };
+  const actors = { a: privateKeyToAccount(a), b: privateKeyToAccount(b), treasury: fresh(), curator: fresh(), relay };
   const addresses = Object.values(actors).map(a => a.address);
   if (new Set(addresses).size !== addresses.length || !disposableWallets(env, addresses))
     throw Error("Invalid exclusion list or excluded wallet");
-  return { lane: { actors, addresses, env }, secret };
+  return { lane: { actors, addresses, env }, secret, inboxes: { a, b } };
 }
 
 export function laneAccounts(folder: string) {
-  return freshLane(folder).lane;
+  const { lane, secret } = freshLane(folder);
+  secret.fill(0);
+  return lane;
 }
 
 type Options = { cache: string; exclusions: string; revision: string };
-export async function startStore(opts: Options, life: Lifetime, proof = false) {
+export async function startStore(opts: Options, life: Lifetime, proof = false, buying = false) {
   if (Object.keys(opts).sort().join() !== "cache,exclusions,revision") throw Error("Invalid stack options");
   if (!opts.revision || opts.revision !== cleanRevision()) throw Error("Wrong stack revision");
-  const { lane, secret } = freshLane(opts.exclusions);
-  const creator = lane.actors.treasury.address;
+  if (buying && !proof) throw Error("The purchase needs the guarded relay");
+  const { lane, secret, inboxes } = freshLane(opts.exclusions);
+  if (!proof) secret.fill(0);
+  life.own(() => secret.fill(0));
+  const creator = (buying ? lane.actors.a : lane.actors.treasury).address;
   const fresh = [...lane.addresses, item(creator).collection];
   const root = life.createRoot();
   let setup = true;
   async function fork(net: Network) {
     const pinned = replay(opts.cache, net);
     const header = pinned("eth_getBlockByNumber", [hex(pins[net].block), false]) as { timestamp: string };
-    return start(net, root, fixtureReads(net, fresh, pinned, Number(header.timestamp), proof), life);
+    return start(net, root, fixtureReads(net, fresh, pinned, Number(header.timestamp), proof, buying), life, buying);
   }
   const amoy = await fork("amoy");
   const sepolia = await fork("sepolia");
@@ -165,15 +176,16 @@ export async function startStore(opts: Options, life: Lifetime, proof = false) {
   setup = false;
   await verify();
   const gate = proof ? await writeGate(life, {
-    root, buyer: b, relay: relay.address, collection, verify, read: amoy.read,
+    root, buyer: b, relay: relay.address, collection, buying, verify, read: amoy.read,
     send: raw => amoy.rpc("eth_sendRawTransaction", [raw]),
   }) : undefined;
   let supplied = false;
   function supply(pipe: NodeJS.WritableStream) {
     if (!gate || supplied || life.closing) throw Error("No relay for this run");
     supplied = true;
-    const bytes = Buffer.from(gate.ticket + secret.slice(2), "hex");
+    const bytes = Buffer.concat([Buffer.from(gate.ticket, "hex"), secret]);
+    secret.fill(0);
     pipe.end(bytes, () => bytes.fill(0));
   }
-  return { root, lane, collection, verify, amoy: amoy.read, sepolia: sepolia.read, gate, supply };
+  return { root, lane, collection, verify, inboxes: buying ? inboxes : undefined, amoy: amoy.read, sepolia: sepolia.read, gate, supply };
 }

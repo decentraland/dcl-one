@@ -30,7 +30,7 @@ function check(value: unknown): asserts value {
 }
 
 type Lane = {
-  root: string; buyer: PrivateKeyAccount; relay: Hex; collection: Hex;
+  buying?: boolean; root: string; buyer: PrivateKeyAccount; relay: Hex; collection: Hex;
   read: Rpc; verify(): Promise<void>; send(raw: Hex): Promise<unknown>;
 };
 
@@ -53,6 +53,20 @@ async function expected(t: Terms, step: number) {
   check(typed.message.from === t.account && typed.message.nonce === "0" &&
     typed.message.functionSignature === data && Object.keys(typed.message).length === 3);
   return { target, data, typed };
+}
+
+export async function browserIntent(t: Terms, step: number, params: unknown[]) {
+  check(Array.isArray(params) && params.length === 2 && typeof params[0] === "string" &&
+    params[0].toLowerCase() === t.account.toLowerCase() && typeof params[1] === "string");
+  const { target, data } = await expected(t, step);
+  const typed = JSON.parse(params[1]);
+  const from = typed.message.from, to = typed.domain.verifyingContract;
+  check(from.toLowerCase() === t.account.toLowerCase() && to.toLowerCase() === target.toLowerCase());
+  const wanted = envelope(t, step ? "store" : "mana", data, true);
+  wanted.message.from = from;
+  wanted.domain.verifyingContract = to;
+  check(isDeepStrictEqual(typed, wanted));
+  return { from, to };
 }
 
 async function snapshot(lane: Lane, step: number) {
@@ -204,8 +218,47 @@ export async function writeGate(life: Lifetime, lane: Lane) {
   await once(server, "listening");
   const bound = server.address();
   check(bound && typeof bound !== "string");
+  const relay: { hash: Hex }[] = [];
+  async function sign(port: number, params?: unknown[]) {
+    live("ready");
+    phase = "checking request";
+    const ca = readFileSync(lane.root + "/cert");
+    const doc = await exchange(port, ca);
+    const book = doc.amoy as Record<string, string>;
+    const targets = contracts(t);
+    check(book?.MANAToken?.toLowerCase() === targets.mana.toLowerCase() &&
+      book?.CollectionStore?.toLowerCase() === targets.store.toLowerCase());
+    const { target, typed, data } = await expected(t, step);
+    const { from, to } = params ? await browserIntent(t, step, params) : { from: t.account, to: target };
+    const before = await snapshot(lane, step);
+    check(before.balance >= gas[step] * feeCap);
+    await lane.verify();
+    live("checking request");
+    sig = await lane.buyer.signTypedData({ ...typed, primaryType: "MetaTransaction" });
+    live("checking request");
+    posted = { transactionData: { from, params: [to, relayData(t.account, data, sig, false)] } };
+    phase = "signed";
+    return sig;
+  }
+  function accept(reply: unknown) {
+    live("mined");
+    check(confirmed && isDeepStrictEqual(reply, { ok: true, txHash: confirmed }));
+    relay.push({ hash: confirmed });
+    phase = ++step === 2 ? "done" : "ready";
+  }
   return {
-    port: bound.port, ticket, refuse,
+    port: bound.port, ticket, refuse, relay,
+    async ask(port: number, params: unknown[]) {
+      try {
+        check(lane.buying && Array.isArray(params));
+        return await sign(port, params);
+      } catch (error) { refuse(); throw error; }
+    },
+    reply(body: unknown) {
+      try { check(lane.buying); accept(body); }
+      catch (error) { refuse(); throw error; }
+    },
+    complete() { live("done"); check(costs.length === 2 && relay.length === 2); return costs; },
     admit(body: unknown) {
       try {
         live("signed");
@@ -216,33 +269,15 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     },
     async run(port: number) {
       try {
+        check(!lane.buying);
         live("ready");
-        phase = "running";
         const ca = readFileSync(lane.root + "/cert");
-        for (; step < 2; step++) {
-          const doc = await exchange(port, ca);
-          const book = doc.amoy as Record<string, string>;
-          const targets = contracts(t);
-          check(book?.MANAToken?.toLowerCase() === targets.mana.toLowerCase() &&
-            book?.CollectionStore?.toLowerCase() === targets.store.toLowerCase());
-          await lane.verify();
-          const before = await snapshot(lane, step);
-          const { target, typed, data } = await expected(t, step);
-          check(before.balance >= gas[step] * feeCap);
-          live("running");
-          sig = await lane.buyer.signTypedData({ ...typed, primaryType: "MetaTransaction" });
-          live("running");
-          posted = { transactionData: { from: t.account, params: [target, relayData(t.account, data, sig, false)] } };
-          phase = "signed";
-          const reply = await exchange(port, ca, posted);
-          live("mined");
-          check(confirmed && isDeepStrictEqual(reply, { ok: true, txHash: confirmed }));
-          phase = "running";
+        for (let i = 0; i < 2; i++) {
+          await sign(port);
+          accept(await exchange(port, ca, posted));
         }
         await lane.verify();
-        live("running");
-        phase = "done";
-        return costs;
+        return this.complete();
       } catch (error) { refuse(); throw error; }
     },
   };

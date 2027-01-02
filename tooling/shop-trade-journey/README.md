@@ -865,3 +865,35 @@ leaves this machine. Never reuse or fund them. The relay key travels to the exam
 only through an anonymous pipe. Wallet keys and signatures stay in memory. Only the
 transaction hashes are journaled inside the private run directory before submission.
 Keep any retained failure directory private. No capture, trace or report is produced.
+
+### Local browser purchase (UC-01a)
+
+Use the same macOS prerequisites and private directories as the local relay proof.
+Prepare the cache with `uc-01h-reads.mts "$net" --purchase`. This includes the relay
+reads, the two Amoy venues checked by the sales index and the pending block used
+to estimate gas after purchase. From a clean checkout run
+
+```sh
+node tooling/shop-trade-journey/build-local.mts
+node tooling/shop-trade-journey/local.mts UC-01a "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
+```
+
+A creates the collection during setup. A and B log in through separate browser
+contexts. Only B's original item page can request the two signatures during the
+purchase step. The browser can reach only the HTTPS gateway. The Shop alone can
+reach the private relay listeners. The same transaction limits and replay
+precautions as the standalone relay proof apply.
+
+The Amoy fork uses `--slots-in-an-epoch 0` for this case so that Anvil reports each
+mined block as finalized. This exercises the real collection, NFT, trade and sale
+indexes through the purchase block without measuring a network confirmation delay.
+The case checks the balance, copy count before and after reload, and My items.
+It checks both signed inboxes before buying, opens both bells afterwards and waits
+30 seconds before checking again for unexpected notifications. Only the signed
+in-app read is exposed. Email, push, webhook delivery and background jobs are off.
+The positive creator notice for a Store mint remains outside local coverage.
+The Shop produces that notice on Polygon mainnet only.
+
+The launcher prints a separate private folder for masked PNG captures. Files are
+numbered by capture, step and account. They remain after shutdown. Keep them out
+of version control. The launcher records no browser trace.

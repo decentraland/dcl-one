@@ -93,10 +93,131 @@ async fn split_rpc(
     Ok(format!("http://127.0.0.1:{split}{path}"))
 }
 
+use catalyst_shop::market::{
+    self, chain_jobs,
+    chain_walk::{self, ChainNet, Holdings, RpcSource},
+    sale_notices,
+};
+use catalyst_social::{notifications, rpc::profiles::Profiles};
+use std::sync::Arc;
+
+async fn publish(
+    state: &Arc<market::MarketplaceState>,
+    holdings: &Holdings,
+    net: ChainNet,
+    url: &str,
+) -> anyhow::Result<()> {
+    let pool = &state.pool;
+    let mut projections = chain_jobs::projections(state, net, None);
+    projections.sort_by_key(|p| !p.lease.contains("collections"));
+    for p in projections {
+        ensure!(p.url.as_str() == url);
+        let ix = (p.make)();
+        // The only sale in this fixture is on Amoy. Sepolia has no sale history in the cache.
+        if net == ChainNet::Ethereum && ix.indexer() == chain_walk::INDEXER_SALES {
+            continue;
+        }
+        let source = RpcSource::new(catalyst_chain_index::rpc::Rpc::at(&state.http, url));
+        let passes = if ix.indexer() == "collections" { 4 } else { 1 };
+        for _ in 0..passes {
+            if let Some(gate) = &p.gate {
+                ensure!(gate().await?.is_none());
+            }
+            chain_walk::job_pass(
+                pool,
+                &source,
+                ix.as_ref(),
+                &state.settings.market.indexes,
+                holdings,
+                None,
+                None,
+                &|_| {},
+            )
+            .await?;
+        }
+    }
+
+    Ok(())
+}
+
+async fn check_publication(state: &market::MarketplaceState, amoy: &str) -> anyhow::Result<()> {
+    let reply: serde_json::Value = state
+        .http
+        .post(amoy)
+        .json(&serde_json::json!({"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let head = i64::from_str_radix(
+        reply["result"]
+            .as_str()
+            .context("missing head")?
+            .trim_start_matches("0x"),
+        16,
+    )?;
+    let now = chrono::Utc::now();
+    for index in [
+        "collections",
+        chain_walk::INDEXER_NFT,
+        chain_walk::INDEXER_TRADE_EVENTS,
+        chain_walk::INDEXER_SALES,
+    ] {
+        let c = chain_walk::ready_cursor_on(&state.pool, index, ChainNet::Matic, 80002, now)
+            .await
+            .context("index not ready")?;
+        ensure!(c.folded_block == Some(head), "publication behind");
+    }
+    let links = sale_notices::Links {
+        marketplace: String::new(),
+        land_images: String::new(),
+        item_images: None,
+        items_mirror_enabled: false,
+        trade_chains: (11155111, 80002),
+    };
+    let pass = sale_notices::run_once(&state.pool, &links, now).await?;
+    // Only the trade sources follow the configured chains. The other sources require mainnet.
+    ensure!(
+        !pass
+            .waiting
+            .iter()
+            .any(|name| name.starts_with(chain_walk::INDEXER_TRADE_EVENTS))
+    );
+    Ok(())
+}
+
+// Mount the signed in-app read by itself. No delivery jobs, email sender settings or webhooks.
+fn inbox_settings() -> notifications::Settings {
+    notifications::Settings {
+        email: Default::default(),
+        service_base_url: String::new(),
+        event_slack_notices: false,
+        ..Default::default()
+    }
+}
+
+fn inbox(pool: sqlx::PgPool, http: Outbound, settings: notifications::Settings) -> axum::Router {
+    let state = notifications::State::new(
+        pool.clone(),
+        Profiles::new(Some(pool)),
+        settings,
+        http,
+        None,
+    );
+    axum::Router::new()
+        .route(
+            "/notifications/notifications",
+            axum::routing::get(notifications::handlers::get_notifications),
+        )
+        .with_state(Arc::new(state))
+}
+
 #[tokio::main(worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
     use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
     let (port, ports) = settings(&std::env::vars().collect())?;
+    let purchase = std::env::var("PURCHASE").is_ok_and(|value| value == "1");
+    ensure!(!purchase || ports.is_some());
     let revision = std::env::var("SHOP_LOCAL_REVISION")?;
     ensure!(option_env!("SHOP_LOCAL_REVISION") == Some(revision.as_str()));
     let root = std::path::PathBuf::from(std::env::var("HOME")?);
@@ -120,15 +241,11 @@ async fn main() -> anyhow::Result<()> {
     catalyst_db::bootstrap(&pool).await?;
     use catalyst_shop::{
         evm, mana,
-        market::{
-            self, chain_jobs,
-            chain_walk::{self, ChainNet, Holdings, RpcSource},
-            mirrors::{self, Mirror},
-        },
+        market::mirrors::{self, Mirror},
         rentals,
     };
     use dcl_http::HttpClientCfg;
-    use std::{sync::Arc, time::Duration};
+    use std::time::Duration;
     sqlx::query(
         "INSERT INTO economy.price_snapshots(source,mana_usd) VALUES ('local-fixture',0.25)",
     )
@@ -153,6 +270,7 @@ async fn main() -> anyhow::Result<()> {
         collections_enabled: true,
         collections_owned: vec![ChainNet::Matic],
         nft_enabled: true,
+        sales_enabled: purchase,
         trade_events_enabled: true,
         chain_id_matic: 80002,
         chain_id_ethereum: 11155111,
@@ -167,7 +285,7 @@ async fn main() -> anyhow::Result<()> {
     state.index.allow_loopback_for_tests();
     state.set_marketplace_features(true);
 
-    let holdings = Holdings::default();
+    let holdings = Arc::new(Holdings::default());
     for (net, url) in [(ChainNet::Matic, &amoy), (ChainNet::Ethereum, &eth)] {
         if net == ChainNet::Ethereum {
             // The empty Ethereum catalogue still needs a complete publication.
@@ -186,30 +304,10 @@ async fn main() -> anyhow::Result<()> {
             tokio::time::timeout(Duration::from_secs(60), rx).await???;
             jobs.shutdown(Duration::from_secs(5)).await;
         }
-        let mut projections = chain_jobs::projections(&state, net, None);
-        projections.sort_by_key(|p| !p.lease.contains("collections"));
-        for p in projections {
-            ensure!(p.url.as_str() == url);
-            let ix = (p.make)();
-            let source = RpcSource::new(catalyst_chain_index::rpc::Rpc::at(&state.http, url));
-            let passes = if ix.indexer() == "collections" { 4 } else { 1 };
-            for _ in 0..passes {
-                if let Some(gate) = &p.gate {
-                    ensure!(gate().await?.is_none());
-                }
-                chain_walk::job_pass(
-                    &pool,
-                    &source,
-                    ix.as_ref(),
-                    &state.settings.market.indexes,
-                    &holdings,
-                    None,
-                    None,
-                    &|_| {},
-                )
-                .await?;
-            }
-        }
+        publish(&state, &holdings, net, url).await?;
+    }
+    if purchase {
+        check_publication(&state, &amoy).await?;
     }
     let (ticket, polygon, relayer_private_key) = if let Some((write, split)) = ports {
         use std::io::Read;
@@ -221,10 +319,12 @@ async fn main() -> anyhow::Result<()> {
         input.read_exact(&mut bytes)?;
         ensure!(input.read(&mut [0])? == 0);
         let ticket = hex::encode(&bytes[..32]);
-        let url = split_rpc(state.http.clone(), amoy, write, split, &ticket).await?;
-        (ticket, url, Some(hex::encode(&bytes[32..])))
+        let url = split_rpc(state.http.clone(), amoy.clone(), write, split, &ticket).await?;
+        let relay = hex::encode(&bytes[32..]);
+        bytes.fill(0);
+        (ticket, url, Some(relay))
     } else {
-        (String::new(), amoy, None)
+        (String::new(), amoy.clone(), None)
     };
     let payments = Arc::new(
         evm::State::new(
@@ -268,7 +368,7 @@ async fn main() -> anyhow::Result<()> {
     let app = market::router(state.clone())
         .nest(
             "/shop-api",
-            market::market_router(state).merge(mana::shop_router(Arc::new(quotes))),
+            market::market_router(state.clone()).merge(mana::shop_router(Arc::new(quotes))),
         )
         .merge(evm::contracts_document_router())
         .merge(catalyst_shop::treasury::router(payments.clone()));
@@ -277,9 +377,23 @@ async fn main() -> anyhow::Result<()> {
     } else {
         app
     };
+    let app = if purchase {
+        app.merge(inbox(
+            state.pool.clone(),
+            state.http.clone(),
+            inbox_settings(),
+        ))
+    } else {
+        app
+    };
+    let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let app = app.layer(axum::middleware::from_fn(
         move |req: axum::extract::Request, next: axum::middleware::Next| {
             let ticket = ticket.clone();
+            let state = state.clone();
+            let holdings = holdings.clone();
+            let sent = sent.clone();
+            let amoy = amoy.clone();
             async move {
                 use axum::http::{Method, StatusCode};
                 if req.uri().path().starts_with("/transactions-api") {
@@ -293,6 +407,26 @@ async fn main() -> anyhow::Result<()> {
                             .get("x-local-proof")
                             .and_then(|v| v.to_str().ok())
                             != Some(ticket.as_str())
+                    {
+                        return Err(StatusCode::FORBIDDEN);
+                    }
+                    let response = next.run(req).await;
+                    if purchase
+                        && response.status() == StatusCode::OK
+                        && sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1
+                    {
+                        publish(&state, &holdings, ChainNet::Matic, &amoy)
+                            .await
+                            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                        check_publication(&state, &amoy)
+                            .await
+                            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                    }
+                    return Ok(response);
+                } else if req.uri().path().starts_with("/notifications") {
+                    if !purchase
+                        || req.method() != Method::GET
+                        || req.uri().path() != "/notifications/notifications"
                     {
                         return Err(StatusCode::FORBIDDEN);
                     }
@@ -353,4 +487,57 @@ fn startup_accepts_only_the_two_chains_and_distinct_local_ports() -> anyhow::Res
         assert!(settings(&bad).is_err(), "{key}");
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn inbox_has_no_delivery_routes_or_outbound_requests() -> anyhow::Result<()> {
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use tower::ServiceExt;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy_with(sqlx::postgres::PgConnectOptions::new());
+    let mut settings = inbox_settings();
+    assert!(settings.email.api_url.is_empty());
+    assert!(settings.email.sendgrid_api_key.is_none());
+    assert!(settings.email.sendgrid_account_api_key.is_none());
+    assert!(!settings.event_slack_notices && !settings.first_wear_enabled);
+    assert!(settings.notification_service_token.is_none());
+    // Give any attempted delivery a reachable destination. No dispatcher is installed.
+    let sink = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    settings.service_base_url = format!("http://127.0.0.1:{}", sink.local_addr()?.port());
+    settings
+        .email
+        .api_url
+        .clone_from(&settings.service_base_url);
+    let app = inbox(pool, Outbound::for_tests(), settings);
+    let calls = async {
+        for route in [
+            "notifications",
+            "notifications/email",
+            "push",
+            "webhook",
+            "broadcast",
+        ] {
+            let req = Request::post(format!("/notifications/{route}")).body(Body::empty())?;
+            let reply = app.clone().oneshot(req).await?;
+            assert!(matches!(
+                reply.status(),
+                StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+            ));
+        }
+        let unsigned = Request::get("/notifications/notifications").body(Body::empty())?;
+        let reply = app.oneshot(unsigned).await?;
+        assert!(matches!(
+            reply.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::BAD_REQUEST
+        ));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        Ok(())
+    };
+    tokio::select! {
+        _ = sink.accept() => anyhow::bail!("unexpected delivery"),
+        result = calls => result,
+    }
 }
