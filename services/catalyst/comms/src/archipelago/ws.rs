@@ -19,7 +19,7 @@ use std::time::Duration;
 pub(crate) mod control_position;
 mod io;
 mod legacy_decode;
-mod legacy_fence;
+pub(super) mod legacy_fence;
 pub mod raw_transport;
 
 const MAX_CLIENT_MESSAGE_BYTES: usize = 16 * 1024;
@@ -438,8 +438,11 @@ async fn handle_socket(
                                         socket.accept_credit(Some(welcome_credit));
                                         // Final policy completion elects the exact transport synchronously.
                                         let admitted = state.registry.begin_admission(&signer).and_then(|ticket| ticket.commit_with_budget(&session, socket.output_budget()))
-                                            .map(|(link, rx, previous)| (link, rx, previous,
-                                                state.gatekeeper.cluster.control_v4_audience.as_ref().map(|_| legacy_fence::LegacyFence::new())));
+                                            .map(|(link, rx, previous)| {
+                                                let fence = state.gatekeeper.cluster.control_v4_audience.as_ref()
+                                                    .map(|_| legacy_fence::LegacyFence::new(state.settled_sockets.clone(), link.id));
+                                                (link, rx, previous, fence)
+                                            });
                                         drop(guard);
                                         let Some((link, rx, previous, fence)) = admitted else {
                                             tracing::info!(addr = %signer, session = %session, "rejecting superseded handshake admission");
@@ -528,7 +531,7 @@ async fn handle_socket(
             }
             _ = async {
                 match registration.as_mut().and_then(|current| current.fence.as_mut()) {
-                    Some(fence) => { fence.timer.tick().await; }
+                    Some(fence) => fence.due().await,
                     None => std::future::pending().await,
                 }
             } => {
@@ -541,8 +544,7 @@ async fn handle_socket(
                     state.registry.detach_selected_realm(&current.link);
                     state.gatekeeper.announce_session(&current.address, &current.session);
                 }
-                // An exhausted SQL deadline must leave a receive interval before the next poll.
-                fence.timer.reset();
+                fence.polled();
             }
 
         }

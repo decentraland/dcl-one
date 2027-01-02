@@ -351,7 +351,14 @@ handshake success and latency, upgrade 429 and 503 responses, and pending-handsh
   `dcl_connector_legacy_assignment_attempts_total`. The rate of
   `dcl_connector_legacy_assignment_reads_total` counts successful reads
   including missing rows. A gap between those rates can include failures,
-  timeouts or in-flight queries. These series exclude complete checks.
+  timeouts or in-flight queries. These series exclude complete checks and the
+  shared read. A settled socket still makes its own read when its complete check
+  is due, about once every 30 seconds.
+- One read every two seconds (`archipelago-settled-sockets`) answers for the
+  sockets a poll found settled, 1,000 in a statement. It returns those whose
+  assignment or registered Pulse is another, is gone or is no longer renewed,
+  and wakes them to poll. The others skip their own read while the last shared
+  one started less than four seconds ago and the complete check still counts.
 - Pulse fetches its optional full flags URL independently. The shared
   publisher uses a site audience and stores parsed JSON. Pulse depends on
   input order, duplicate detection and its process-local limiter defaults.

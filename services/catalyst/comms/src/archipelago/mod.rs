@@ -158,6 +158,7 @@ pub async fn build_state_for_role(
         gatekeeper,
         challenges,
         control_v4,
+        settled_sockets: Default::default(),
         replica_id,
         ban_checker,
         deny_list,
@@ -168,6 +169,9 @@ pub async fn build_state_for_role(
         },
     });
     feed::start(&state, jobs);
+    if state.primary {
+        ws::legacy_fence::SettledSockets::start(&state, jobs);
+    }
     Ok(state)
 }
 
@@ -390,12 +394,12 @@ mod tests {
 
         for (primary, writes) in [(false, false), (false, true), (true, false), (true, true)] {
             let jobs = crate::jobs::Jobs::new();
-            let gatekeeper =
-                Arc::new(comms_state(lazy_pool()).with_bus(Arc::new(InProcessBus::new())));
+            let mut gatekeeper = comms_state(lazy_pool()).with_bus(Arc::new(InProcessBus::new()));
+            gatekeeper.cluster.control_v4_audience = Some("realm-a".into());
             let recorder = Arc::new(RecordedLogins::default());
             let state = super::build_state_for_role(
                 Settings::for_tests(),
-                gatekeeper,
+                Arc::new(gatekeeper),
                 writes.then(|| recorder.clone() as Arc<dyn LoginRecorder>),
                 primary,
                 &jobs,
@@ -412,6 +416,7 @@ mod tests {
                     .count(),
                 usize::from(primary)
             );
+            assert_eq!(registered("archipelago-settled-sockets"), primary);
             assert!(!registered("archipelago-metrics"));
             assert!(!registered("archipelago-ban-sweep"));
             assert_eq!(
