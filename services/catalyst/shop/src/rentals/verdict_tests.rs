@@ -43,7 +43,8 @@ pub(super) struct Case {
 
 impl Case {
     /// Whether the line has a rent on the listing that the log up to `through`
-    /// does not have. A fold clears or keeps such a rent only with #6399.
+    /// does not have, or a rented listing without one that may not reopen. A
+    /// fold clears or keeps such a rent, and ends such a listing, only with #6399.
     fn waits(&self, through: i64) -> bool {
         let mut stored = self.stored.splitn(3, '/');
         let (status, stored) = (stored.next().unwrap(), stored.nth(1).unwrap());
@@ -57,7 +58,8 @@ impl Case {
             |e| rent(Some(e.block_time), e.tenant.as_deref(), e.rental_days),
         );
         let rented = matches!(status, "executed" | "claimed");
-        stored != rent && (rented || logged.is_none())
+        let refused = rented && logged.is_none() && self.moment == "taken";
+        refused || stored != rent && (rented || logged.is_none())
     }
 }
 
@@ -413,12 +415,12 @@ async fn the_verdicts_agree_with_lean() {
     }
     let [runs, waits] = [false, true];
     let expected = BTreeMap::from([
-        (("full", runs), 539),
-        (("full", waits), 195),
-        (("incremental", runs), 539),
-        (("incremental", waits), 195),
-        (("single", runs), 481),
-        (("single", waits), 253),
+        (("full", runs), 533),
+        (("full", waits), 201),
+        (("incremental", runs), 533),
+        (("incremental", waits), 201),
+        (("single", runs), 475),
+        (("single", waits), 259),
     ]);
     assert_eq!(lines, expected);
 }

@@ -164,7 +164,8 @@ structure Moment where
   (expired taken : Bool)
 
 -- fn apply_verdicts: `reopen` for an open verdict and for a leftover, else the
--- closing UPDATE. A listing that cannot reopen loses the rent, unless it is rented.
+-- closing UPDATE. A listing that cannot reopen loses the rent, and ends as
+-- cancelled when it was rented.
 def write (m : Moment) (v : Verdict) (row : Row) : Row :=
   if v.status = .opened ∨ v.leftover then
     let cleared := if row.status = .opened ∨ row.status = .cancelled then
@@ -172,7 +173,9 @@ def write (m : Moment) (v : Verdict) (row : Row) : Row :=
     if v.leftover then cleared
     else if m.expired then
       if row.status = .cancelled then cleared else ⟨.cancelled, some .expired, none⟩
-    else if m.taken then cleared else ⟨.opened, none, none⟩
+    else if m.taken then
+      if row.status = .opened ∨ row.status = .cancelled then cleared else ⟨.cancelled, none, none⟩
+    else ⟨.opened, none, none⟩
   else if row.status = .cancelled ∧ v.status = .cancelled then row
   else
     ⟨v.status,
@@ -759,15 +762,18 @@ theorem givenUp :
 
 -- `incremental` needs a settled listing. One stored after the event that
 -- closes it stays open. One that a rewind should reopen, while another listing
--- of the asset is open, stays cancelled, executed or claimed.
+-- of the asset is open, stays cancelled or ends so. A later rebuild opens it only
+-- when a nonce had cancelled it.
 theorem unsettled :
     let other := at_ 60 (.signerIndex 8 1)
     (fold calm 60 (some 50) offer [raise 40, other] fresh).status = .opened ∧
     (fold calm 60 none offer [raise 40, other] fresh).status = .cancelled ∧
     ∀ row ∈ [stored .cancelled, stored .executed (some 45), stored .claimed (some 45)],
-      fold ⟨false, true⟩ 60 none offer [] row = row ∧
-      fold calm 60 (some 50) offer [other] row = row ∧
-      (fold calm 60 none offer [other] row).status = .opened := by decide
+      let left := fold ⟨false, true⟩ 60 none offer [] row
+      left = (if row.status = .cancelled then row else ⟨.cancelled, none, none⟩) ∧
+      fold calm 60 (some 50) offer [other] left = left ∧
+      (fold calm 60 none offer [other] left).status =
+        (if row.status = .cancelled then .opened else .cancelled) := by decide
 
 -- A refresh of the published events alone, up to block 50, of an open listing. A
 -- raised nonce is at 40, and the listing's own rent is at 60, not folded yet.

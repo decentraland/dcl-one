@@ -338,8 +338,8 @@ pull request.
 |---|---|---|---|
 | [price_cases.txt](../../services/catalyst/shop/src/credits/price_cases.txt) | 340 | 337 | 3 for #6414 |
 | [wallet_cases.txt](../../services/catalyst/shop/src/credits/wallet_cases.txt), for Wallet, Debt and WalletPasses | 671 | 380 | 289 for #6384, 2 for #6414 |
-| [verdict_cases.txt](../../services/catalyst/shop/src/rentals/verdict_cases.txt), full and incremental folds | 734 | 539 | 195 for #6399 |
-| The same, the log of one listing | 734 | 481 | 253 for #6399 |
+| [verdict_cases.txt](../../services/catalyst/shop/src/rentals/verdict_cases.txt), full and incremental folds | 734 | 533 | 201 for #6399 |
+| The same, the log of one listing | 734 | 475 | 259 for #6399 |
 | The same, a refresh, and a new listing | 734 | 0 | 734 for #6385 and for #6269 |
 | [land_cases.txt](../../services/catalyst/land-authz/src/tests/land_cases.txt), folds and rewinds without replays | 311 | 311 | |
 | [archive_marker_cases.txt](../../services/catalyst/shop/src/market/archive_marker_cases.txt), the marker of the bid history | 137 | 137 | |
