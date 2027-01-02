@@ -5077,43 +5077,72 @@ mod tests {
                                         own_tokens_compared += usize::from(own);
                                     }
                                 }
-                                for large in [false, true] {
+                                // The total has no page, offset or large-owner argument.
+                                // Check both gates once per plan in this repeatable-read
+                                // snapshot. Windows 1 and 2 share the generic plan.
+                                if window < 2 {
+                                    let mut total = async |gated: bool| {
+                                        let _gate = owner_gate::gated(gated);
+                                        let (sql, args) = build_nfts_total(&f, s, land, now, since);
+                                        sqlx::query_scalar_with::<_, i64, _>(
+                                            sqlx::AssertSqlSafe(sql),
+                                            args,
+                                        )
+                                        .fetch_one(&mut *tx)
+                                        .await
+                                        .unwrap()
+                                    };
+                                    let gated = total(true).await;
+                                    let expected = total(false).await;
+                                    assert_eq!(
+                                        gated, expected,
+                                        "{q:?}, lessor {lessor}, legs {legs}, floor {since:?}, total for window {window}"
+                                    );
+                                }
+                                // list_page_at only asks about the owner's size for
+                                // order sorts that can include unlisted tokens. Check
+                                // that the other pages have identical SQL for both sizes.
+                                let reads_large = matches!(sort, "recently_listed" | "cheapest")
+                                    && on_sale != Some("true");
+                                assert_eq!(reads_large, sorts_on_orders(&f) && !on_sale_only(&f));
+                                let sizes: &[bool] = if reads_large {
+                                    &[false, true]
+                                } else {
+                                    &[false]
+                                };
+                                for &large in sizes {
                                     let mut read = async |gated: bool| {
                                         let _gate = owner_gate::gated(gated);
-                                        let (page, args) = build_nfts_page(
-                                            &f,
-                                            s,
-                                            land,
-                                            first,
-                                            skip,
-                                            now,
-                                            since,
-                                            large,
-                                            LastSale::default(),
-                                            None,
-                                        );
-                                        let (total, total_args) =
-                                            build_nfts_total(&f, s, land, now, since);
+                                        let build = |size| {
+                                            build_nfts_page(
+                                                &f,
+                                                s,
+                                                land,
+                                                first,
+                                                skip,
+                                                now,
+                                                since,
+                                                size,
+                                                LastSale::default(),
+                                                None,
+                                            )
+                                        };
+                                        let (page, args) = build(large);
+                                        if !reads_large {
+                                            assert_eq!(page, build(true).0, "{q:?}");
+                                        }
                                         let gate = page.contains(OWNER_V3_CTE);
                                         let rows =
                                             sqlx::query_with(sqlx::AssertSqlSafe(page), args)
                                                 .fetch_all(&mut *tx)
                                                 .await
                                                 .unwrap();
-                                        let total: i64 = sqlx::query_scalar_with(
-                                            sqlx::AssertSqlSafe(total),
-                                            total_args,
-                                        )
-                                        .fetch_one(&mut *tx)
-                                        .await
-                                        .unwrap();
-                                        (raw_rows(&rows), total, gate)
+                                        (raw_rows(&rows), gate)
                                     };
-                                    let (rows, total, gate) = read(true).await;
-                                    let (expected, expected_total, _) = read(false).await;
+                                    let (rows, gate) = read(true).await;
+                                    let (expected, _) = read(false).await;
                                     assert_eq!(
-                                        (&rows, total),
-                                        (&expected, expected_total),
+                                        rows, expected,
                                         "{q:?}, lessor {lessor}, legs {legs}, floor {since:?}, \
                                          window ({first}, {skip}), large {large}"
                                     );
