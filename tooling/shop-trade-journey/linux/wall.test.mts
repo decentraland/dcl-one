@@ -22,13 +22,17 @@ test("every check passes inside, and only the run folder can be written", t => {
     const began = Date.now();
     await checkWall();
     console.log("Wall checks: " + (Date.now() - began) + " ms");
+    const { contained } = await import(${JSON.stringify(join(lib, "stack-life.mts"))});
+    const child = JSON.stringify(contained([4101], "anvil", "--port", "0"));
+    if (child !== '["anvil",["--port","0"]]') throw Error("A child would start as " + child);
+    if ((await import("node:os")).tmpdir() !== "/tmp") throw Error("The inherited TMPDIR is still set");
     writeFileSync("/tmp/written", "");
     const reason = await checkWall().then(() => "", error => error.message);
     if (!reason.endsWith("folder isn't empty")) throw Error("A used run folder was accepted");
     try { writeFileSync(${JSON.stringify(join(lib, "written"))}, ""); } catch (error) { if (error.code === "EROFS") process.exit(7); }`;
   const { run, args } = build(t, process.execPath, "--input-type=module", "-e", code);
   const began = Date.now();
-  const result = spawnSync("/bin/sh", args, { encoding: "utf8", timeout: 60_000 });
+  const result = spawnSync("/bin/sh", args, { encoding: "utf8", timeout: 60_000, env: { ...process.env, TMPDIR: homedir() } });
   t.diagnostic("Whole start: " + (Date.now() - began) + " ms. " + result.stdout.trim());
   assert.equal(result.status, 7, result.stderr);
   assert.deepEqual(readdirSync(run), ["written"]);

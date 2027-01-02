@@ -2,26 +2,13 @@ import type { Frame } from "playwright-core";
 import { lobby } from "./cases-world.mts";
 import { cents, centsOf, CREDIT, type Cents } from "./credits.mts";
 import { Waiting } from "./evidence.mts";
-import { AMOY } from "./places.mts";
 import { PAGE_MS, type Scenario } from "./scenarios.mts";
-import { worldDialog } from "./world-choice.mts";
+import { checkCartQuote, finishedQuote, worldDialog } from "./world-choice.mts";
 import { proveBlock, sameCredits, worldGuard } from "./world-guard.mts";
 import { catalogueOf, openSection, selectItem } from "./world-purchase.mts";
 
 const wait = { timeout: PAGE_MS };
 type Priced = { contract: string; itemId: string; name: string; credits: number };
-
-/** One copy of each item in the cart, and nothing else. */
-export function checkCartQuote(body: unknown, items: readonly Priced[]) {
-  type Line = { quantity?: unknown; asset?: { chainId?: unknown; contract?: string; token?: { kind?: string; itemId?: string } } };
-  const lines = (body as { lines?: Line[] } | null)?.lines;
-  const key = (contract = "", itemId = "") => contract.toLowerCase() + "/" + itemId;
-  const asked = Array.isArray(lines) ? lines.filter(l => l.quantity === 1 && l.asset?.chainId === AMOY.chain.id && l.asset.token?.kind === "item")
-    .map(l => key(l.asset!.contract, l.asset!.token!.itemId)) : [];
-  const expected = items.map(i => key(i.contract, i.itemId));
-  if (asked.length !== lines?.length || JSON.stringify(asked.sort()) !== JSON.stringify(expected.sort()))
-    throw new Error("The Shop didn't ask for the price of one copy of each item in the cart");
-}
 
 export const cartCount = (n: number) => n ? `Cart, ${n} ${n === 1 ? "item" : "items"}` : "Cart";
 
@@ -56,8 +43,9 @@ export const WORLD_CART: Scenario = {
     const adds = (which: "first" | "second") => ({
       name: `A opens a ${which} wearable and presses Add to cart. The cart's button counts it`, part: "when" as const, actor: "A",
       async run() {
+        // The two cheapest: if they don't fit in A's Credits, no two do.
         const chosen = await selectItem(hud, sites, rows, "wearable", n => cents(spent() + n + (which === "first" ? 1 : 0)) <= before!.free,
-          card => !items.some(i => i.name === card.name || (i.contract === card.contract && i.itemId === card.itemId)));
+          card => !items.some(i => i.name === card.name || (i.contract === card.contract && i.itemId === card.itemId)), true);
         await chosen.panel.getByRole("button", { name: /^Add to cart$/i }).click(wait);
         items.push({ ...chosen.card, price: chosen.price });
         await badge(hud, items.length).waitFor(wait);
@@ -66,9 +54,10 @@ export const WORLD_CART: Scenario = {
     });
     return [{
       name: "A opens the Shop in the lobby with an empty cart. Nothing can be paid in this case", part: "given", actor: "A", async run(s) {
+        // Counted first: the last step runs for a blocked case too, and A has already signed in.
+        requests = a.wallet.wanted.length;
         before = await balance();
         if (before.free < 2 * CREDIT) throw new Waiting("A needs at least 2 Credits for this case");
-        requests = a.wallet.wanted.length;
         // No item is staged, so any request to reserve Credits fails the case.
         await worldGuard(a, sites);
         rows = catalogueOf(a, sites);
@@ -85,17 +74,20 @@ export const WORLD_CART: Scenario = {
         return showsCart(hud, items);
       },
     }, {
-      name: "A presses Checkout. One dialog shows both wearables and lets A pay for them together", part: "when", actor: "A", async run() {
+      name: "A presses Checkout. One dialog shows both wearables, each with its price, and lets A pay for them together", part: "when", actor: "A", async run() {
         const [request] = await Promise.all([
           a.page.waitForRequest(r => r.method() === "POST" && r.url() === sites + "/shop-api/v1/purchase-offers", wait),
           cart(hud).getByRole("button", { name: /^Checkout$/i }).click(wait),
         ]);
         checkCartQuote(request.postDataJSON(), items);
-        const response = await request.response();
-        if (!response || await response.finished()) throw new Error("The purchase quote did not finish");
         const view = worldDialog(a);
-        for (const item of items) await view.getByTitle(item.name, { exact: true }).first().waitFor(wait);
-        await view.getByRole("button", { name: /^Buy items$/i }).waitFor(wait);
+        const title = await finishedQuote(await request.response(), view);
+        for (const item of items)
+          await view.getByTitle(item.name, { exact: true }).locator("xpath=../..").getByTitle(item.price, { exact: true }).waitFor(wait);
+        if (title === "Choose your payment method") return "Credits and Polygon MANA offered";
+        if (title.toLowerCase() !== `buy ${items.length} items`) throw new Error("The purchase opened at “" + title + "”");
+        await view.getByRole("button", { name: /^Buy items$/i, disabled: false }).waitFor(wait);
+        return "The Shop offered Credits alone, and “Buy items” can be pressed";
       },
     }, {
       name: "A chooses Cancel. Nothing was bought, and both wearables are still in the cart", part: "then", actor: "A", async run() {

@@ -23,7 +23,7 @@ import { aboutNow, holdsOffer, offerNotice, accepted, landReceived, noOffersLeft
 import { acceptOffer, appears, buyButton, cancelOffer, finishSending, finishWith, freeToken, idleToken, listToken, makeOffer, ownerAction, removeListing, sendTo, shopApi, text, tokenUrl, type ResaleRow, type Token } from "./shop.mts";
 import { onlyOf, previewLandSale, previewListing, showStaged, showRental, stagedRental, type StagedRental } from "./staged.mts";
 import { seenByShop } from "./shop-node.mts";
-import { seesAllowance, seesApproval, seesGasBalance, seesNoCoins, stage } from "./stage.mts";
+import { seesAllowance, seesApproval, seesGasBalance, seesNoCoins, seesRentGas, stage } from "./stage.mts";
 import { accepts, cancels, claimsBack, either, letsSell, letsSpendMana, maskEnd, registers, rents, rentsOut, signs, stopsMana, stopsRenting, transfers, type Period } from "./stops.mts";
 
 const LAND_BY_EMAIL = `${INBOX}, and that account's own ETH, MANA and LAND on Sepolia`;
@@ -847,6 +847,7 @@ const RENT = variants("UC-29", "Rent a LAND", [
           name: "A reviews one day and types the total without paying", part: "when", actor: "A",
           async run(s) {
             const allowance = await c.chain.readContract({ address: SEPOLIA.mana, abi: erc20Abi, functionName: "allowance", args: [c.a.address, SEPOLIA_RENTALS] });
+            await seesRentGas(c.a, SEPOLIA, land);
             await picksPeriod(c, c.a, land, DAY_AND_WEEK!, s);
             await reviewsRental(c.a, day, s);
             const confirm = c.a.page.getByRole("dialog").locator('[data-step="confirm"]');

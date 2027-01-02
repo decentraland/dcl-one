@@ -19,14 +19,19 @@ export function checkChoiceFunds(item: Choice, mana: bigint, credits: number) {
   } else if (mana >= parseEther(item.mana)) throw new Waiting(`A needs less than ${item.mana} MANA on Amoy`);
 }
 
-export function checkWorldQuote(body: unknown, item: { contract: string; itemId: string }) {
+/** The Shop asked for the price of one copy of each of these, and of nothing else. */
+export function checkCartQuote(body: unknown, items: readonly { contract: string; itemId: string }[]) {
   type Line = { quantity?: unknown; asset?: { chainId?: unknown; contract?: string; token?: { kind?: string; itemId?: string } } };
   const lines = (body as { lines?: Line[] } | null)?.lines;
-  const asset = lines?.[0]?.asset;
-  if (!Array.isArray(lines) || lines.length !== 1 || lines[0]?.quantity !== 1 || asset?.chainId !== AMOY.chain.id ||
-      asset.contract?.toLowerCase() !== item.contract.toLowerCase() || asset.token?.kind !== "item" || asset.token.itemId !== item.itemId)
-    throw new Error("The Shop didn't ask for one copy of the selected Amoy item");
+  const key = (contract = "", itemId = "") => contract.toLowerCase() + "/" + itemId;
+  const asked = Array.isArray(lines) ? lines.filter(l => l.quantity === 1 && l.asset?.chainId === AMOY.chain.id && l.asset.token?.kind === "item")
+    .map(l => key(l.asset!.contract, l.asset!.token!.itemId)) : [];
+  const expected = items.map(i => key(i.contract, i.itemId));
+  if (asked.length !== lines?.length || JSON.stringify(asked.sort()) !== JSON.stringify(expected.sort()))
+    throw new Error("The Shop didn't ask for the price of one copy of each selected Amoy item");
 }
+
+export const checkWorldQuote = (body: unknown, item: { contract: string; itemId: string }) => checkCartQuote(body, [item]);
 
 export function choiceHeading(title: string) {
   if (/^Buy item$/i.test(title)) throw new Error("The Shop offered only Credits for an item priced in MANA");
@@ -51,7 +56,7 @@ export async function pickOnly(view: Locator, name: "Credits" | "Polygon MANA") 
 export async function finishedQuote(response: Response | null, view: Locator) {
   if (!response || await response.finished()) throw new Error("The purchase quote did not finish");
   // The loading dialog already has the item's name, Cancel and a disabled Buy button.
-  await view.getByRole("button", { name: /^(Buy item|Buy credits|Try again)$/i, disabled: false })
+  await view.getByRole("button", { name: /^(Buy items?|Buy credits|Try again)$/i, disabled: false })
     .or(view.locator("label:has(input)")).first().waitFor(wait);
   return (await view.locator('xpath=.//*[@role="group" and @aria-label]//h2').first().textContent(wait) ?? "").trim();
 }

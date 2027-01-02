@@ -881,8 +881,14 @@ outside `/tmp` and `/run`, which are hidden. With absolute paths, and a new empt
 sh "$PWD/tooling/shop-trade-journey/lib/linux-wall.sh" "$RUN" "$(command -v node)" "$PWD/tooling/shop-trade-journey/local.mts" UC-01h "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
 ```
 
+PostgreSQL's programs have to be on `PATH`. Ubuntu keeps them in `/usr/lib/postgresql/<version>/bin`, which isn't there by default.
+An interruption ends everything inside at once, so nothing is cleaned or printed, and the run's files stay in `RUN`.
+After a failure, the printed `/tmp/shop-…` is `$RUN/shop-…` outside the wall.
+
 Not covered: processes inside can reach each other and read the run's files and the machine's disk. It isn't recorded
-who tried to go outside. vsock, which reaches the machine's own host, and io_uring aren't refused. Chromium
+who tried to go outside. vsock, which reaches the machine's own host, and io_uring aren't refused. The check doesn't see
+a listening socket that was renamed after binding, or one created after the check outside the hidden folders.
+Close both gaps before using the wall on any machine other than GitHub's temporary ones. Chromium
 runs without its own sandbox, as on macOS, and the run prints it. The job must hold no secrets. `pnpm test:linux` tests the real wall. No CI job runs it yet.
 
 ### Local relay proof

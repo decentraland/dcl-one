@@ -9,4 +9,4 @@ set -eu
 run=$(realpath "$1")
 shift
 exec /usr/bin/bwrap --unshare-user --unshare-net --unshare-pid --unshare-ipc --cap-drop ALL --die-with-parent \
-  --ro-bind / / --dev /dev --proc /proc --tmpfs /run --ro-bind-data 3 /run/outside-sockets --bind "$run" /tmp --chdir / -- "$@" 3</proc/net/unix
+  --ro-bind / / --dev /dev --proc /proc --tmpfs /run --ro-bind-data 3 /run/outside-sockets --bind "$run" /tmp --setenv TMPDIR /tmp --chdir / -- "$@" 3</proc/net/unix
