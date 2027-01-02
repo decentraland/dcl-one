@@ -12,7 +12,7 @@ import { AMOY } from "./places.mts";
 import { terms } from "./stack-send.mts";
 import { store } from "./stack-store.mts";
 import { digest, header, hex, pins, type Read } from "./stack-cache.mts";
-import { creditCall, creditHash, creditMoves, creditSlots, creditsReads, creditState, oneCredit, refusedCredits, signerSlot } from "./stack-credits.mts";
+import { creditCall, creditHash, creditMoves, creditSlotReads, creditSlots, creditSlotsProblem, creditsReads, creditState, oneCredit, refusedCredits, signerSlot } from "./stack-credits.mts";
 import { settingsEndpoint, settingsReads } from "./stack-settings.mts";
 import { DEFAULT_RPC } from "./wallet.mts";
 
@@ -61,6 +61,76 @@ test("the Credits supplement asks only for the contract's code, once, and adds i
   assert.equal(statSync(kept).mode & 0o777, 0o600);
   assert.deepEqual(JSON.parse(readFileSync(kept, "utf8")), [...rows, [code, "0x"]]);
   assert.deepEqual(run(), ["earlier refused answers", 0, true]);
+});
+
+/** A list that passes every check, in the order of the note. The block is in hour 500000, and that hour credited 3 MANA. */
+const timestamp = toHex(500_000 * 3600 + 120);
+const fine = [5n, 1n, 0n, 1n, 5n * one, 3n * one, 500_000n, 1n, 0n, 0n, 0n, 0n, 2n * one, 0n];
+
+test("the 14 reads are the cleared ones, and each value is what the payment needs", () => {
+  const manager = "0xb65fd692d15c30c3adcacdd5ccf80e1facecfc7c", store = "0xe36abc9ec616c83caaa386541380829106149d68", block = "0x361d8a0";
+  const at = (type: string, key: Hex, slot: Hex | bigint) =>
+    keccak256(encodeAbiParameters([{ type }, { type: "bytes32" }], [key, typeof slot === "bigint" ? toHex(slot, { size: 32 }) : slot]));
+  const executor = (who: Hex) => keccak256((pad("0xfd165a73", { dir: "right", size: 32 }) + at("address", who, 14n).slice(2)) as Hex);
+  const slots: [string, Hex][] = [
+    ...(["0x1", "0x2", "0x9", "0xa", "0xb", "0xc", at("address", store, 13n),
+      // PASS_THROUGH_EXECUTORS in settlement.rs.
+      executor("0x84c682b1b862859730446bca5b853a5693aefc84"), executor("0xc9a9c416fbfd424d09e3f905142799abb10c2fa7"), executor("0x5e359ebd4cc379f46020fac720261dc9c1d80404"),
+    ] as Hex[]).map(slot => [manager, slot] as [string, Hex]),
+    [AMOY.mana.toLowerCase(), at("address", manager, 0n)], [AMOY.mana.toLowerCase(), at("address", store, at("address", manager, 1n))],
+  ];
+  assert.deepEqual(creditSlotReads(), [{ method: "eth_getBalance", params: [manager, block] }, { method: "eth_getTransactionCount", params: [manager, block] },
+    ...slots.map(([contract, slot]) => ({ method: "eth_getStorageAt", params: [contract, toHex(BigInt(slot)), block] }))]);
+  const problem = (change: Record<number, bigint> = {}) => creditSlotsProblem([[{ method: "eth_chainId", params: [] }, "0x13882"], [header("amoy"), { timestamp }],
+    ...creditSlotReads().map((r, i): [Read, unknown] => [r, toHex(change[i + 1] ?? fine[i], { size: 32 })])]);
+  // Numbered as in the list.
+  for (const ok of [{}, { 1: 0n, 2: 0n }, { 1: 9n ** 9n }, { 14: maxUint256 }, { 7: 0n, 6: 5n * one }, { 7: 499_999n, 6: 5n * one }, { 5: 2n * one, 6: 0n }] as Record<number, bigint>[]) assert.equal(problem(ok), undefined);
+  for (const [change, says] of [
+    [{ 3: 1n }, /paused/], [{ 4: 0n }, /locked/], [{ 4: 2n }, /locked/], [{ 5: 2n * one - 1n }, /limit is under 2 MANA/], [{ 7: 500_001n }, /after the block/],
+    [{ 6: 3n * one + 1n }, /is left of its hourly limit/], [{ 6: 6n * one }, /is left of its hourly limit/],
+    [{ 8: 0n }, /switches/], [{ 8: 256n }, /switches/], [{ 8: 257n }, /switches/], [{ 9: 1n }, /marketplace/],
+    [{ 10: 1n }, /executor 1/], [{ 11: 1n }, /executor 2/], [{ 12: 1n }, /executor 3/], [{ 13: 2n * one - 1n }, /it has under 2 MANA/],
+  ] as [Record<number, bigint>, RegExp][]) assert.match(problem(change) ?? "", says);
+  assert.match(creditSlotsProblem([[{ method: "eth_chainId", params: [] }, "0x13882"], [header("amoy"), { timestamp }]]) ?? "", /incomplete/);
+});
+
+test("the 14 reads are asked once, in 16 requests, and only their rows are added", t => {
+  const dir = mkdtempSync(join(tmpdir(), "credit-slots-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "amoy.json"), runner = join(dir, "controlled.mjs"), count = join(dir, "count"), list = creditSlotReads();
+  const block = { hash: pins.amoy.hash, number: hex(pins.amoy.block), timestamp };
+  const rows: [Read, unknown][] = [[{ method: "eth_chainId", params: [] }, hex(80002)], [header("amoy"), block], [creditsReads()[0], "0x1234"]];
+  const save = (x: unknown[]) => JSON.stringify({ rows: x, checksum: digest(JSON.stringify(x)) });
+  const answers = (values: bigint[]) => [hex(80002), block, ...values.map((v, i) => toHex(v, i > 1 ? { size: 32 } : {}))];
+  const command = new URL("../prepare-cache.mts", import.meta.url).href;
+  function run(values = fine, asked: Read[] = list) {
+    writeFileSync(file, save(rows));
+    writeFileSync(runner, `
+      import { appendFileSync } from "node:fs";
+      const answers = ${JSON.stringify(answers(values))};
+      globalThis.fetch = async (_, { body }) => {
+        const { id, method, params } = JSON.parse(body);
+        appendFileSync(${JSON.stringify(count)}, JSON.stringify({ method, params }) + "\\n");
+        return Response.json({ jsonrpc: "2.0", id, result: answers[id - 1] });
+      };
+      await import(${JSON.stringify(command)});
+    `);
+    writeFileSync(count, "");
+    const child = spawnSync(process.execPath, [runner, "amoy", dir, "--credits-slots"], { env: {}, input: DEFAULT_RPC[80002] + "\n" + JSON.stringify(asked), encoding: "utf8", timeout: 5000 });
+    return { says: child.stderr.trim(), asked: readFileSync(count, "utf8").trim().split("\n").filter(Boolean).map(l => JSON.parse(l)), rows: JSON.parse(readFileSync(file, "utf8")).rows, kept: readdirSync(dir).includes(refusedCredits) };
+  }
+  const good = run();
+  assert.deepEqual([good.says, good.kept], ["", false]);
+  assert.deepEqual(good.asked, [rows[0][0], rows[1][0], ...list]);
+  assert.deepEqual(good.rows, [...rows, ...list.map((r, i) => [r, answers(fine)[i + 2]])]);
+  for (const other of [list.slice(1), [...list].reverse(), [...list, creditsReads()[0]], creditsReads()])
+    assert.deepEqual(run(fine, other), { says: "Cache preparation failed at read list", asked: [], rows, kept: false });
+  // Too little MANA: everything was asked, nothing is saved, and the answers stay apart.
+  const poor = run(fine.with(12, one));
+  assert.deepEqual([poor.says, poor.asked.length, poor.rows, poor.kept], ["Cache preparation failed at contracts (it has under 2 MANA)", 16, rows, true]);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, refusedCredits), "utf8")).length, 16);
+  const again = run();
+  assert.deepEqual([again.says, again.asked.length], ["Cache preparation failed at earlier refused answers", 0]);
 });
 
 const a = privateKeyToAccount(generatePrivateKey()), signer = privateKeyToAccount(generatePrivateKey());

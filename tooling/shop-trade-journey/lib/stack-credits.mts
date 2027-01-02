@@ -18,6 +18,46 @@ export function creditsProblem(rows: [Read, unknown][]) {
   if (!/^0x[0-9a-f]{2}/i.test(String(code))) return "CreditsManager has no code";
 }
 
+const mana = "0x7ad72b9f944ea9793cf4055d88f81138cc2c63a0";
+const any = () => true, zero = (v: bigint) => v === 0n;
+/**
+ * Everything else that one payment and the node's checks read at the pinned block: what, where, what its value must be, and what
+ * the tool says when it isn't. The slots come from the compiler's layout of the deployed source.
+ */
+const creditValues: [method: "eth_getBalance" | "eth_getTransactionCount" | "eth_getStorageAt", contract: string, slot: string, ok: (v: bigint) => boolean, problem: string][] = [
+  ["eth_getBalance", AMOY_CREDITS_MANAGER, "", any, ""],
+  ["eth_getTransactionCount", AMOY_CREDITS_MANAGER, "", any, ""],
+  ["eth_getStorageAt", AMOY_CREDITS_MANAGER, "0x1", zero, "CreditsManager is paused"],
+  ["eth_getStorageAt", AMOY_CREDITS_MANAGER, "0x2", v => v === 1n, "CreditsManager is locked"],
+  ["eth_getStorageAt", AMOY_CREDITS_MANAGER, "0x9", v => v >= 2n * one, "its hourly limit is under 2 MANA"],
+  ["eth_getStorageAt", AMOY_CREDITS_MANAGER, "0xa", any, ""],
+  // Checked below, against the block's hour.
+  ["eth_getStorageAt", AMOY_CREDITS_MANAGER, "0xb", any, ""],
+  // Two switches in one slot: new items on, resales off.
+  ["eth_getStorageAt", AMOY_CREDITS_MANAGER, "0xc", v => v === 1n, "its sales switches are not new items only"],
+  ["eth_getStorageAt", AMOY_CREDITS_MANAGER, "0xad2542b52072559863dcfcfd3d04c7f9c27b74598e3da125624e54a9eb871aa", zero, "it has the Store as a marketplace"],
+  ["eth_getStorageAt", AMOY_CREDITS_MANAGER, "0x5c19454b44b4df0b8b565696e7bc2c96f9fbb886957b8f894cbcf2354dde490f", zero, "it allows executor 1"],
+  ["eth_getStorageAt", AMOY_CREDITS_MANAGER, "0x6c951072980beb250efda65b7613c760c49581fe6961776af0a4bf2d9bf12638", zero, "it allows executor 2"],
+  ["eth_getStorageAt", AMOY_CREDITS_MANAGER, "0x5e98eefe832b6359c94d8da5ab8ba534f65978761e34b6167f04f0ad43cbb5b8", zero, "it allows executor 3"],
+  ["eth_getStorageAt", mana, "0xf5fea78853e2d309fc38f20d53b1f4fee28634d642a673c3bf77beb7816f694a", v => v >= 2n * one, "it has under 2 MANA"],
+  ["eth_getStorageAt", mana, "0x4bb366f04576df20f62f14c6ee24fc33ef1fb2eacf45957e90183d646c5b2b9e", any, ""],
+];
+
+export const creditSlotReads = (): Read[] => creditValues.map(([method, contract, slot]) =>
+  ({ method, params: [contract.toLowerCase(), ...(slot ? [slot] : []), hex(pins.amoy.block)] }));
+
+/** The first value that isn't what the payment needs. `rows`: the chain, the block and the list, in that order. */
+export function creditSlotsProblem(rows: [Read, unknown][]) {
+  const values = rows.slice(2).map(([, v]) => BigInt(String(v)));
+  if (values.length !== creditValues.length) return "the list is incomplete";
+  for (const [i, [, , , ok, problem]] of creditValues.entries()) if (!ok(values[i]!)) return problem;
+  const hour = BigInt((rows[1]![1] as { timestamp: string }).timestamp) / 3600n;
+  const [limit, credited, last] = [values[4]!, values[5]!, values[6]!];
+  if (last > hour) return "its last hour is after the block";
+  // What it credited counts only within that same hour.
+  if (last === hour && limit - credited < 2n * one) return "under 2 MANA is left of its hourly limit";
+}
+
 /** What A pays for each item: 1 MANA is 25 cents at the local rate, and the node rounds each line up to whole Credits of 10 cents. */
 const centsEach = 30;
 /** The node signs 2% over the price (`DEFAULT_ORACLE_BUFFER_BPS`). The contract takes only the price. */
