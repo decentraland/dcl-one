@@ -19,6 +19,7 @@
 
 use crate::shared::casts::len_i64;
 use crate::shared::now_utc;
+use crate::shared::postgres::escape_like;
 use std::sync::Arc;
 
 use sqlx::{PgExecutor, PgPool, Row};
@@ -59,17 +60,9 @@ pub fn value_size_bytes(serialized: &str) -> i64 {
 }
 
 fn prefix_pattern(prefix: Option<&str>) -> Option<String> {
-    prefix.filter(|p| !p.is_empty()).map(|p| {
-        let mut pat = String::with_capacity(p.len() + 1);
-        for c in p.chars() {
-            if matches!(c, '\\' | '%' | '_') {
-                pat.push('\\');
-            }
-            pat.push(c);
-        }
-        pat.push('%');
-        pat
-    })
+    prefix
+        .filter(|p| !p.is_empty())
+        .map(|p| format!("{}%", escape_like(p)))
 }
 
 /// The advisory-lock key of a write: a world's quota spans its scenes

@@ -1,4 +1,4 @@
-//! SQLx/PostgreSQL connection failures shared by Catalyst readers and writers.
+//! SQLx/PostgreSQL connection failures and `LIKE` literals shared by Catalyst readers and writers.
 
 /// Lost transport, exhausted/closed pool, or a PostgreSQL connection exception or shutdown.
 pub fn connection_lost(error: &sqlx::Error) -> bool {
@@ -48,9 +48,34 @@ pub async fn bound_statement(
     Ok(())
 }
 
+/// `literal` inside a `LIKE` or `ILIKE` pattern whose escape character is `\`
+/// (the default): `\`, `%` and `_` match only themselves.
+pub fn escape_like(literal: &str) -> String {
+    let mut escaped = String::with_capacity(literal.len());
+    for c in literal.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn like_literals_escape_the_wildcards_and_the_escape_character() {
+        for (literal, escaped) in [
+            ("", ""),
+            ("plain é", "plain é"),
+            ("50%_off\\", "50\\%\\_off\\\\"),
+            ("\\%", "\\\\\\%"),
+        ] {
+            assert_eq!(escape_like(literal), escaped);
+        }
+    }
 
     #[test]
     fn connection_classification_preserves_each_workers_retry_scope() {

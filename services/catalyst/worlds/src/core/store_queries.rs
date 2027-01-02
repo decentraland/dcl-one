@@ -1,5 +1,6 @@
 //! Worlds queries persistence on the shared pool.
 use super::*;
+use crate::shared::postgres::escape_like;
 
 fn world_from_row(r: &PgRow) -> WorldRecord {
     WorldRecord {
@@ -159,21 +160,6 @@ pub async fn entities_for_worlds(
     })))
 }
 
-/// `term` as an ILIKE substring pattern with its wildcards and the escape
-/// character taken literally.
-fn ilike_contains(term: &str) -> String {
-    let mut out = String::with_capacity(term.len() + 2);
-    out.push('%');
-    for c in term.chars() {
-        if matches!(c, '\\' | '%' | '_') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out.push('%');
-    out
-}
-
 /// Whether `pg_trgm` is installed, asked once per process like WCS's search
 /// component; without it the search is full-text plus ILIKE only.
 async fn trigram_available(pool: &PgPool) -> bool {
@@ -272,7 +258,10 @@ pub async fn list_worlds_public(
         .authorized_deployer
         .as_deref()
         .map(str::to_lowercase);
-    let pattern = filters.search.as_deref().map(ilike_contains);
+    let pattern = filters
+        .search
+        .as_deref()
+        .map(|term| format!("%{}%", escape_like(term)));
     let rows = sqlx::query(sqlx::AssertSqlSafe(main_sql))
         .bind(&deployer)
         .bind(filters.has_deployed_scenes)

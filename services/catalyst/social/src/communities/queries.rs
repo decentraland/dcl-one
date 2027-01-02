@@ -22,6 +22,7 @@ use crate::{Address, CommunityId, CommunityStanding};
 
 use super::dto::*;
 use super::http::Pagination;
+use crate::shared::postgres::escape_like;
 
 /// The members count of community `{alias}.id`: the count of its
 /// `community_members`, plus, for a mirrored community, the upstream's
@@ -106,12 +107,6 @@ fn default_visibility_clause(
     } else {
         Some("NOT c.unlisted".to_string())
     }
-}
-
-fn escape_like(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
 }
 
 pub async fn community_exists(
@@ -1475,10 +1470,5 @@ mod tests {
         assert_eq!(normalize_role("moderator"), "moderator");
         assert_eq!(normalize_role("member"), "member");
         assert_eq!(normalize_role("whatever"), "member");
-    }
-
-    #[test]
-    fn like_patterns_escape_the_wildcards() {
-        assert_eq!(escape_like("a%b_c"), "a\\%b\\_c");
     }
 }

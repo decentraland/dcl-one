@@ -9,6 +9,7 @@
 //! millisecond value and `to_timestamp($n / 1000.0)` the matching bound.
 
 use crate::shared::casts::{ApproxF64, f64_to_i64, index_usize, len_i32, len_i64};
+use crate::shared::postgres::escape_like;
 use bytes::Bytes;
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool, Row, postgres::PgRow, types::Json};
@@ -551,12 +552,6 @@ pub async fn masked_entity_docs_by_ids(
 pub struct PrefixDocsResult {
     pub total: i64,
     pub entities: Vec<EntityDoc>,
-}
-
-fn escape_like(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
 }
 
 /// Entities whose active pointer starts with `prefix` (a collection URN) in
@@ -1479,10 +1474,5 @@ mod tests {
             provenance_json("s".into(), "o".into(), 1.0, Some(2.0), true)["status"],
             "unpublished"
         );
-    }
-
-    #[test]
-    fn like_prefix_is_escaped() {
-        assert_eq!(escape_like("a_b%c\\"), "a\\_b\\%c\\\\");
     }
 }
