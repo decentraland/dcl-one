@@ -596,6 +596,25 @@ test("only the signed rental reaches the Shop, and the budget keeps its removal 
   await assert.rejects(rent().allow(200_001n), /email-offer-budget/);
 });
 
+test("a rental is sent with the last byte that the page gives its signature, and with nothing else changed", async () => {
+  const made = rental();
+  const raw = await account.signTypedData(made.request.typedData as never);
+  const ends = (signature: Hex, v: string) => (signature.slice(0, -2) + v) as Hex;
+  const answers = async (signature: Hex) => {
+    const { gate, wallet } = rent();
+    wallet.allows = rentsOut(token, periods);
+    await gate.offer(made.request, async () => signature);
+    return gate;
+  };
+  const [full, short] = raw.endsWith("1b") ? ["1b", "00"] : ["1c", "01"];
+  for (const signed of [ends(raw, short), ends(raw, full)]) {
+    const gate = await answers(signed);
+    const wrong = [ends(raw, full === "1b" ? "1c" : "1b"), ends(raw, short), ("0x" + (raw[2] === "0" ? "1" : "0") + raw.slice(3)) as Hex];
+    for (const signature of wrong) assert.throws(() => gate.publish(made.publication(signature)), /email-offer-mismatch/);
+    gate.publish(made.publication(ends(raw, full)));
+  }
+});
+
 test("the next nonce cannot authorize a second payment for the same offer", async () => {
   const { gate, wallet, state, approve } = setup();
   wallet.allows = () => {};

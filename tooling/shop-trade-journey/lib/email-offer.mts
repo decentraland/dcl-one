@@ -114,6 +114,9 @@ const rentals = parseAbi([
   "function getRental(address, uint256) view returns (address lessor, address tenant, uint256 endDate)",
 ]);
 
+/** The page sends a rental's signature with a last byte of 27 or 28, also when the signer answered 0 or 1. */
+const sent = (signature: Hex) => signature.replace(/0([01])$/, (_, v) => v === "0" ? "1b" : "1c");
+
 /** The rental of exactly this LAND, to anyone, for 1 or 7 days at this MANA a day, until the end of the day that the page's form starts with. */
 export function rentalTerms(body: Record<string, unknown>, address: Hex, tokenId: string | undefined, price: string) {
   const signer = address.toLowerCase();
@@ -147,7 +150,7 @@ export function rentalTerms(body: Record<string, unknown>, address: Hex, tokenId
       matches(value, {
         network: "ETHEREUM", chainId, expiration: expires * 1000, contractAddress: SEPOLIA_LAND, tokenId, nonces: indexes,
         periods: days.map(d => ({ minDays: Number(d), maxDays: Number(d), pricePerDay: perDay })),
-        rentalContractAddress: SEPOLIA_RENTALS, signature, target: zeroAddress,
+        rentalContractAddress: SEPOLIA_RENTALS, signature: sent(signature), target: zeroAddress,
       });
     },
     /** A rent raises the index too, so whether somebody rented it is read first, all at one block. */
