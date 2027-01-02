@@ -184,12 +184,13 @@ plus portables and global scenes) are 0; any other scene is its squared distance
 player to the nearest point of its nearest parcel (its `Partition`, refreshed each frame by
 `update_scene_partitions`); both are divided by the time since the scene was last sent, so a
 starved scene rises. A scene behind the rendering camera (every corner of every parcel behind
-it) counts as four times farther (`BEHIND_SCENE_TICK_PENALTY`), so it keeps ticking and yields
-first when frame time runs short. Distance is always from the player; only facing comes from
-the camera, and with no rendering camera (headless) nothing is behind. The same partitions rank
-the ipfs request slots (`publish_download_priorities`, on frames with a download waiting; which
-hashes take part is settled by component hooks on `SceneHash` and `PartitionedDownloads`, not by
-a system in this set); see the
+it on the ground plane, while the camera is near level, `behind_test_applies`) counts as four
+times farther (`BEHIND_SCENE_TICK_PENALTY`), so it keeps ticking and yields first when frame
+time runs short. Distance is always from the player; only facing comes from the camera, and with
+no rendering camera (headless), or one pitched steeply up or down, nothing is behind. The same
+partitions rank the ipfs request slots (`publish_download_priorities`, on frames with a download
+waiting; which hashes take part is settled by component hooks on `SceneHash` and
+`PartitionedDownloads`, not by a system in this set); see the
 [ADR](../../../../docs/adr/2026-11-02-explorer-nearest-first-priority.md). A scene is skipped
 while in flight, broken, or blocked (unless it is the system scene), and is not sent twice in
 one frame. A scene that has not replied for ten seconds is marked broken and its slot freed.
@@ -204,6 +205,24 @@ leave in the order they were queued.
 
 Everything downstream of the loop reads bevy components. A system that needs scene data never
 reads the CRDT store directly; it queries the component the `UpdateWorld` system wrote.
+
+### Scene Update Limit
+
+The Scene Update Limit setting (Performance; Off by default, Normal or High) keeps a scene out of
+the frame's queue while its tick key is over the level's threshold (`max_tick_key`,
+`crates/scene_runner/src/scene_partition.rs`; `tick_held` in `lib.rs`). The key falls as the
+scene waits, so the rate falls with distance, four times faster behind the camera. For the
+threshold a scene nearer than 16 m counts as 16 m away and never as behind: at 60 fps it ticks
+every second frame on Normal and every third on High. No scene is held longer than half a second
+(`MAX_TICK_HOLD_SECS`); a released scene takes its place in the queue by the same key.
+
+Never held: the player's scene, also while they are still arriving in it; portable, global, named
+priority and system scenes; a scene under the inspector; the scene being baked into an imposter;
+and a scene before `SCENE_LOADED_TICK`. Nothing is held without a rendering camera (headless), in
+photo mode or while a scene's cinematic camera has the view (`tick_limit_lifted`). The runtime
+debug panel's "Scene Update Limit" section (`/scene_update_limit_state`) shows the level and the
+scene-frames held since startup. See the
+[ADR](../../../../docs/adr/2026-11-24-explorer-scene-tick-rate-bands.md).
 
 ## PostUpdate
 

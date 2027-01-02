@@ -364,11 +364,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   grounded means within 0.2 m of the ground, as for the animation, and the opacity rises
   over the next 0.2 m instead of the last metre: with the projector's 0.5 fade factor,
   Unity's ramp left the blob nearly invisible before the player landed.
-- **Scene and download priority without distance buckets.** unity-explorer ranks scenes and
-  asset loads by distance buckets and a bucket-indexed tick-rate table. We keep the aging
-  scheduler and measure raw squared distance from the player to the nearest point of a scene's
-  nearest parcel (not its corner); a scene behind the rendering camera counts four times
-  farther in the tick queue (no once-a-second cap, no frozen far scenes). Request slots go to
+- **Scene and download priority without distance buckets; an optional Scene Update Limit.**
+  unity-explorer ranks scenes and asset loads by distance buckets and sets each scene's tick rate
+  from a bucket-indexed table. We keep the aging scheduler and measure raw squared distance from
+  the player to the nearest point of a scene's nearest parcel (not its corner); a scene behind the
+  rendering camera, while that is near level, counts four times farther in the tick queue. The
+  Scene Update Limit setting, Off by default, holds a scene back while its tick key is over a
+  threshold, for at most half a second, so no far scene is frozen
+  ([scheduling](scheduling.md#scene-update-limit),
+  [ADR](../../../../docs/adr/2026-11-24-explorer-scene-tick-rate-bands.md)). Request slots go to
   the head of the best-ranked queue (one per scene, wearable or emote hash, and one for requests
   with no hash): the player's own wearables and the emotes they play or have equipped, then the
   player's scenes,

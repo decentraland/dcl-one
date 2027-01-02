@@ -51,6 +51,7 @@ use oob_setting::OobSetting;
 use player_settings::{JumpSetting, RunSpeedSetting, WalkSpeedSetting};
 use rings::{FarLodRingSetting, ImposterRingSetting, LiveSceneRingSetting, NearLodRingSetting};
 use scene_threads::SceneThreadsSetting;
+use scene_update_limit::SceneUpdateLimitSetting;
 use shadow_settings::{LightCountSetting, ShadowCasterCountSetting, ShadowDistanceSetting};
 use spring_bones_setting::SpringBonesSetting;
 use video_threads::VideoThreadsSetting;
@@ -95,6 +96,7 @@ pub mod render_scale_setting;
 mod rings;
 mod scene_control_override;
 pub mod scene_threads;
+mod scene_update_limit;
 pub mod sensitivity;
 pub mod shadow_settings;
 pub mod sky_reflection_setting;
@@ -258,6 +260,7 @@ impl Plugin for SettingBridgePlugin {
             &config,
         );
         add_int_setting::<SceneThreadsSetting>(app, &mut settings, &mut schedule, &config);
+        add_enum_setting::<SceneUpdateLimitSetting>(app, &mut settings, &mut schedule, &config);
         // before the slider it overrides, so the panel lists the switch first
         add_enum_setting::<UnlimitedAvatarsSetting>(app, &mut settings, &mut schedule, &config);
         add_int_setting::<MaxAvatarsSetting>(app, &mut settings, &mut schedule, &config);

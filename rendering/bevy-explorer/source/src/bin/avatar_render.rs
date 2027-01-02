@@ -175,7 +175,7 @@ use bevy::{
 use collectibles::{wearables::Wearable, Collectibles};
 use common::{
     profile::{AvatarWireFormat, SerializedProfile},
-    structs::{AppConfig, GraphicsSettings, SceneImposterBake},
+    structs::{AppConfig, GraphicsSettings, SceneImposterBake, SceneUpdateLimit},
 };
 use comms::profile::UserProfile;
 use dcl_deno_ipc::init_runtime;
@@ -557,6 +557,7 @@ fn main() -> AppExit {
             ..base_config.graphics
         },
         scene_imposter_bake: SceneImposterBake::Off,
+        scene_update_limit: SceneUpdateLimit::Off,
         ..base_config
     };
 

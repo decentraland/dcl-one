@@ -1,6 +1,13 @@
 # ADR: The Explorer orders scenes and downloads from the camera, nearest first, without distance buckets
 
-- Status: Accepted
+- Status: Partially superseded
+- Superseded by: [Scene Update Limit](2026-11-24-explorer-scene-tick-rate-bands.md), in two points:
+  "while frame time is spare nothing changes: every eligible scene is sent" no longer holds while
+  the player has that setting on (it is off by default), and the behind test now holds only while
+  the camera is near level.
+- Retained scope: everything else, including the partition, the tick key, download ordering and the
+  rejections of a tick-rate table and of a once-a-second cap behind the camera.
+- Status changed: 2026-11-24
 - Date: 2026-11-02
 
 ## Context

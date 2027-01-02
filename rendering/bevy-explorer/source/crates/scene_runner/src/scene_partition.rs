@@ -5,7 +5,7 @@ use bevy::{
 
 use common::{
     partition::{point_partition, scene_partition, LoadPriority, Tier},
-    structs::{PrimaryCamera, PrimaryUser},
+    structs::{CameraView, PrimaryCamera, PrimaryUser, SceneUpdateLimit},
 };
 use ipfs::IpfsResource;
 
@@ -53,6 +53,32 @@ pub fn release_scene_hash(world: DeferredWorld, context: HookContext) {
 /// A scene behind the camera counts as this many times farther in the tick queue: it keeps
 /// ticking, and yields first when frame time runs short.
 pub const BEHIND_SCENE_TICK_PENALTY: f32 = 4.0;
+
+/// The Scene Update Limit counts a scene nearer than this (squared metres, one parcel) as this
+/// far, and never as behind the camera: the player can back into its colliders and hears its
+/// audio.
+pub(crate) const TICK_HOLD_MIN_SQR_DISTANCE: f32 = 16.0 * 16.0;
+
+/// The Scene Update Limit holds no scene back longer than this, however far it is.
+pub(crate) const MAX_TICK_HOLD_SECS: f64 = 0.5;
+
+/// The tick key (`scene_tick_key`) over which a scene waits. At `TICK_HOLD_MIN_SQR_DISTANCE` the
+/// levels wait 1.5 and 2.5 frames at 60 fps: between two frames, so frame jitter cannot flip the
+/// rate of the nearest scenes.
+pub(crate) fn max_tick_key(level: SceneUpdateLimit) -> f32 {
+    match level {
+        SceneUpdateLimit::Off => f32::INFINITY,
+        SceneUpdateLimit::Normal => 40.0 * TICK_HOLD_MIN_SQR_DISTANCE,
+        SceneUpdateLimit::High => 24.0 * TICK_HOLD_MIN_SQR_DISTANCE,
+    }
+}
+
+/// Whether the Scene Update Limit holds no scene this frame. `camera` is the rendering camera and
+/// whether it frames a photo: without one (the headless server) nothing is limited, and the photo
+/// camera and a scene's cinematic camera may frame scenes far from the player.
+pub(crate) fn tick_limit_lifted(camera: Option<(&PrimaryCamera, bool)>) -> bool {
+    camera.is_none_or(|(primary, photo_mode)| photo_mode || primary.view() == CameraView::Cinematic)
+}
 
 /// Where partitions are measured from: distance from the player, facing from the rendering
 /// camera (a `PrimaryCamera` with a `Camera`). Without one, as on the headless server whose

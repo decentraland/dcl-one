@@ -165,6 +165,9 @@ pub const SCENE_JS_SPAWN_TICK: u32 = 1;
 pub const SCENE_FIRST_DISPATCH_TICK: u32 = 2;
 /// The reply to the scene's first `onUpdate`.
 pub const SCENE_FIRST_UPDATE_TICK: u32 = 3;
+/// The tick from which a scene counts as loaded: the fourth after its first `onUpdate` reply
+/// ([`SCENE_FIRST_UPDATE_TICK`]).
+pub(crate) const SCENE_LOADED_TICK: u32 = 7;
 
 pub const SCENE_LOG_BUFFER_SIZE: usize = 100;
 
