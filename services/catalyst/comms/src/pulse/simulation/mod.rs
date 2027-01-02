@@ -18,8 +18,8 @@ use crate::pulse::interest::{
 use crate::pulse::metrics::traffic::{DELTA_TIERS, DeliveryMetrics};
 use crate::pulse::realm_grids::RealmSpatialGrids;
 use crate::pulse::snapshot::{
-    ChangeMoment, EmoteState, IdentityBoard, PeerSnapshot, ProfileBoard, SceneAnimationState,
-    SceneClip, SceneContent, SnapshotBoard, TickBoards,
+    ChangeMoment, EmoteState, PeerSnapshot, ProfileBoard, SceneAnimationState, SceneClip,
+    SceneContent, SnapshotBoard, TickBoards,
 };
 use crate::pulse::transport::host::PACKET_OVERHEAD;
 
@@ -158,6 +158,25 @@ pub struct PeerToPeerView {
     pub last_sent_wallet_id: Option<String>,
     pub last_sent_tier: PeerViewSimulationTier,
     pub content_keys: ContentKeys,
+}
+
+impl PeerToPeerView {
+    /// Whether the observer was sent `latest`, at this tier, and nothing more is due of it. One
+    /// sequence number is one snapshot for as long as a view lasts: where the board starts a
+    /// subject's sequence again, the views of it are dropped too.
+    fn holds(&self, latest: &PeerSnapshot, tier: PeerViewSimulationTier) -> bool {
+        self.last_sent_snapshot.seq == latest.seq
+            && self.last_sent_tier.value() == tier.value()
+            && !self.content_keys.owed
+    }
+
+    fn is_of(&self, wallet: Option<&str>) -> bool {
+        match (self.last_sent_wallet_id.as_deref(), wallet) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
 }
 
 /// The keys of a subject's scene files one observer is sent: no faster than the subject may
@@ -853,21 +872,33 @@ impl PeerSimulation {
                 continue;
             };
 
-            let has_view = self
+            let wallet = if is_self_mirror {
+                Some(SELF_MIRROR_WALLET_ID)
+            } else {
+                identity.wallet_by_peer(entry.subject)
+            };
+            let mut view = self
                 .observer_views
-                .get(&observer_id)
-                .map(|m| m.contains_key(&entry.subject))
-                .unwrap_or(false);
-            let mut is_new = !has_view;
-
-            if !is_new
-                && self.detect_and_handle_aliasing(
-                    observer_id,
-                    entry.subject,
-                    is_self_mirror,
-                    identity,
-                )
+                .get_mut(&observer_id)
+                .and_then(|views| views.get_mut(&entry.subject));
+            let other_wallet = view.as_ref().is_some_and(|view| !view.is_of(wallet));
+            // Nothing changed between the two: one lookup, and no copy of the view.
+            if let Some(view) = view.as_mut()
+                && !other_wallet
+                && view.holds(latest, entry.tier)
+                && (positional_only
+                    || view.last_sent_profile_version == profiles.get(entry.subject))
+                && !resync
+                    .as_deref()
+                    .is_some_and(|requests| requests.contains_key(&entry.subject))
             {
+                view.last_seen_tick = tick_counter;
+                continue;
+            }
+            let mut is_new = view.is_none();
+
+            if other_wallet {
+                self.end_view(observer_id, entry.subject);
                 is_new = true;
             }
 
@@ -877,18 +908,7 @@ impl PeerSimulation {
                     .realm
                     != latest.realm
             {
-                self.send(
-                    observer_id,
-                    ServerMessage {
-                        message: Some(server_message::Message::PlayerLeft(PlayerLeft {
-                            subject_id: entry.subject,
-                        })),
-                    },
-                    PacketMode::Reliable,
-                );
-                if let Some(views) = self.observer_views.get_mut(&observer_id) {
-                    views.remove(&entry.subject);
-                }
+                self.end_view(observer_id, entry.subject);
                 is_new = true;
                 if let Some(requests) = resync.as_deref_mut() {
                     requests.remove(&entry.subject);
@@ -989,34 +1009,8 @@ impl PeerSimulation {
         self.new_subjects = new_subjects;
     }
 
-    fn detect_and_handle_aliasing(
-        &mut self,
-        observer_id: u32,
-        subject_id: u32,
-        is_self_mirror: bool,
-        identity: &IdentityBoard,
-    ) -> bool {
-        let current_wallet: Option<&str> = if is_self_mirror {
-            Some(SELF_MIRROR_WALLET_ID)
-        } else {
-            identity.wallet_by_peer(subject_id)
-        };
-
-        let last_sent = self
-            .observer_views
-            .get(&observer_id)
-            .and_then(|m| m.get(&subject_id))
-            .and_then(|v| v.last_sent_wallet_id.as_deref());
-
-        let same = match (last_sent, current_wallet) {
-            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-            (None, None) => true,
-            _ => false,
-        };
-        if same {
-            return false;
-        }
-
+    /// The observer is told that the subject left, and its view of it is dropped.
+    fn end_view(&mut self, observer_id: u32, subject_id: u32) {
         self.send(
             observer_id,
             ServerMessage {
@@ -1029,7 +1023,6 @@ impl PeerSimulation {
         if let Some(m) = self.observer_views.get_mut(&observer_id) {
             m.remove(&subject_id);
         }
-        true
     }
 
     fn handle_new_subject(

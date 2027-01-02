@@ -12,7 +12,7 @@ use crate::pulse::interest::{
 };
 use crate::pulse::messages::spec;
 use crate::pulse::realm_grids::RealmSpatialGrids;
-use crate::pulse::snapshot::{EmoteState, PeerSnapshotPublisher};
+use crate::pulse::snapshot::{EmoteState, IdentityBoard, PeerSnapshotPublisher};
 
 mod join_burst;
 mod pacing;
@@ -1211,6 +1211,38 @@ fn joined_for(out: &[OutgoingMessage], target: u32, uid: &str) -> bool {
             && matches!(&m.message.message,
                 Some(server_message::Message::PlayerJoined(pj)) if pj.user_id == uid)
     })
+}
+
+/// A pair in which nothing changed is not looked into, and a change of any kind still is.
+#[test]
+fn a_player_who_stands_still_is_not_scanned_again() {
+    const N: u32 = 8;
+    let mut w = World::sized(N as usize);
+    for id in 0..N {
+        w.connect(id, &format!("0xwallet{id}"));
+        w.teleport(id, P_IN, v3(8.0, 8.0), "r");
+    }
+    let mut sim = PeerSimulation::new(&[50, 100, 200], false);
+    for count in 1..=4 {
+        let _ = tick(&mut sim, &mut w, count);
+    }
+    SCAN_CALLS.with(|c| c.set(0));
+    assert!(tick(&mut sim, &mut w, 5).is_empty());
+    assert_eq!(SCAN_CALLS.with(|c| c.get()), 0);
+
+    w.input(0, P_IN, v3(9.0, 8.0));
+    let moved = tick(&mut sim, &mut w, 6);
+    assert_eq!(moved.len(), N as usize - 1);
+    assert_eq!(SCAN_CALLS.with(|c| c.get()), 1, "only who moved");
+
+    w.profiles.set(1, 7);
+    let announced = tick(&mut sim, &mut w, 7);
+    assert_eq!(announced.len(), N as usize - 1);
+    assert!(announced.iter().all(|out| matches!(
+        &out.message.message,
+        Some(server_message::Message::PlayerProfileVersionAnnounced(a)) if a.subject_id == 1 && a.version == 7
+    )));
+    assert!(tick(&mut sim, &mut w, 8).is_empty());
 }
 
 #[test]
