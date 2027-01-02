@@ -370,9 +370,12 @@ the same kind.
 
 ### What a loading scene shows
 
-A loading scene raises no walls. It is parked below the world until it is ready and shows
-nothing of its own; its stand-in covers its parcels instead: the near LOD where one is
-shown, else the far LOD, else the imposter tile of its parcels, else nothing. The scene is
+A loading scene raises no walls. It is parked below the world until it is ready.
+The camera selects between the original models and the reduced mesh when both are
+ready and cover the same parcels. The originals stay visible when the reduced mesh
+would leave gaps. If only one level is ready, it draws alone. If neither is ready,
+meshes retained from a departing scene stay visible. Imposters skip those parcels
+and cover the remaining ones where a tile is available. The scene is
 raised at its fifth tick, and its stand-in stays over it until the live scene's content is on
 screen (`RendererSceneContext::content_shown`): the two overlap for those frames rather than
 swapping in one. The walls' material, shader and systems are
@@ -499,8 +502,11 @@ debug section and `/scene_lod_state` report the active rings.
 - A scene stalled in loading holds a wave slot for at least 20 s, then the wave moves on with it still
   loading.
 - A loading scene shows its stand-in instead of animated walls.
-- Within three rings, a loading scene shows its own models as soon as they arrive, and the live
-  scene reuses those models when it comes up.
+- A loading scene can keep its reduced mesh on screen after its original models arrive.
+  The camera selects between the ready sets. Approaching in drone view, the eye can trail
+  the player by about 12 m. The margin follows the measured orbit radius and can
+  delay the switch by roughly the same distance again. The live
+  scene can reuse the original models even while the reduced mesh is selected.
 - A scene the asset pipeline has not processed has no descriptor and no LOD: its imposter tile
   stands in where one is baked, and nothing shows on its parcels where none is.
 - A stand-in's collisions are the defaults only: a container's collision masks, `MeshCollider`

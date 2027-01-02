@@ -16,6 +16,33 @@ pub fn screen_height(size: f32, distance: f32, fov: f32, bias: f32) -> f32 {
     height_at(projected_size(size, fov, bias), distance)
 }
 
+/// Distance at which a projected size reaches a screen-height cutoff.
+/// Dividing a positive projection by +0.0 gives an infinite switch distance.
+#[inline]
+pub fn switch_distance(projected: f32, cutoff: f32) -> f32 {
+    projected / cutoff
+}
+
+/// A reversal can cross either edge of a switch's hysteresis band.
+/// Trees pass `None` to keep the margin multiplication out of the per-instance loop.
+/// Callers apply their own rounding allowance or cell tolerance to the gap.
+pub fn nearest_boundary(
+    distance: f32,
+    switches: impl IntoIterator<Item = f32>,
+    margin: Option<LodHysteresis>,
+) -> f32 {
+    switches
+        .into_iter()
+        .map(|switch| {
+            let gap = (distance - switch).abs();
+            match margin {
+                Some(margin) => (gap - switch * margin.0).abs(),
+                None => gap,
+            }
+        })
+        .fold(f32::INFINITY, f32::min)
+}
+
 fn height_at(projected: f32, distance: f32) -> f32 {
     if distance == 0. {
         f32::MAX
@@ -54,6 +81,9 @@ impl Lod {
 /// can arrive later. Replace the listed entity ID if a renderer is respawned.
 /// While bound, the group owns renderer visibility. Hide the object on an
 /// ancestor so a level change cannot undo a hide on an already hidden member.
+/// Editing membership at an active level resets its fade, even if only one
+/// renderer leaves. A missing or already claimed renderer at that level
+/// causes the same reset on every edit until the owner fixes the list.
 #[derive(Component, Clone, Debug, Reflect)]
 #[reflect(Component)]
 #[require(Transform, Visibility, LodState)]
@@ -174,17 +204,13 @@ impl LodGroup {
                 }
                 let projected = projected_size(size, self.reference_fov.unwrap_or(p.fov), bias);
                 let height = height_at(projected, distance);
-                let gap = self
+                let switches = self
                     .levels
                     .iter()
                     .map(|l| l.screen_relative_transition_height)
                     .filter(|cut| *cut > 0.)
-                    .map(|cut| {
-                        let switch = projected / cut;
-                        // A change of target can put the next crossing on either edge.
-                        ((distance - switch).abs() - switch * margin.0).abs()
-                    })
-                    .fold(f32::INFINITY, f32::min);
+                    .map(|cut| switch_distance(projected, cut));
+                let gap = nearest_boundary(distance, switches, Some(margin));
                 // Allow for rounding at the boundary. At equality any movement matters.
                 (height, (gap - 4. * distance * f32::EPSILON).max(0.))
             }
@@ -266,6 +292,36 @@ impl LodState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inverse_projection_preserves_close_orbit_crossings_and_never_culls_at_zero() {
+        let projected = projected_size(8., PLAYER_CAMERA_FOV, DEFAULT_LOD_BIAS);
+        let cut = screen_height(8., 48., PLAYER_CAMERA_FOV, DEFAULT_LOD_BIAS);
+        let switch = switch_distance(projected, cut);
+        assert!((switch - 48.).abs() < 1e-5);
+        assert_eq!(switch_distance(projected, 0.), f32::INFINITY);
+        let margin = LodHysteresis(4.5 / 48.);
+        for distance in [43.507, 52.493] {
+            let gap = nearest_boundary(distance, [switch, 120.], Some(margin));
+            assert!((gap - 0.007).abs() < 1e-5);
+        }
+        assert_eq!(nearest_boundary(100., [48., 120.], None), 20.);
+        assert_eq!(nearest_boundary(100., [], None), f32::INFINITY);
+        // Neither sign of zero defines a cull boundary for a group.
+        for zero in [0., -0.] {
+            let group = LodGroup::new(8., [Lod::new(zero, [])]);
+            let (height, radius) = group
+                .measure(
+                    &GlobalTransform::IDENTITY,
+                    &GlobalTransform::from_xyz(100., 0., 0.),
+                    &Projection::Perspective(default()),
+                    &LodSettings::default(),
+                )
+                .unwrap();
+            assert_eq!(radius, f32::INFINITY);
+            assert_eq!(group.select(height), 0);
+        }
+    }
 
     #[test]
     fn lod_screen_height_and_culling() {
