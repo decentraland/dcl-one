@@ -395,7 +395,7 @@ async fn write_scene_frame(
     } else if REPLY_CHANNELS
         .with_borrow_mut(|channels| channels.open(scene, opened.clone(), limits.replies))
     {
-        return write_frame(stream, &data).await;
+        return write_frame(stream, &[&data]).await;
     } else {
         format!(
             "scene ended: more than {} open reply channels",
@@ -518,6 +518,8 @@ async fn scene_ipc_in(
                 break;
             }
         };
+        // the message has its own copy of all that is in it, and can be a whole file
+        drop(buffer);
 
         match msg {
             EngineToScene::NewScene(id, mut new_scene_info) => {

@@ -644,7 +644,7 @@ pub async fn renderer_ipc_out(
                         ctx.as_mut().unwrap().ipc_channel_registry.remove(&ipc.0)
                     });
                 }
-                write_msg(&mut stream, &EngineToScene::IpcMessage(ipc.0, ipc.1)).await?;
+                write_ipc_msg(&mut stream, ipc.0, ipc.1).await?;
             }
         }
     }
@@ -738,14 +738,7 @@ pub async fn renderer_ipc_in(mut stream: impl AsyncRead + Unpin) -> anyhow::Resu
                     continue;
                 };
 
-                ENGINE_IPC_CONTEXT.with(|ctx| {
-                    let mut ctx = ctx.borrow_mut();
-                    let ctx = ctx.as_mut().unwrap();
-
-                    if let Some(token) = ctx.ipc_channel_registry.remove(&id) {
-                        token.cancel();
-                    }
-                })
+                close_channel(id);
             }
             SceneToEngine::SystemApi(system_command) => {
                 SYSTEM_API_SENDER.with(|sender| {
@@ -818,18 +811,58 @@ pub async fn write_msg<T: Serialize>(
     value: &T,
 ) -> std::io::Result<()> {
     let bytes = rmp_encode(value).map_err(std::io::Error::other)?;
-    write_frame(stream, &bytes).await
+    write_frame(stream, &[&bytes]).await
 }
 
-/// Writes a frame whose body is already encoded.
+/// Ends a channel whose scene gets no more on it: what still sends on it finds it closed.
+fn close_channel(id: u64) {
+    ENGINE_IPC_CONTEXT.with_borrow_mut(|ctx| {
+        if let Some(token) = ctx.as_mut().unwrap().ipc_channel_registry.remove(&id) {
+            token.cancel();
+        }
+    });
+}
+
+/// Data over this is written from where it is.
+const LARGE_DATA: usize = 64 * 1024;
+
+/// Writes a channel's message as `write_msg` does. Large data, which can be a whole file, is written
+/// from where it is instead of being copied into a frame first.
+async fn write_ipc_msg(
+    stream: &mut (impl AsyncWrite + Unpin),
+    channel: u64,
+    message: IpcMessage,
+) -> std::io::Result<()> {
+    let data = match message {
+        IpcMessage::Data(data) if data.len() > LARGE_DATA => data,
+        message => return write_msg(stream, &EngineToScene::IpcMessage(channel, message)).await,
+    };
+    // the format holds no longer data: this channel ends, and the other scenes go on
+    let Ok(len) = u32::try_from(data.len()) else {
+        warn!("dropping a reply of {} bytes: too long to send", data.len());
+        close_channel(channel);
+        let closed = EngineToScene::IpcMessage(channel, IpcMessage::Closed);
+        return write_msg(stream, &closed).await;
+    };
+    // the data is the message's last field: no data is a marker and a length of one byte
+    let empty = EngineToScene::IpcMessage(channel, IpcMessage::Data(Vec::new()));
+    let mut head = rmp_encode(&empty).map_err(std::io::Error::other)?;
+    head.truncate(head.len() - 2);
+    rmp::encode::write_bin_len(&mut head, len)?;
+    write_frame(stream, &[&head, &data]).await
+}
+
+/// Writes a frame whose body is already encoded, in one part or more.
 pub async fn write_frame(
     stream: &mut (impl AsyncWrite + Unpin),
-    bytes: &[u8],
+    parts: &[&[u8]],
 ) -> std::io::Result<()> {
-    stream
-        .write_all(&(bytes.len() as u64).to_le_bytes())
-        .await?;
-    stream.write_all(bytes).await
+    let len: u64 = parts.iter().map(|part| part.len() as u64).sum();
+    stream.write_all(&len.to_le_bytes()).await?;
+    for part in parts {
+        stream.write_all(part).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
