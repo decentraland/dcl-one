@@ -17,7 +17,7 @@ export const FLOWS = {
   permissions: "UC-21",
   creator: "UC-22 UC-23 UC-24",
   notifications: "UC-34",
-  world: "IW-01 IW-02 IW-03 IW-04 IW-05 IW-06 IW-07 IW-11 IW-16 IW-19 IW-20 IW-21 IW-22",
+  world: "IW-01 IW-02 IW-03 IW-04 IW-05 IW-06 IW-07 IW-11 IW-12 IW-16 IW-19 IW-20 IW-21 IW-22",
 } as const;
 
 /** How much each level goes through. Every level has the ones before it too, and `full` is all of them. */
@@ -27,7 +27,7 @@ const ADDS: Record<Exclude<Tier, "full">, string> = {
   // A few that prove that the site works from end to end.
   smoke: "UC-01a UC-01h UC-11b UC-18a UC-20a UC-25a UC-34a UC-35a IW-01",
   // The main path of each flow, for each account that has it.
-  happy: `IW-02 IW-03 IW-04 IW-05 IW-11 IW-16 IW-19 IW-21 IW-22 UC-01i UC-02a UC-02b UC-03a UC-04b UC-04e UC-07b UC-07e UC-07h UC-07m UC-09b UC-09c UC-09f UC-10a UC-11g UC-13a UC-13f UC-14a UC-14c
+  happy: `IW-02 IW-03 IW-04 IW-05 IW-11 IW-12 IW-16 IW-19 IW-21 IW-22 UC-01i UC-02a UC-02b UC-03a UC-04b UC-04e UC-07b UC-07e UC-07h UC-07m UC-09b UC-09c UC-09f UC-10a UC-11g UC-13a UC-13f UC-14a UC-14c
     UC-15a UC-15c UC-16a UC-16h UC-17a UC-17c UC-18c UC-20e UC-21a UC-21f UC-21g UC-21h UC-22a UC-22c UC-22d UC-23a UC-23b UC-24a UC-24b
     UC-25b UC-25j UC-26a UC-26b UC-26c UC-26d UC-27a UC-27b UC-27c UC-27d UC-28a UC-28b UC-28c UC-28d UC-29a UC-29f UC-30a UC-30c
     UC-31a UC-31c UC-32a UC-32b UC-32g UC-33a UC-33c UC-33d UC-35b UC-35e UC-36a UC-36c UC-37a UC-39a UC-40a UC-41a UC-42a`,

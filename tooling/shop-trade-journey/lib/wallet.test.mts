@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 import { custom, encodeFunctionData, erc20Abi, HttpRequestError, RpcRequestError, keccak256, parseGwei, parseTransaction, recoverMessageAddress, recoverTypedDataAddress, stringToHex, type Hex } from "viem";
 import { generatePrivateKey } from "viem/accounts";
 import { CALLS } from "./asked.mts";
-import { answer, keyFrom, testnetWallet, WalletRefusal, type TestnetWallet } from "./wallet.mts";
+import { dispatch, answer, keyFrom, testnetWallet, WalletRefusal, type TestnetWallet } from "./wallet.mts";
 
 // A fresh key per run that only ever signs here.
 const KEY = generatePrivateKey();
@@ -473,6 +473,15 @@ describe("testnetWallet", () => {
     assert.deepEqual([w.bound, w.sent, rpc.calls], [[], [], []]);
     w.locked = false;
     assert.deepEqual(await w.request({ method: "eth_accounts" }), [w.address]);
+  });
+  it("forgets a transaction that the node refused for lack of funds, however much it adds, and no other", async () => {
+    const reason = "insufficient funds for gas * price + value";
+    for (const [message, kept] of [[reason, false], [reason + ": balance 1, tx cost 3, overshot 2", false], [reason + " in a nested call", true], ["already known", true], ["nonce too low: " + reason, true]] as const) {
+      const hashes: string[] = [];
+      const sends = dispatch("0x01", hash => { hashes.push(hash); return () => { hashes.pop(); }; }, async () => { throw new RpcRequestError({ url: "https://rpc.example.com", body: {}, error: { code: -32000, message } }); });
+      await assert.rejects(sends);
+      assert.equal(hashes.length, Number(kept), message);
+    }
   });
   it("counts a transaction that the node never answered for, and none that was never sent", async () => {
     const silent = new HttpRequestError({ url: "https://rpc.example.com" });

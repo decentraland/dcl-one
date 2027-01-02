@@ -155,9 +155,12 @@ export function claimSelection(selected: Scenario[], names: string[], login: str
   return reserveAttempt(id, login, limit, dir);
 }
 
+/** An email login as the files of the paid runs name it. */
+export const loginKey = (login: string) => createHash("sha256").update(login.trim().toLowerCase()).digest("hex");
+
 export function reserveAttempt(id: string, login: string, limit: bigint, dir = claims()) {
   if (!(/^UC-\d\d[a-z]$/.test(id) || id === RENT || id === CLAIM) || limit <= 0n) throw new Error("email-case-not-payable");
-  const account = createHash("sha256").update(login.trim().toLowerCase()).digest("hex");
+  const account = loginKey(login);
   const lock = join(dir, account + ".lock");
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
