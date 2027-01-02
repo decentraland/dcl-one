@@ -5002,6 +5002,13 @@ mod tests {
                     .execute(&mut *tx)
                     .await
                     .unwrap();
+                // This matrix compares results. Keep the joins in their written order
+                // while testing both custom and generic plans on the tiny snapshot.
+                // The independent plan assertions below use the normal planner.
+                sqlx::query("SET LOCAL join_collapse_limit = 1")
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
                 for (base, lessor) in [
                     (vec![], false),
                     (vec![], true),
