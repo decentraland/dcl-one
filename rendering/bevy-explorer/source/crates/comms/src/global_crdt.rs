@@ -1857,8 +1857,11 @@ impl SceneMessageBus<'_, '_> {
             crate::scene_messages::PeerTrust::Peer => false,
             crate::scene_messages::PeerTrust::Trusted => true,
         };
-        let Some(filtered) = crate::scene_messages::filter_scene_message(&scene.data, trusted)
-        else {
+        let Some(filtered) = crate::scene_messages::filter_scene_message(
+            &scene.data,
+            trusted,
+            common::structs::server_mode(),
+        ) else {
             self.scene_topics.record_invalid(is_topic);
             return;
         };

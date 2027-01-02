@@ -61,8 +61,12 @@ pub(crate) fn peer_trust(
 
 /// Incoming binary payloads retain the 30,000-byte bus limit for older peers. Egress
 /// additionally enforces `scene_message_fits` for receivers with a 13 KiB buffer.
-pub(crate) fn filter_scene_message(data: &[u8], trusted: bool) -> Option<Cow<'_, [u8]>> {
-    filter_message(data, trusted, dcl_types::MAX_COMMS_MESSAGE_BYTES)
+pub(crate) fn filter_scene_message(
+    data: &[u8],
+    trusted: bool,
+    on_server: bool,
+) -> Option<Cow<'_, [u8]>> {
+    filter_message(data, trusted, on_server, dcl_types::MAX_COMMS_MESSAGE_BYTES)
 }
 
 /// Engine egress enforces the local ban and the receiver's binary framing limit.
@@ -74,7 +78,7 @@ pub fn outbound<'a>(
     if sender_banned {
         return None;
     }
-    let filtered = filter_message(data, true, dcl_types::MAX_BINARY_MESSAGE_BYTES);
+    let filtered = filter_message(data, true, false, dcl_types::MAX_BINARY_MESSAGE_BYTES);
     match &filtered {
         None => traffic.invalid += 1,
         Some(Cow::Owned(_)) => traffic.filtered_outbound += 1,
@@ -83,7 +87,12 @@ pub fn outbound<'a>(
     filtered
 }
 
-fn filter_message(data: &[u8], trusted: bool, binary_limit: usize) -> Option<Cow<'_, [u8]>> {
+fn filter_message(
+    data: &[u8],
+    trusted: bool,
+    on_server: bool,
+    binary_limit: usize,
+) -> Option<Cow<'_, [u8]>> {
     let fits = match data.split_first() {
         Some((&kind, payload)) if kind == CommsMessageType::Binary as u8 => {
             payload.len() <= binary_limit
@@ -94,7 +103,7 @@ fn filter_message(data: &[u8], trusted: bool, binary_limit: usize) -> Option<Cow
         return None;
     }
     if data[0] == CommsMessageType::Binary as u8 {
-        if let Cow::Owned(filtered) = filter_scene_crdt(&data[1..], trusted)? {
+        if let Cow::Owned(filtered) = filter_scene_crdt(&data[1..], trusted, on_server)? {
             let mut frame = Vec::with_capacity(1 + filtered.len());
             frame.push(CommsMessageType::Binary as u8);
             frame.extend(filtered);
@@ -149,22 +158,50 @@ mod tests {
     }
 
     #[test]
+    fn a_peers_video_change_is_left_to_the_scene_on_an_authoritative_server_only() {
+        let video = dcl_component::SceneComponentId::VIDEO_PLAYER.0;
+        let frame = |tag: u8| {
+            let mut frame = vec![CommsMessageType::Binary as u8, tag];
+            for word in [24_u32, 1, 1, video, 1, 0] {
+                frame.extend(word.to_le_bytes());
+            }
+            frame
+        };
+        let passes = |tag: u8, trusted: bool, on_server: bool| {
+            let frame = frame(tag);
+            let filtered = filter_scene_message(&frame, trusted, on_server).unwrap();
+            filtered.as_ref() == frame
+        };
+        assert!(passes(7, false, true), "the server's scene judges it");
+        assert!(!passes(7, false, false), "a client's scene does not");
+        for tag in [1, 5, 9] {
+            assert!(!passes(tag, false, true), "tag {tag}");
+        }
+        for tag in [1, 5, 7, 9] {
+            assert!(
+                passes(tag, true, true) && passes(tag, true, false),
+                "tag {tag}"
+            );
+        }
+    }
+
+    #[test]
     fn ingress_accepts_older_peers_while_egress_reserves_receiver_framing() {
         let mut traffic = SceneMessageTraffic::default();
         let mut frame = vec![0; dcl_types::MAX_BINARY_MESSAGE_BYTES + 1];
         frame[0] = CommsMessageType::Binary as u8;
-        assert!(filter_scene_message(&frame, false).is_some());
+        assert!(filter_scene_message(&frame, false, false).is_some());
         assert!(outbound(&frame, false, &mut traffic).is_some());
         assert!(outbound(&frame, true, &mut traffic).is_none());
         assert_eq!(frame.len() - 1 + 1 + 42, 13 * 1024);
         frame.push(0);
-        assert!(filter_scene_message(&frame, true).is_some());
+        assert!(filter_scene_message(&frame, true, false).is_some());
         assert!(!scene_message_fits(&frame));
         assert!(outbound(&frame, false, &mut traffic).is_none());
         frame.resize(dcl_types::MAX_COMMS_MESSAGE_BYTES + 1, 0);
-        assert!(filter_scene_message(&frame, true).is_some());
+        assert!(filter_scene_message(&frame, true, false).is_some());
         frame.push(0);
-        assert!(filter_scene_message(&frame, true).is_none());
+        assert!(filter_scene_message(&frame, true, false).is_none());
         assert_eq!(traffic.invalid, 1);
         assert_eq!(traffic.filtered_outbound, 0);
     }

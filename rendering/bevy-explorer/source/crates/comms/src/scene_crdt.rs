@@ -4,6 +4,11 @@ use dcl_component::SceneComponentId;
 
 const CRDT_BATCH: u8 = 1;
 const CRDT_STATE_RESPONSE: u8 = 3;
+// The tags of the SDK for an authoritative server: the changes of a client or of the server, a
+// correction by the server, and its state for a client that joins. None names a destination.
+const AUTH_CRDT_CORRECTION: u8 = 5;
+const AUTH_CRDT_BATCH: u8 = 7;
+const AUTH_CRDT_STATE_RESPONSE: u8 = 9;
 
 const PUT_COMPONENT: u32 = 1;
 const DELETE_COMPONENT: u32 = 2;
@@ -16,9 +21,17 @@ const AUTHORITATIVE_PUT_COMPONENT: u32 = 8;
 
 /// Filters SDK CRDT traffic inside a binary scene message. Other binary tags are opaque.
 /// A malformed CRDT envelope or record drops the whole packet.
-pub(crate) fn filter_scene_crdt(payload: &[u8], trusted: bool) -> Option<Cow<'_, [u8]>> {
-    let body_offset = match payload.first().copied() {
-        Some(CRDT_BATCH) => 1,
+pub(crate) fn filter_scene_crdt(
+    payload: &[u8],
+    trusted: bool,
+    on_server: bool,
+) -> Option<Cow<'_, [u8]>> {
+    let tag = payload.first().copied();
+    // An authoritative server's scene judges a peer's changes itself, and answers one it refuses.
+    // A client's does not: an SDK that syncs without a server takes them from any peer.
+    let trusted = trusted || (on_server && tag == Some(AUTH_CRDT_BATCH));
+    let body_offset = match tag {
+        Some(CRDT_BATCH | AUTH_CRDT_BATCH | AUTH_CRDT_CORRECTION | AUTH_CRDT_STATE_RESPONSE) => 1,
         Some(CRDT_STATE_RESPONSE) => 2 + usize::from(*payload.get(1)?),
         _ => return Some(Cow::Borrowed(payload)),
     };
@@ -125,7 +138,7 @@ mod tests {
 
         let received = packet(&[CRDT_BATCH], &[&legacy, &next]);
         assert_eq!(
-            filter_scene_crdt(&received, false).as_deref(),
+            filter_scene_crdt(&received, false, false).as_deref(),
             Some(packet(&[CRDT_BATCH], &[&corrected, &next]).as_slice()),
         );
     }
@@ -143,11 +156,11 @@ mod tests {
         let payload = packet(&[1], &[&first, &video, &force, &last]);
 
         assert_eq!(
-            filter_scene_crdt(&payload, false).unwrap().as_ref(),
+            filter_scene_crdt(&payload, false, false).unwrap().as_ref(),
             packet(&[1], &[&first, &last])
         );
         assert_eq!(
-            filter_scene_crdt(&payload, true).unwrap().as_ref(),
+            filter_scene_crdt(&payload, true, false).unwrap().as_ref(),
             packet(&[1], &[&first, &video, &last])
         );
     }
@@ -163,13 +176,15 @@ mod tests {
         let normal = record(5, &[1, ORDINARY_COMPONENT, 1, 2, 0], b"");
         let payload = packet(&destination, &[&video_state, &normal]);
         assert_eq!(
-            filter_scene_crdt(&payload, true).unwrap().as_ref(),
+            filter_scene_crdt(&payload, true, false).unwrap().as_ref(),
             packet(&destination, &[&normal])
         );
 
         let all_filtered = packet(&destination, &[&video_state]);
         assert_eq!(
-            filter_scene_crdt(&all_filtered, true).unwrap().as_ref(),
+            filter_scene_crdt(&all_filtered, true, false)
+                .unwrap()
+                .as_ref(),
             destination
         );
     }
@@ -187,13 +202,16 @@ mod tests {
         ];
         let records: Vec<_> = records.iter().map(Vec::as_slice).collect();
         let payload = packet(&[1], &records);
-        assert_eq!(filter_scene_crdt(&payload, true).unwrap().as_ref(), [1]);
+        assert_eq!(
+            filter_scene_crdt(&payload, true, false).unwrap().as_ref(),
+            [1]
+        );
     }
 
     #[test]
     fn preserves_requests_and_opaque_binary_without_copying() {
         for payload in [&[][..], &[2], &[4, 1, 3]] {
-            let Some(Cow::Borrowed(result)) = filter_scene_crdt(payload, false) else {
+            let Some(Cow::Borrowed(result)) = filter_scene_crdt(payload, false, false) else {
                 panic!("expected opaque data to be borrowed");
             };
             assert_eq!(result, payload);
@@ -202,7 +220,7 @@ mod tests {
         let delete_entity = record(3, &[1], b"");
         let payload = packet(&[1], &[&delete_entity]);
         assert!(matches!(
-            filter_scene_crdt(&payload, false),
+            filter_scene_crdt(&payload, false, false),
             Some(Cow::Borrowed(_))
         ));
     }
@@ -214,21 +232,81 @@ mod tests {
         let payload = packet(&[1], &[&future, &video]);
 
         assert_eq!(
-            filter_scene_crdt(&payload, false).unwrap().as_ref(),
+            filter_scene_crdt(&payload, false, false).unwrap().as_ref(),
             packet(&[1], &[&future])
         );
     }
 
     #[test]
     fn rejects_incomplete_crdt_envelopes_and_records() {
-        assert!(filter_scene_crdt(&[3, 2, b'a'], false).is_none());
+        assert!(filter_scene_crdt(&[3, 2, b'a'], false, false).is_none());
 
         let normal = record(1, &[1, ORDINARY_COMPONENT, 2, 2], b"ok");
         let truncated = packet(&[1], &[&normal[..normal.len() - 1]]);
-        assert!(filter_scene_crdt(&truncated, false).is_none());
+        assert!(filter_scene_crdt(&truncated, false, false).is_none());
 
         let body_size_mismatch = record(1, &[1, ORDINARY_COMPONENT, 2, 3], b"ok");
         let payload = packet(&[1], &[&body_size_mismatch]);
-        assert!(filter_scene_crdt(&payload, false).is_none());
+        assert!(filter_scene_crdt(&payload, false, false).is_none());
+    }
+
+    #[test]
+    fn changes_for_an_authoritative_servers_scene_are_filtered() {
+        let normal = record(5, &[1, ORDINARY_COMPONENT, 1, 2, 2], b"ok");
+        let video = record(5, &[1, SceneComponentId::VIDEO_PLAYER.0, 1, 2, 0], b"");
+        let local = record(
+            5,
+            &[1, SceneComponentId::VIDEO_CONTROL_STATE.0, 1, 2, 0],
+            b"",
+        );
+        let payload = packet(&[7], &[&normal, &video, &local]);
+        for (trusted, on_server, allowed) in [
+            (true, false, &[&*normal, &*video][..]),
+            (false, true, &[&*normal, &*video]),
+            (false, false, &[&*normal]),
+        ] {
+            assert_eq!(
+                filter_scene_crdt(&payload, trusted, on_server)
+                    .unwrap()
+                    .as_ref(),
+                packet(&[7], allowed)
+            );
+        }
+    }
+
+    #[test]
+    fn corrections_and_states_of_an_authoritative_server_are_filtered() {
+        let normal = record(8, &[1, ORDINARY_COMPONENT, 1, 2], b"ok");
+        let video = record(8, &[1, SceneComponentId::VIDEO_PLAYER.0, 1, 0], b"");
+        let local = record(8, &[1, SceneComponentId::VIDEO_CONTROL_STATE.0, 1, 0], b"");
+        for tag in [5, 9] {
+            let payload = packet(&[tag], &[&local, &normal, &video]);
+            assert_eq!(
+                filter_scene_crdt(&payload, true, false).unwrap().as_ref(),
+                packet(&[tag], &[&normal, &video])
+            );
+            assert_eq!(
+                filter_scene_crdt(&payload, false, false).unwrap().as_ref(),
+                packet(&[tag], &[&normal])
+            );
+            // the state of a scene with nothing in it
+            assert_eq!(
+                filter_scene_crdt(&[tag], true, false).unwrap().as_ref(),
+                [tag]
+            );
+        }
+    }
+
+    #[test]
+    fn a_malformed_record_drops_an_authoritative_servers_packet() {
+        let mut no_length = record(99, &[], b"");
+        no_length[..4].fill(0);
+        let size_mismatch = record(1, &[1, ORDINARY_COMPONENT, 2, 3], b"ok");
+        for tag in [5, 7, 9] {
+            for malformed in [&no_length, &size_mismatch] {
+                let payload = packet(&[tag], &[malformed]);
+                assert!(filter_scene_crdt(&payload, true, false).is_none());
+            }
+        }
     }
 }
