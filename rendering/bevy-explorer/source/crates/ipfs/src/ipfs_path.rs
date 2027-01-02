@@ -136,7 +136,7 @@ impl IpfsType {
     /// whatever case the caller spelled it in: a scene's `GltfContainer` may name
     /// `models/Tree.glb` while the near LOD finds `models/tree.glb` in the content map, and two
     /// paths would download and parse the file twice. The lookup is case-insensitive either way.
-    /// A url keeps its case: a content-map miss fetches it as written.
+    /// A URL keeps its case because its path and query can be case-sensitive.
     pub fn new_content_file(content_hash: String, file_path: String) -> Self {
         let file_path = content_file_path(&file_path);
         let file_path = if is_url(&file_path) {
@@ -161,6 +161,19 @@ impl IpfsType {
         }
     }
 
+    /// After a content-map miss, use the same normalized file name and permissions
+    /// for the downloader, the cache key and the media players.
+    pub(super) fn unlisted_url(&self, context: &IpfsContext) -> Option<url::Url> {
+        let Self::ContentFile { file_path, .. } = self else {
+            return None;
+        };
+        if context.require_content_map || common::structs::server_mode() || !is_http_url(file_path)
+        {
+            return None;
+        }
+        url::Url::parse(file_path).ok()
+    }
+
     fn url_target(&self, context: &IpfsContext, base_url: &str) -> Result<String, anyhow::Error> {
         match self {
             IpfsType::ContentFile {
@@ -175,15 +188,7 @@ impl IpfsType {
                 collection
                     .and_then(|collection| collection.hash(file_path))
                     .map(|hash| format!("{base_url}{hash}"))
-                    .or_else(|| {
-                        // A server or an offline capture must never fetch a scene-supplied
-                        // URL on a miss. Ordinary clients use this for remote LOD meshes.
-                        if context.require_content_map || common::structs::server_mode() {
-                            None
-                        } else {
-                            is_url(file_path).then_some(file_path.to_owned())
-                        }
-                    })
+                    .or_else(|| self.unlisted_url(context).map(String::from))
                     .ok_or_else(|| match collection {
                         None => anyhow::anyhow!("required collection hash not found: {scene_hash}"),
                         Some(_) => anyhow::anyhow!(
@@ -202,7 +207,7 @@ impl IpfsType {
 
     // true when `hash` is the content's own id, taken from data a server gave us. The other
     // hashes are digests of the url, made here.
-    fn hash_names_content(&self, context: &IpfsContext) -> bool {
+    pub(super) fn hash_names_content(&self, context: &IpfsContext) -> bool {
         match self {
             IpfsType::ContentFile {
                 content_hash: scene_hash,
@@ -229,8 +234,8 @@ impl IpfsType {
                 .or_else(|| {
                     // not in the content map, or no content map registered: only a url can still
                     // be fetched (see `url_target`)
-                    (!context.require_content_map && is_url(file_path))
-                        .then(|| Cow::Owned(digest_name(file_path)))
+                    self.unlisted_url(context)
+                        .map(|_| Cow::Owned(digest_name(file_path)))
                 }),
             IpfsType::UrlCached { hash, .. } => Some(Cow::Borrowed(hash)),
             IpfsType::Entity { hash, .. } => Some(Cow::Borrowed(hash)),
@@ -275,17 +280,21 @@ impl From<&IpfsType> for PathBuf {
                 content_hash: scene_hash,
                 file_path,
             } => {
-                // add leading `.` to the file_path's filename when converting to path format
-                let mut file_path = PathBuf::from(file_path);
-                let file_name = format!(
-                    ".{}",
-                    file_path
-                        .file_name()
-                        .and_then(OsStr::to_str)
-                        .unwrap_or_default()
-                );
-                file_path.pop();
-                file_path.push(file_name);
+                // PathBuf::pop removes redundant separators next to a filename, but
+                // would also collapse the double slash of a URL ending at its host.
+                let file_path = if is_http_url(file_path) {
+                    let mut url = file_path.clone();
+                    let start = url.rfind(['/', '\\']).map_or(0, |i| i + 1);
+                    url.insert(start, '.');
+                    PathBuf::from(url)
+                } else {
+                    let mut path = PathBuf::from(file_path);
+                    let name = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
+                    let marked = format!(".{name}");
+                    path.pop();
+                    path.push(marked);
+                    path
+                };
 
                 PathBuf::from("$content_file")
                     .join(scene_hash)
@@ -864,20 +873,18 @@ pub(crate) fn content_file_path(file_path: &str) -> Cow<'_, str> {
     }
 }
 
-/// True when `file_path` is an http(s) url. A content-map miss hands the file path to the fetcher
-/// verbatim, so a url must survive byte-for-byte rather than be rewritten as a path.
-///
-/// Deliberately not `Url::parse`, and deliberately only http(s): those are the only schemes the
-/// fetcher can use, and the wider syntax admits shapes that are better treated as paths.
+/// Preserve a literal HTTP(S) prefix during path normalization. `unlisted_url` parses the
+/// result before it can be fetched. A parser alone would also accept path-like spellings.
 pub(crate) fn is_http_url(file_path: &str) -> bool {
-    let Some((scheme, _)) = file_path.split_once("://") else {
+    let Some((scheme, rest)) = file_path.split_once("://") else {
         return false;
     };
-    scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    // A URL parser can skip extra slashes and treat the first path segment as the host.
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        && !rest.starts_with(['/', '\\'])
 }
 
-/// True when a content-map miss can fall through to fetching `file_path` as a url. `url_target`
-/// and `hash` must agree, so a path with no url to fetch gets no hash either.
+/// Recognizes every URL, including schemes that cannot be fetched as scene assets.
 pub(crate) fn is_url(file_path: &str) -> bool {
     url::Url::try_from(file_path).is_ok()
 }
@@ -1431,6 +1438,96 @@ mod tests {
         assert_eq!(hash("otherhash", "models/emotes/foo.glb"), None);
         // a url under a scene with no registered content map (a far LOD's mesh) still resolves
         assert!(hash("otherhash", "https://example.com/foo.glb").is_some());
+    }
+
+    #[test]
+    fn asset_paths_keep_deployed_filenames_with_redundant_separators() {
+        let mut context = IpfsContext::default();
+        context.entities.insert(
+            "scene".into(),
+            IpfsEntity {
+                collection: ContentMap::new_single("images/tree.png".into(), "bafytree".into()),
+                metadata: None,
+            },
+        );
+        for source in ["images//tree.png", "images/./tree.png", "images/tree.png/"] {
+            let asset = IpfsPath::new(IpfsType::new_content_file("scene".into(), source.into()));
+            let path = PathBuf::from(&asset);
+            let decoded = IpfsPath::new_from_path(&path).unwrap().unwrap();
+            assert_eq!(
+                decoded.hash(&context).as_deref(),
+                Some("bafytree"),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_paths_preserve_web_urls_without_a_filename() {
+        let context = IpfsContext::default();
+        for source in [
+            "https://cdn.example?id=7",
+            "https://cdn.example/",
+            "https://cdn.example",
+            "https://cdn.example/folder/",
+        ] {
+            let asset = IpfsPath::new(IpfsType::new_content_file("scene".into(), source.into()))
+                .with_keyvalue(IpfsKey::BaseUrl, "https://peer/contents/".into());
+            let path = PathBuf::from(&asset);
+            let decoded = IpfsPath::new_from_path(&path).unwrap().unwrap();
+            assert_eq!(
+                decoded.to_url(&context).unwrap(),
+                url::Url::parse(source).unwrap().as_str()
+            );
+            assert_eq!(
+                decoded.cache_key(&context).unwrap().name(),
+                asset.cache_key(&context).unwrap().name()
+            );
+        }
+    }
+
+    #[test]
+    fn only_web_urls_can_supply_unlisted_scene_media_or_its_cache_key() {
+        let mut context = IpfsContext::default();
+        context.entities.insert(
+            "scene".into(),
+            IpfsEntity {
+                collection: ContentMap::default(),
+                metadata: None,
+            },
+        );
+        for scene in ["scene", "unregistered"] {
+            let file = |src: &str| IpfsType::new_content_file(scene.into(), src.into());
+            let base = "https://content.example/contents/";
+            for src in [
+                "file:///preview/image.png",
+                "file://files.example/share/image.png",
+                r"\\files.example\share\image.png",
+                "smb://files.example/share/image.png",
+                "ftp://cdn.example/image.png",
+                "data:image/png;base64,AA==",
+                "blob:https://cdn.example/movie",
+                " https://cdn.example/image.png",
+                "https:/cdn.example/image.png",
+                "https://",
+                "https:///image.png",
+                "https://cdn.example:bad/image.png",
+            ] {
+                let item = file(src);
+                assert!(item.url_target(&context, base).is_err(), "{src}");
+                assert!(item.hash(&context).is_none(), "{src}");
+            }
+            for src in [
+                "http://cdn.example/Movie.mp4",
+                "HTTPS://cdn.example/Image.png",
+                "/https://cdn.example/Image.png",
+            ] {
+                let item = file(src);
+                let expected = url::Url::parse(src.trim_start_matches('/')).unwrap();
+                assert_eq!(item.url_target(&context, base).unwrap(), expected.as_str());
+                assert!(item.hash(&context).is_some());
+            }
+        }
     }
 
     #[test]

@@ -188,6 +188,11 @@ fn new_video_player_source(
             false,
         ),
     };
+    #[cfg(feature = "html")]
+    if *sinks.state.borrow() == VideoState::VsError {
+        // Resolution failed synchronously. No page element will send a clear command.
+        images.insert(image.id(), video_output_image(basic::BLACK));
+    }
 
     debug!(
         "Creating new sinks for {} targeting \"{}\"",

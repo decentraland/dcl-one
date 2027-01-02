@@ -1343,6 +1343,13 @@ fn readiness_retry_delay(
     (delay < remaining).then_some(delay)
 }
 
+/// A mapped file can be downloaded, while a direct stream should be opened as a URL.
+#[derive(Debug, PartialEq)]
+pub enum ContentSource {
+    Mapped(String),
+    Direct(url::Url),
+}
+
 pub struct IpfsIo {
     /// How long a realm change waits for each answer of the new realm, `REALM_ANSWER_LIMIT`.
     realm_answer_limit: Duration,
@@ -2033,14 +2040,27 @@ impl IpfsIo {
             .collect()
     }
 
-    // note - blocking. use from a blockable thread
+    /// Resolves a scene file or stream. Call from a thread that can block.
+    pub fn content_source(&self, file_path: &str, content_hash: &str) -> Option<ContentSource> {
+        let file = IpfsType::new_content_file(content_hash.to_owned(), file_path.to_owned());
+        let context = self.context.blocking_read();
+        if !file.hash_names_content(&context) {
+            // A direct stream needs no realm base URL.
+            return file.unlisted_url(&context).map(ContentSource::Direct);
+        }
+        IpfsPath::new(file)
+            .to_url(&context)
+            .ok()
+            .map(ContentSource::Mapped)
+    }
+
+    /// Returns the resolved URL from a thread that can block.
     pub fn content_url(&self, file_path: &str, content_hash: &str) -> Option<String> {
-        let ipfs_path = IpfsPath::new(IpfsType::new_content_file(
-            content_hash.to_owned(),
-            file_path.to_owned(),
-        ));
-        let res = ipfs_path.to_url(&self.context.blocking_read()).ok();
-        res
+        self.content_source(file_path, content_hash)
+            .map(|source| match source {
+                ContentSource::Direct(url) => url.into(),
+                ContentSource::Mapped(url) => url,
+            })
     }
 
     /// Poll the scene's content server until each of `file_paths` (resolved via the scene
@@ -4209,6 +4229,66 @@ mod tests {
             file.to_owned(),
         ))
         .to_url(context)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn media_uses_mapped_content_or_a_web_url_even_before_realm_setup() {
+        use super::ContentSource;
+        use bevy::asset::io::memory::MemoryAssetReader;
+
+        let io = super::IpfsIo::new(
+            false,
+            Box::new(MemoryAssetReader::default()),
+            None,
+            Default::default(),
+            1,
+            #[cfg(feature = "ipfs_debug")]
+            tokio::sync::mpsc::unbounded_channel().0,
+        );
+        let stream = "https://cdn.example/video.mp4";
+        for spelling in [
+            "HTTPS://cdn.example/video.mp4",
+            "https://cdn.example/video.mp4 ",
+            "/https://cdn.example/video.mp4",
+        ] {
+            assert_eq!(
+                io.content_source(spelling, "item"),
+                Some(ContentSource::Direct(url::Url::parse(stream).unwrap()))
+            );
+            assert_eq!(io.content_url(spelling, "item").as_deref(), Some(stream));
+        }
+        assert_eq!(io.content_url(stream, "item").as_deref(), Some(stream));
+        assert_eq!(io.content_url("file:///preview/image.png", "item"), None);
+        io.add_collection(
+            "item".into(),
+            ContentMap::new_single("image.png".into(), "bafyimage".into()),
+            None,
+            None,
+        );
+        assert_eq!(io.content_url(stream, "item").as_deref(), Some(stream));
+        assert_eq!(io.content_url("image.png", "item"), None);
+
+        let path = std::env::temp_dir().join("preview").join("image.png");
+        *io.context.blocking_write() = local_item(&[("image.png", &path)]);
+        let mapped = url::Url::from_file_path(&path).unwrap();
+        assert_eq!(
+            io.content_url("image.png", "item").as_deref(),
+            Some(mapped.as_str())
+        );
+        assert_eq!(io.content_url(mapped.as_str(), "item"), None);
+        assert_eq!(io.content_url("missing.mp4", "item"), None);
+        assert_eq!(io.content_url(stream, "item").as_deref(), Some(stream));
+        io.require_scene_content_map();
+        assert_eq!(io.content_url(stream, "item"), None);
+        assert_eq!(io.content_url(stream, "unregistered"), None);
+
+        // A URL used as a deployed filename still resolves through the content map.
+        *io.context.blocking_write() = local_item(&[(stream, &path)]);
+        assert_eq!(
+            io.content_source(stream, "item"),
+            Some(ContentSource::Mapped(mapped.to_string()))
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]

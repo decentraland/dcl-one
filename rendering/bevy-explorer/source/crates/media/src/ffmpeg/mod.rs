@@ -11,7 +11,7 @@ use bevy::log::debug;
 use common::structs::AudioDecoderError;
 use dcl_component::proto_components::sdk::components::VideoState;
 use ffmpeg_next::format::input_with_interrupt;
-use ipfs::IpfsIo;
+use ipfs::{ContentSource, IpfsIo};
 use kira::sound::streaming::StreamingSoundData;
 use tokio::sync::mpsc::WeakUnboundedSender;
 
@@ -62,7 +62,7 @@ pub fn ffmpeg_worker(
     audio: tokio::sync::mpsc::Sender<StreamingSoundData<AudioDecoderError>>,
     state_sender: tokio::sync::watch::Sender<VideoState>,
     audio_handle: tokio::sync::oneshot::Receiver<AudioHandle>,
-    mut path: String,
+    path: String,
     hash: String,
 ) -> Result<(), anyhow::Error> {
     state_sender.send_replace(VideoState::VsLoading);
@@ -88,37 +88,17 @@ pub fn ffmpeg_worker(
         Ok(Some(local_path.to_string_lossy().to_string()))
     };
 
-    // source might be a content map file or a url
-    let mut from_content_map = false;
-    if let Some(content_url) = ipfas.content_url(&path, &hash) {
-        // check if it changed as content_url will return Some(path) when not found and path is url-compliant.
-        // if it is a raw url we don't want to download initially as some servers reject http get requests on videos.
-        if content_url != path {
-            // for content paths we download
-            debug!(
-                "content map file {} -> {}, downloading ...",
-                path, content_url
-            );
-            let Some(downloaded) = download(&content_url)? else {
+    let path = match ipfas.content_source(&path, &hash) {
+        Some(ContentSource::Mapped(url)) => {
+            debug!("content map file {path} -> {url}, downloading ...");
+            let Some(downloaded) = download(&url)? else {
                 return Ok(());
             };
-            path = downloaded;
-            from_content_map = true;
+            downloaded
         }
+        Some(ContentSource::Direct(url)) => url.into(),
+        None => anyhow::bail!("av source must be an entity content file or an http(s) url"),
     };
-
-    // Anything we didn't just download into our own cache is still the scene's raw string, and
-    // ffmpeg will take far more than an http url: a bare local path, or one of its own protocols
-    // (`concat:`, `subfile:`, `rtsp:`, `tcp:`, ...). Restrict it to http(s) before handing it over.
-    // A literal prefix test rather than a url parse, so ffmpeg can't read the scheme differently.
-    if !from_content_map {
-        let lower = path.to_ascii_lowercase();
-        if !(lower.starts_with("http://") || lower.starts_with("https://")) {
-            anyhow::bail!(
-                "av source must be an entity content file or an http(s) url, got `{path}`"
-            );
-        }
-    }
 
     let Some(mut input_context) = open(&path, &disposed)? else {
         return Ok(());

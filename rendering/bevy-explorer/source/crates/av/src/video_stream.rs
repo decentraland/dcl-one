@@ -52,6 +52,11 @@ pub fn av_sinks<T: AVPlayer>(
     repeat: bool,
     #[cfg_attr(not(feature = "html"), expect(unused_variables))] spatial: bool,
 ) -> AVSinks<T> {
+    #[cfg(feature = "html")]
+    let Some(url) = ipfs.content_url(&source, &hash) else {
+        return noop_sinks(source, image);
+    };
+
     let (command_sender, command_receiver) = tokio::sync::mpsc::unbounded_channel();
     let (video_sender, video_receiver) = tokio::sync::mpsc::channel(10);
     let (state_sender, state_receiver) = tokio::sync::watch::channel(VideoState::VsLoading);
@@ -76,20 +81,15 @@ pub fn av_sinks<T: AVPlayer>(
         Some(AudioSink::new(audio_receiver, handle_sender))
     };
     #[cfg(feature = "html")]
-    let retry = {
-        let url = ipfs
-            .content_url(&source, &hash)
-            .unwrap_or_else(|| source.clone());
-        media::spawn_av(
-            command_receiver,
-            video_sender,
-            state_sender,
-            Some(url),
-            T::HAS_VIDEO,
-            spatial,
-            image.as_ref(),
-        )
-    };
+    let retry = media::spawn_av(
+        command_receiver,
+        video_sender,
+        state_sender,
+        Some(url),
+        T::HAS_VIDEO,
+        spatial,
+        image.as_ref(),
+    );
 
     if playing {
         command_sender.send(AVCommand::Play).report();
@@ -206,27 +206,44 @@ fn av_thread(
     }
 }
 
-/// Sinks that never play: an empty source.
+/// Sinks that never play. An empty source clears the player silently, while a nonempty
+/// source that failed resolution reports a terminal error without opening a backend.
 pub fn noop_sinks<T: AVPlayer>(source: String, image: Option<Handle<Image>>) -> AVSinks<T> {
-    #[cfg(feature = "html")]
-    let (command_sender, command_receiver) = tokio::sync::mpsc::unbounded_channel();
+    let state = if source.is_empty() {
+        VideoState::VsLoading
+    } else {
+        warn!(
+            "media source {:?} did not resolve to a content file or an HTTP(S) URL",
+            crate::debug_panel::source_label(&source)
+        );
+        VideoState::VsError
+    };
     let (video_sender, video_receiver) = tokio::sync::mpsc::channel(10);
-    let (state_sender, state_receiver) = tokio::sync::watch::channel(VideoState::VsLoading);
+    let (state_sender, state_receiver) = tokio::sync::watch::channel(state);
 
     #[cfg(feature = "ffmpeg")]
-    drop(video_sender);
+    drop((video_sender, state_sender));
     #[cfg(feature = "html")]
-    let retry = media::spawn_av(
-        command_receiver,
-        video_sender,
-        state_sender,
-        None,
-        T::HAS_VIDEO,
-        false,
-        image.as_ref(),
-    );
-    #[cfg(not(feature = "html"))]
-    drop(state_sender);
+    let (command_sender, retry) = if source.is_empty() {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let retry = media::spawn_av(
+            receiver,
+            video_sender,
+            state_sender,
+            None,
+            T::HAS_VIDEO,
+            false,
+            image.as_ref(),
+        );
+        (Some(sender), retry)
+    } else {
+        let status = media::MediaRetryStatus {
+            gave_up: true,
+            last_error: Some("unresolved source"),
+            ..Default::default()
+        };
+        (None, tokio::sync::watch::channel(status).1)
+    };
 
     AVSinks {
         #[cfg(feature = "ffmpeg")]
@@ -235,7 +252,7 @@ pub fn noop_sinks<T: AVPlayer>(source: String, image: Option<Handle<Image>>) -> 
         #[cfg(feature = "ffmpeg")]
         command_sender: None,
         #[cfg(feature = "html")]
-        command_sender: Some(command_sender),
+        command_sender,
         rate: None,
         state: state_receiver,
         sent_event: 0.,
@@ -256,6 +273,7 @@ mod tests {
     #[test]
     fn an_empty_native_source_accepts_configuration_and_disposal() {
         let sinks = noop_sinks::<VideoPlayer>(String::new(), Some(Handle::default()));
+        assert_eq!(*sinks.state.borrow(), VideoState::VsLoading);
         assert!(sinks.audio.is_none());
         assert!(sinks.video.is_some());
         for command in [
@@ -269,6 +287,15 @@ mod tests {
         ] {
             sinks.send_command(command).unwrap();
         }
+    }
+
+    #[test]
+    fn a_rejected_source_reports_an_error_without_a_backend() {
+        let sinks = noop_sinks::<VideoPlayer>("missing.mp4".into(), Some(Handle::default()));
+        assert_eq!(*sinks.state.borrow(), VideoState::VsError);
+        assert!(sinks.command_sender.is_none());
+        sinks.send_command(AVCommand::Play).unwrap();
+        assert_eq!(*sinks.state.borrow(), VideoState::VsError);
     }
 
     #[test]

@@ -1089,6 +1089,45 @@ fn is_black(app: &App, image: &Handle<Image>) -> bool {
         .all(|pixel| *pixel == [0, 0, 0, 255])
 }
 
+#[cfg(all(feature = "html", target_arch = "wasm32"))]
+#[wasm_bindgen_test]
+fn an_unresolved_web_source_reports_an_error_and_clears_the_screen() {
+    use dcl_component::proto_components::sdk::components::VideoState;
+
+    let mut app = min_test_app();
+    let player = spawn_playing_video_player(&mut app, "missing.mp4");
+    let sinks = app.world().get::<AVSinks<VideoPlayer>>(player).unwrap();
+    assert_eq!(*sinks.state.borrow(), VideoState::VsError);
+    assert!(sinks.command_sender.is_none());
+    assert!(sinks.retry.borrow().gave_up);
+    assert!(is_black(&app, &video_texture_output(&app, player)));
+
+    // Model a frame left on the existing target when the scene replaces the source.
+    let image = video_texture_output(&app, player);
+    {
+        let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+        let frame = images.get_mut(&image).unwrap();
+        frame.data.as_mut().unwrap().fill(255);
+    }
+    app.world_mut()
+        .entity_mut(player)
+        .insert(VideoPlayer(PbVideoPlayer {
+            src: "another-missing.mp4".into(),
+            ..Default::default()
+        }));
+    let replaced = app.world().get::<AVSinks<VideoPlayer>>(player).unwrap();
+    assert_eq!(*replaced.state.borrow(), VideoState::VsError);
+    assert!(is_black(&app, &video_texture_output(&app, player)));
+
+    app.world_mut()
+        .entity_mut(player)
+        .insert(VideoPlayer(PbVideoPlayer::default()));
+    let cleared = app.world().get::<AVSinks<VideoPlayer>>(player).unwrap();
+    assert_eq!(*cleared.state.borrow(), VideoState::VsLoading);
+    assert!(!cleared.retry.borrow().gave_up);
+    assert!(is_black(&app, &video_texture_output(&app, player)));
+}
+
 #[test]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
 fn test_clearing_a_video_source_shows_black() {
