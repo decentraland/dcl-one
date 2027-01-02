@@ -603,13 +603,14 @@ it("an accepted offer doesn't start from a partial MANA allowance of B, and send
 });
 
 describe("cancelLeftOpen, with a rental", () => {
-  it("reads the count once the node has the block of the rent", async () => {
+  for (const behind of [false, true]) it("reads the count once the node has the block of the rent" + (behind ? ", even if it can't show the transaction" : ""), async () => {
     const { c, x, wallet, calls } = onSepolia();
     let newest = 8n;
     const asked: (bigint | undefined)[] = [];
     Object.assign(c.b, { wallet: { sent: [ZEROS] }, relay: [] });
     Object.assign(c.chain, {
       waitForTransactionReceipt: async () => ({ status: "success", blockNumber: 9n }), getBlockNumber: async () => newest++,
+      ...(behind && { getTransaction: async () => { throw new Error("not found"); } }),
       readContract: async ({ blockNumber }: { blockNumber?: bigint }) => (asked.push(blockNumber), blockNumber && blockNumber >= 9n ? 1n : 0n),
     });
     wallet.rentals.push({ what: "to rent it", contract: SEPOLIA_LAND as Hex, tokenId: "1", index: "0" });

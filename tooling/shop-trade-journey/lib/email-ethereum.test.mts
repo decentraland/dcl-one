@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
+import { capGas, MAX_GWEI } from "./fees.mts";
 import { CALLS } from "./asked.mts";
 import { SEPOLIA_LAND, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { Waiting } from "./evidence.mts";
 import { nameReview, wearableForSale, previewFigures, takeDay, emailRentalPhase, netOfOne, onePurchase } from "./email-cases.mts";
 import { checkMainnets, compareHoldings } from "./email-funds.mts";
-import { TransactionReceiptNotFoundError, keccak256, encodeFunctionData, erc20Abi, parseEther, toHex, type Hex } from "viem";
+import { TransactionReceiptNotFoundError, keccak256, encodeFunctionData, erc20Abi, parseEther, parseGwei, toHex, type Hex } from "viem";
 import { SEPOLIA, AMOY } from "./places.mts";
 import { handsRecord, letsSpendMana } from "./stops.mts";
 import { testnetWallet } from "./wallet.mts";
@@ -330,6 +331,14 @@ describe("the email account before signing", () => {
       assert.throws(() => check(bad));
     assert.throws(() => checkedTransaction({ transactionPayload: tx }, 3, 5n));
   });
+  it("offers no more for gas than the run's limit", (t) => {
+    t.after(() => capGas(MAX_GWEI));
+    const at = (gwei: string) => checkedTransaction({ transactionPayload: { ...tx, maxFeePerGas: toHex(parseGwei(gwei)) } }, 3, parseEther("1"));
+    assert.ok(at("2"));
+    capGas(1);
+    assert.ok(at("1"));
+    assert.throws(() => at("1.1"), /outside the gas budget/);
+  });
   it("holds the approved request without gas, and refuses a different recipient or amount before signing", async () => {
     for (const patch of [{}, { to: SEPOLIA.marketplace }, { data: approve(from) }, { data: approve(undefined, "2") }]) {
       const wallet = testnetWallet({ chainId: SEPOLIA.chain.id, address: from, allowedTo: [SEPOLIA.mana], holds: true });
@@ -424,7 +433,7 @@ describe("what the email account can send", () => {
     // A node that is behind is asked again, for a short time. Any other answer stops the payment at once.
     const behind = (fails: number, error: Error = new TransactionReceiptNotFoundError({ hash: `0x${"0".repeat(64)}` })) => {
       let reads = 0;
-      const late = start("success", budget * 3n, { ms: 40, every: 1 }, () => { if (reads++ < fails) throw error; });
+      const late = start("success", budget * 3n, { ms: fails === Infinity ? 40 : 10_000, every: 1 }, () => { if (reads++ < fails) throw error; });
       return { ...late, reads: () => reads };
     };
     const late = behind(2);
@@ -439,8 +448,8 @@ describe("what the email account can send", () => {
     }
     // The same for the count of its transactions, and never when it is ahead.
     let reads = 0;
-    const counts = (answer: (now: number) => number) => start("success", budget * 3n, { ms: 40, every: 1 }, undefined, answer);
-    await counts(now => reads++ < 2 ? now - 1 : now).sends(allows());
+    const counts = (answer: (now: number) => number, ms = 40) => start("success", budget * 3n, { ms, every: 1 }, undefined, answer);
+    await counts(now => reads++ < 2 ? now - 1 : now, 10_000).sends(allows());
     for (const by of [-1, 1]) await assert.rejects(counts(now => now + by).sends(allows()), /the nonce or the step changed/);
     const reverted = start("reverted");
     await reverted.sends(allows());

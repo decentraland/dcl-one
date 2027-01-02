@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { parseGwei } from "viem";
-import { capAmoy, feesFor, gweiLimit, gweiNow, MAX_GWEI, offer, SEPOLIA_MAX_GWEI } from "./fees.mts";
+import { capGas, capMaskFees, feesFor, gweiLimit, gweiNow, MAX_GWEI, offer, SEPOLIA_MAX_GWEI } from "./fees.mts";
 
 const gwei = (n: number) => parseGwei(String(n));
 const reader = (base: number | null, tip: number | Error = 0) => ({
@@ -22,7 +22,7 @@ describe("offer", () => {
 });
 
 describe("feesFor", () => {
-  afterEach(() => capAmoy(MAX_GWEI));
+  afterEach(() => capGas(MAX_GWEI));
   it("raises a tip Amoy would refuse to 30 gwei, and keeps a higher one", async () => {
     assert.equal((await feesFor(AMOY, reader(40, 0.1))).maxPriorityFeePerGas, gwei(30));
     assert.equal((await feesFor(AMOY, reader(40, new Error("no such method")))).maxPriorityFeePerGas, gwei(30));
@@ -34,10 +34,18 @@ describe("feesFor", () => {
   });
   it("offers no more than the run's limit, which is there without asking for it", async () => {
     assert.equal((await feesFor(AMOY, reader(40, 30))).maxFeePerGas, gwei(90));
-    capAmoy(100);
+    capGas(100);
     assert.equal((await feesFor(AMOY, reader(40, 30))).maxFeePerGas, gwei(100));
     assert.equal((await feesFor(SEPOLIA, reader(6, 1))).maxFeePerGas, gwei(SEPOLIA_MAX_GWEI));
     assert.deepEqual([gweiLimit(AMOY), gweiLimit(SEPOLIA)], [100, SEPOLIA_MAX_GWEI]);
+  });
+  it("lowers Sepolia's limit with the run's, and sends nothing over it", async () => {
+    capGas(1);
+    assert.equal((await feesFor(SEPOLIA, reader(0.8, 0.1))).maxFeePerGas, gwei(1));
+    await assert.rejects(feesFor(SEPOLIA, reader(2, 0), async () => {}), /over the limit of 1, and nothing was sent/);
+    capGas(0.5);
+    capMaskFees();
+    assert.equal(gweiLimit(SEPOLIA), 0.5);
   });
   it("waits while gas is over the limit, and then sends nothing", async () => {
     const waited: number[] = [];

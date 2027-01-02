@@ -5,7 +5,7 @@ import { emailRentalPhase, claimWait } from "./email-cases.mts";
 import { deployedCards } from "./new-cards.mts";
 import { CASES, localPaidCases } from "./cases.mts";
 import { rpcNodes } from "./funding.mts";
-import { capAmoy, MAX_GWEI } from "./fees.mts";
+import { capGas, MAX_GWEI } from "./fees.mts";
 import { forecastText, leavesOut, readNow, RELAY_CALLS_A_DAY, tell, type Asked } from "./forecast.mts";
 import { whyStop } from "./mode.mts";
 import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_RENTALS } from "./contracts.mts";
@@ -476,8 +476,8 @@ it("a plan goes by each testnet's own limit", async (t) => {
   // One rental that is over, and one that isn't.
   const results = [1, 30].map((rentedDays) => ({ contractAddress: SEPOLIA_LAND, tokenId: "7", rentedDays, startedAt: Date.now() - 2 * 86_400_000 }));
   t.mock.method(globalThis, "fetch", async (url: string | URL) => Response.json({ data: String(url).includes("rentals-listings") ? { results } : [] }));
-  t.after(() => capAmoy(MAX_GWEI));
-  capAmoy(130);
+  t.after(() => capGas(MAX_GWEI));
+  capGas(130);
   const chain = (id: number) => ({ chain: { id }, getBalance: async () => 0n, readContract: async () => 0n, getBlock: async () => ({ baseFeePerGas: 0n }), estimateMaxPriorityFeePerGas: async () => 0n }) as never;
   const at = (id: number, target: (typeof TARGET)["Amoy"]) => ({ chain: chain(id), target, maxGas: 1, maxBatchGas: 1 });
   const [who, contract] = [`0x${"aa".repeat(20)}`, `0x${"bb".repeat(20)}`] as const;

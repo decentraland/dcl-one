@@ -211,9 +211,9 @@ kind of call comes from receipts of earlier runs, or is an estimate (`measured` 
 `--max-gwei 90`, which is the default, is the most that Amoy's gas can cost, base fee and tip, for a scenario to start. It
 is looked at before each one, and A, B and the treasury never offer more for a transaction: one that the price catches
 halfway waits for two minutes and then isn't sent, so its scenario fails and says what it left open. The cancellations at the
-end have the same limit: one that it stops is left to be cancelled by hand, from that wallet. Sepolia's limit is 10 gwei. The
-relay sets its own price, so the limit can't hold for what it already took. `journey.mts` and `collections.mts` take the
-option too.
+end have the same limit: one that it stops is left to be cancelled by hand, from that wallet. Sepolia's limit is 10 gwei, or
+this one where it is lower. The relay sets its own price, so the limit can't hold for what it already took. `journey.mts`
+and `collections.mts` take the option too.
 
 A use case about a wearable or an emote runs on Amoy, and one about a LAND, an Estate or a NAME on Sepolia, where the site
 sells them (`lib/places.mts`). Each reads, pays and checks on its own testnet alone, and the report says which one it was.

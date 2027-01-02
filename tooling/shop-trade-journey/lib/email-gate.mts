@@ -10,7 +10,7 @@ import { askedOfWallet } from "./email.mts";
 import type { EmailAudit } from "./email-funds.mts";
 import type { ChainClient } from "./funding.mts";
 import { CALLS } from "./asked.mts";
-import { SEPOLIA_MAX_GWEI } from "./fees.mts";
+import { gweiLimit } from "./fees.mts";
 import { SEPOLIA } from "./places.mts";
 import { cappedGas, DEFAULT_RPC, READS, type TestnetWallet } from "./wallet.mts";
 import { initiate, complete, loginExchange } from "./email-login.mts";
@@ -41,7 +41,7 @@ export function checkedTransaction(body: unknown, nonce: number, budget: bigint)
   const gas = cappedGas(quantity(t.gas));
   const maxFeePerGas = quantity(t.maxFeePerGas);
   const maxPriorityFeePerGas = quantity(t.maxPriorityFeePerGas);
-  if (!gas || !maxFeePerGas || maxFeePerGas > parseGwei(String(SEPOLIA_MAX_GWEI)) ||
+  if (!gas || !maxFeePerGas || maxFeePerGas > parseGwei(String(gweiLimit(SEPOLIA.chain.id))) ||
       maxPriorityFeePerGas > maxFeePerGas || gas * maxFeePerGas > budget) throw new Error("outside the gas budget");
   const data = bytes(t.data);
   const call = decodeFunctionData({ abi: CALLS, data });
