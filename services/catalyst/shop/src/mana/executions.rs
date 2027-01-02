@@ -519,9 +519,32 @@ async fn expectation(
                 .as_deref()
                 .and_then(|c| c.trim().parse().ok())
                 .ok_or_else(|| bad("the trade names no venue".into()))?;
+            // V3 logs the digest that was signed, V1 and V2 the signature's hash.
+            let by_digest = chain
+                .marketplace(venue)
+                .is_some_and(|m| m.cancels_by_digest);
+            let logged = if by_digest {
+                // The fold checked its digest against the signature.
+                let folded: Option<String> = sqlx::query_scalar(
+                    "SELECT digest FROM shop.trade_chain_state WHERE trade_id = $1::uuid",
+                )
+                .bind(id)
+                .fetch_optional(&state.pool)
+                .await
+                .map_err(|e| bad(e.to_string()))?
+                .flatten();
+                match folded {
+                    Some(digest) => digest,
+                    None => super::verify::trade_signing_hash(&trade, &chain, venue)
+                        .map(|digest| format!("{digest:#x}"))
+                        .map_err(|e| bad(e.to_string()))?,
+                }
+            } else {
+                super::facts::hashed(&trade.signature)
+            };
             Expectation {
                 venue,
-                reference: Some(super::facts::hashed(&trade.signature)),
+                reference: Some(logged),
                 ..Default::default()
             }
         }
@@ -881,6 +904,36 @@ mod tests {
                 "data": format!("0x{:064x}", 5u8) })
     }
 
+    /// A state whose Polygon endpoint is `stub`.
+    async fn over_stub(
+        pool: PgPool,
+        market: std::sync::Arc<crate::market::MarketplaceState>,
+        stub: Stub,
+    ) -> super::super::State {
+        let app = axum::Router::new()
+            .route("/", axum::routing::post(stub_rpc))
+            .with_state(std::sync::Arc::new(stub));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let rentals = std::sync::Arc::new(crate::rentals::State::new(
+            pool.clone(),
+            None,
+            crate::rentals::Settings {
+                writes_enabled: false,
+            },
+            None,
+        ));
+        super::super::State::with_venues(
+            pool,
+            crate::http::Outbound::for_tests(),
+            market,
+            rentals,
+            super::super::Settings::default(),
+            super::super::venues::Book::production(|id| (id == 137).then(|| url.clone())),
+        )
+    }
+
     /// The reporter check and the tracker over one stub chain: an EOA cannot
     /// claim another key's transaction; a contract wallet can, on a MANA
     /// transfer of its own emitted by the row's MANA token; anything else waits
@@ -932,28 +985,7 @@ mod tests {
             ),
         );
         stub.txs.insert(pending.clone(), (owner, None));
-        let app = axum::Router::new()
-            .route("/", axum::routing::post(stub_rpc))
-            .with_state(std::sync::Arc::new(stub));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let rentals = std::sync::Arc::new(crate::rentals::State::new(
-            pool.clone(),
-            None,
-            crate::rentals::Settings {
-                writes_enabled: false,
-            },
-            None,
-        ));
-        let state = super::super::State::with_venues(
-            pool.clone(),
-            crate::http::Outbound::for_tests(),
-            market,
-            rentals,
-            super::super::Settings::default(),
-            super::super::venues::Book::production(|id| (id == 137).then(|| url.clone())),
-        );
+        let state = over_stub(pool.clone(), market, stub).await;
         let e = Expectation {
             venue: Address::repeat_byte(0xee),
             mana_token: Some(mana),
@@ -1027,6 +1059,115 @@ mod tests {
             ("mismatch", true),
             "a transfer from another contract proves nothing"
         );
+    }
+
+    /// A reported cancellation settles on the key its venue logs: V1 and V2 the
+    /// signature's hash, V3 the digest of the terms.
+    #[tokio::test]
+    async fn a_reported_cancellation_settles_on_the_key_its_venue_logs() {
+        use crate::market::{chain_walk::ChainNet, listings, trade_events};
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let v3 = listings::offchain_marketplace_v3(137).unwrap();
+        let signer = listings::test_support::signer().address();
+        let book = super::super::venues::Book::production(|_| None);
+        let (mut stub, mut reports) = (Stub::default(), Vec::new());
+        for (n, venue) in (1..).zip(
+            &book
+                .chain(crate::types::ChainId::POLYGON)
+                .unwrap()
+                .marketplaces,
+        ) {
+            let mut trade = listings::test_support::signed_trade_on(137, &v3);
+            trade.checks.salt = format!("0x{n:04x}");
+            listings::test_support::sign(&mut trade, &v3);
+            let address = format!("{:#x}", venue.address);
+            let id = listings::insert_trade(&pool, &trade, "MATIC", &address)
+                .await
+                .unwrap();
+            let logged = if venue.cancels_by_digest {
+                format!("{:#x}", listings::signing_hash(&trade, &v3).unwrap())
+            } else {
+                listings::hashed_signature(&trade.signature)
+            };
+            let tx = format!("0x{n:064x}");
+            let topics = [
+                trade_events::TOPIC_SIGNATURE_CANCELLED.to_string(),
+                super::super::tracker::topic_of(signer),
+                logged.clone(),
+            ];
+            let log = json!({ "address": address, "topics": topics, "data": "0x",
+                "blockNumber": "0x10", "logIndex": format!("0x{n:x}"), "transactionHash": tx });
+            let event = trade_events::decode_log(&serde_json::from_value(log.clone()).unwrap(), 1)
+                .unwrap()
+                .unwrap();
+            let mut conn = pool.acquire().await.unwrap();
+            trade_events::insert_events(&mut conn, ChainNet::Matic, &[event])
+                .await
+                .unwrap();
+            stub.txs
+                .insert(tx.clone(), (signer, Some(mined(&tx, signer, vec![log]))));
+            reports.push((id, tx, logged));
+        }
+        sqlx::query(
+            "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, folded_block, folded_at, full_history, chain_id) \
+             VALUES ('trade_events', 'matic', 0, 200, 200, timezone('UTC', now()), true, 137)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let market = std::sync::Arc::new(crate::market::MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            crate::market::Settings::for_tests(),
+        ));
+        let state = std::sync::Arc::new(over_stub(pool.clone(), market, stub).await);
+        let settle = |id: String, tx: String| {
+            let (state, pool) = (&state, &pool);
+            async move {
+                let request = serde_json::from_value(json!({
+                    "chainId": 137, "txHash": tx, "kind": "cancel_trade", "listing": { "tradeId": id }
+                }))
+                .unwrap();
+                let (kind, e) = expectation(state, signer, &request).await.unwrap();
+                let now = Utc::now().naive_utc();
+                let (_, row) = record(pool, 137, &tx, &kind, signer, &e, now, true)
+                    .await
+                    .unwrap();
+                super::super::tracker::step(state, &row, now).await.unwrap();
+                let row = get(pool, row.id).await.unwrap().unwrap();
+                (row.reference, row.status, row.confirmed_by)
+            }
+        };
+        let settled = |key: &str| {
+            (
+                Some(key.to_string()),
+                "settled".into(),
+                Some("index".into()),
+            )
+        };
+        for (id, tx, logged) in &reports {
+            assert_eq!(settle(id.clone(), tx.clone()).await, settled(logged));
+        }
+
+        // The stored terms of an imported trade may no longer give the digest it
+        // was signed over. The fold's verdict holds that one.
+        let (id, tx, logged) = &reports[0];
+        sqlx::raw_sql("DELETE FROM shop.executions; UPDATE shop.trades SET checks = checks || '{\"salt\":\"0x99\"}'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO shop.trade_chain_state (trade_id, network, digest, status, folded_block) \
+             VALUES ($1::uuid, 'matic', $2, 'cancelled', 200)",
+        )
+        .bind(id)
+        .bind(logged)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(settle(id.clone(), tx.clone()).await, settled(logged));
     }
 
     #[tokio::test]
