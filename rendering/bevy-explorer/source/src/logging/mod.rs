@@ -5,7 +5,7 @@ mod debug_panel;
 mod runtime_filter;
 
 #[cfg(not(target_arch = "wasm32"))]
-use bevy::log::tracing_subscriber::fmt::writer::BoxMakeWriter;
+use bevy::log::tracing_subscriber::{filter::Directive, fmt::writer::BoxMakeWriter};
 #[cfg(target_arch = "wasm32")]
 use bevy::log::tracing_subscriber::{layer::Context, registry::LookupSpan};
 use bevy::{
@@ -32,8 +32,9 @@ pub struct Logging {
 }
 
 impl Logging {
-    /// Installs the global subscriber and the `log` bridge, and inserts [`LogFilter`].
-    pub(crate) fn install(self, app: &mut App) {
+    /// Installs the global subscriber and the `log` bridge. Returns the handle that replaces the
+    /// level filter.
+    pub(crate) fn install(self) -> LogFilter {
         #[cfg(feature = "performance-profiler")]
         {
             let previous = std::panic::take_hook();
@@ -79,11 +80,11 @@ impl Logging {
             set_global(subscriber.with(WebConsole(tracing_wasm::WASMLayer::new(config))));
         }
 
-        app.insert_resource(LogFilter {
+        LogFilter {
             current: startup_directives.clone(),
             startup: startup_directives,
             filter,
-        });
+        }
     }
 }
 
@@ -114,8 +115,30 @@ fn set_global(subscriber: impl tracing::Subscriber + Send + Sync + 'static) {
     }
 }
 
+/// Whether a lossy parse of `directives` keeps any of them. One that keeps none turns every
+/// target off, errors included.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn has_valid_directive(directives: &str) -> bool {
+    directives
+        .split(',')
+        .any(|directive| !directive.is_empty() && directive.parse::<Directive>().is_ok())
+}
+
+/// Refuses span and field directives (`target[span{field}]=level`), for the web: `EnvFilter`
+/// tracks their spans behind locks that block, and a span on the page's main thread that waits
+/// for one traps.
+fn refuse_span_directives(directives: &str) -> Result<(), String> {
+    if directives.contains('[') {
+        return Err(format!(
+            "invalid filter `{directives}`: the web takes no span or field directives (`[...]`), \
+             because their locks can trap the page's main thread"
+        ));
+    }
+    Ok(())
+}
+
 /// The level filter, replaced while the client runs.
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub(crate) struct LogFilter {
     /// the startup filter's directives, as parsed
     startup: String,
@@ -134,9 +157,12 @@ impl LogFilter {
     }
 
     /// Replaces the filter with `directives` (`RUST_LOG` syntax). Rejects the whole string on
-    /// any invalid directive and keeps the current filter. Runs on the engine's own thread, which
-    /// may wait for the filter's lock.
+    /// any invalid directive, and on the web on any span or field directive, and keeps the
+    /// current filter. Runs on the engine's own thread, which may wait for the filter's lock.
     pub(crate) fn set(&mut self, directives: &str) -> Result<(), String> {
+        if cfg!(target_arch = "wasm32") {
+            refuse_span_directives(directives)?;
+        }
         let filter = EnvFilter::builder()
             .parse(directives)
             .map_err(|e| format!("invalid filter `{directives}`: {e}"))?;
@@ -209,5 +235,30 @@ mod tests {
             assert!(comms_debug());
             assert_eq!(filter.current(), current);
         });
+    }
+
+    #[test]
+    fn span_and_field_directives_are_refused_for_the_web() {
+        for directives in ["comms[connect]=debug", "info,[{scene}]=trace"] {
+            assert!(refuse_span_directives(directives).is_err(), "{directives}");
+        }
+        assert!(refuse_span_directives("info,comms=debug").is_ok());
+    }
+
+    #[test]
+    fn a_filter_is_valid_when_the_lossy_parse_keeps_a_directive() {
+        for directives in ["", ",", "comms=loud", "comms=loud,av=noisy"] {
+            assert!(!has_valid_directive(directives), "{directives}");
+            let lossy = EnvFilter::builder().parse_lossy(directives);
+            with_subscriber(RuntimeFilter::new(lossy), || {
+                assert!(
+                    !tracing::enabled!(target: "comms", tracing::Level::ERROR),
+                    "{directives}"
+                );
+            });
+        }
+        for directives in ["off", "info", "comms=loud,av=debug", "comms[connect]=debug"] {
+            assert!(has_valid_directive(directives), "{directives}");
+        }
     }
 }

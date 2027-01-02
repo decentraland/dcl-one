@@ -25,8 +25,8 @@ use perf_output::{
 };
 use system_ui::crash_report;
 use webgpu_build::{
-    logging::Logging, serialized_app_config, DecentralandApp, DecentralandAppConfig,
-    DecentralandArguments,
+    logging::{has_valid_directive, Logging},
+    serialized_app_config, DecentralandApp, DecentralandAppConfig, DecentralandArguments,
 };
 
 // mimalloc; with the profiler, wrapped to count every allocation and its bytes
@@ -208,10 +208,10 @@ fn main() {
     create_log_files();
 
     let decentraland_app = DecentralandApp::new(Logging {
-        // `RUST_LOG`, when set, replaces the default filter
+        // `RUST_LOG` replaces the default filter, unless none of its directives is valid
         filter: std::env::var("RUST_LOG")
             .ok()
-            .filter(|filter| !filter.is_empty())
+            .filter(|filter| has_valid_directive(filter))
             .unwrap_or_else(|| {
                 "info,wgpu=error,naga=error,bevy_animation=error,matrix=error,symphonia=warn"
                     .to_owned()

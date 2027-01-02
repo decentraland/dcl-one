@@ -161,7 +161,10 @@ pub mod launch;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod offline_app;
 
-pub struct DecentralandApp(App);
+pub struct DecentralandApp {
+    app: App,
+    log_filter: logging::LogFilter,
+}
 
 pub struct DecentralandAppConfig {
     pub app_config: AppConfig,
@@ -469,15 +472,17 @@ impl DecentralandArguments {
 impl DecentralandApp {
     /// Creates an [`App`] that logs from the start
     pub fn new(logging: logging::Logging) -> Self {
-        let mut app = App::new();
-
-        logging.install(&mut app);
-
-        Self(app)
+        Self {
+            app: App::new(),
+            log_filter: logging.install(),
+        }
     }
 
     pub fn build(self, decentraland_app_config: DecentralandAppConfig) -> App {
-        let mut app = self.0;
+        let Self {
+            mut app,
+            log_filter,
+        } = self;
 
         // DefaultPlugins
         #[cfg(not(target_arch = "wasm32"))]
@@ -947,7 +952,7 @@ impl DecentralandApp {
             inputs: &[],
         });
         app.add_plugins(debug_panel::MemoryDebugPanelPlugin);
-        app.add_plugins(logging::LogLevelsDebugPanelPlugin);
+        app.add_plugins(logging::LogLevelsDebugPanelPlugin { filter: log_filter });
 
         run_schedules_in_order(&mut app, InOrderSchedules::Small);
 
