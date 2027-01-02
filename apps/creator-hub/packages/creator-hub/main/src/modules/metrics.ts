@@ -1,6 +1,7 @@
 import log from 'electron-log/main';
 
 import type { MetricsRequest, MetricsResponse } from '/shared/types/metrics';
+import { toReadableError } from '/shared/server-response';
 import { buildMetricsUrl } from '/shared/urls';
 
 /** Hosts the analytics API is allowed to live on. */
@@ -78,7 +79,7 @@ export async function request(req: MetricsRequest): Promise<MetricsResponse> {
 
     const text = await response.text();
     if (!response.ok) {
-      let message = text || `Request failed with status ${response.status}`;
+      let message = toReadableError(text) || `Request failed with status ${response.status}`;
       let body: unknown;
       try {
         body = JSON.parse(text);

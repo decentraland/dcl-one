@@ -7,11 +7,13 @@ import { ChainId } from '@dcl/schemas';
 import { minutes, seconds } from '/shared/time';
 import { delay } from '/shared/utils';
 import { fetch } from '/shared/fetch';
+import { getHttpStatus, toReadableError } from '/shared/server-response';
 
 import { config } from '/@/config';
 import type { AuthChain, AuthIdentity } from '/@/lib/identity';
 import { signedHeaders } from '/@/lib/signedFetch';
 import { WORLD_LIMITS_TIMEOUT_MS, Worlds } from '/@/lib/worlds';
+import { formatSize } from '/@/modules/file';
 import { t } from '/@/modules/store/translation/utils';
 import {
   type Info,
@@ -19,6 +21,7 @@ import {
   type AssetBundleRegistryResponse,
   type Status,
   type DeploymentComponentsStatus,
+  type ErrorName,
   STATUS_VALUES,
   DeploymentError,
 } from '/@/lib/deploy';
@@ -129,16 +132,29 @@ export async function discardBody(resp: Response) {
   await resp.body?.cancel().catch(() => undefined);
 }
 
+/** A deployment the local CLI reported as failed, with the CLI's error code when it sent one. */
+export class DeployRequestError extends Error {
+  constructor(
+    message: string,
+    public code?: string,
+  ) {
+    super(message);
+  }
+}
+
 /**
  * Reports to Sentry a deployment the local CLI reported as failed, and returns its error, keeping
- * only the catalyst's own message when the CLI wraps a whole catalyst response.
+ * only the server's own message when the CLI wraps a whole server response.
  */
-export function reportDeployRequestError(message: string, extra: Record<string, unknown>): Error {
+export function reportDeployRequestError(
+  message: string,
+  extra: Record<string, unknown> & { code?: string },
+): DeployRequestError {
   let error = message;
   if (/Response was/.test(error)) {
     error = error.match(/\["(.*?)"\]/)?.[1] ?? error;
   }
-  const serverError = new Error(error);
+  const serverError = new DeployRequestError(toReadableError(error), extra.code);
   captureException(serverError, {
     tags: { source: 'deployment', event: 'deploy-request' },
     extra,
@@ -159,8 +175,6 @@ export const deploy = async (url: string, payload: DeployPayload) => {
 
   if (!resp.ok) {
     const data = await resp.json().catch(() => ({ message: `HTTP ${resp.status}` }));
-    console.log('[DEPLOY ERROR] raw data:', JSON.stringify(data));
-    console.log('[DEPLOY ERROR] error message:', data.message);
     throw reportDeployRequestError(data.message ?? `HTTP ${resp.status}`, {
       status: resp.status,
       url,
@@ -178,12 +192,12 @@ export const retryDelayInMs = seconds(10);
 // Estimated time as of 5/12/2024 for a full deployment is around 60 minutes.
 export const maxRetries = minutes(60) / retryDelayInMs; // Total number of retries calculated based on a X-minute retry window
 /**
- * Polls in a row the registry may leave unanswered (offline, timed out or a 5xx) before the
- * publish reports it. Each poll waits `retryDelayInMs` before the next, so that is at least
- * 10 minutes: a dropped connection that comes back sooner keeps the publish tracked. A 404
- * is an answer: the registry has not seen the deployment yet.
+ * Polls in a row that may bring no status before the publish stops waiting: the registry did not
+ * answer (offline, timed out or a 5xx), or answered without one (a 404 while it has not seen the
+ * deployment). Each poll waits `retryDelayInMs` before the next, so that is at least 10 minutes:
+ * a dropped connection or a late registry that recovers sooner keeps the publish tracked.
  */
-export const maxUnansweredPolls = minutes(10) / retryDelayInMs;
+export const maxPollsWithoutStatus = minutes(10) / retryDelayInMs;
 
 /**
  * Validates a status string against known values.
@@ -322,7 +336,8 @@ export async function fetchDeploymentStatus(
  * @param abort - A function that returns `true` if the status check should be aborted.
  * @param initialStatus - The initial deployment status to start with (defaults to 'idle' for every step).
  * @returns A promise resolving to the deployment status.
- * @throws {DeploymentError} Throws an error if the maximum retries are reached without success.
+ * @throws {DeploymentError} Throws an error if the maximum retries are reached without success, or
+ * if `maxPollsWithoutStatus` polls in a row bring no status.
  */
 export async function checkDeploymentStatus(
   maxRetries: number,
@@ -334,7 +349,7 @@ export async function checkDeploymentStatus(
 ): Promise<DeploymentComponentsStatus> {
   let currentStatus = initialStatus;
   let retries = 0;
-  let unanswered = 0;
+  let withoutStatus = 0;
   let error: Error | undefined = undefined;
 
   function _onChange(status: DeploymentComponentsStatus) {
@@ -349,14 +364,18 @@ export async function checkDeploymentStatus(
         return currentStatus;
       }
       const status = await fetchStatus();
-      unanswered = 0;
+      withoutStatus = 0;
       if (!equal(currentStatus, status)) _onChange(status);
     } catch (e: any) {
-      unanswered = e instanceof RegistryUnansweredError ? unanswered + 1 : 0;
-      if (unanswered >= maxUnansweredPolls) {
-        // The registry has been silent for at least 10 minutes: report it rather than keep
-        // the dialog waiting on it for the rest of the hour.
-        throw new DeploymentError('REGISTRY_UNREACHABLE', currentStatus, e);
+      withoutStatus++;
+      if (withoutStatus >= maxPollsWithoutStatus) {
+        // No status for at least 10 minutes: report it rather than keep the dialog waiting for
+        // the rest of the hour.
+        throw new DeploymentError(
+          e instanceof RegistryUnansweredError ? 'REGISTRY_UNREACHABLE' : 'CONVERSION_UNCONFIRMED',
+          currentStatus,
+          e,
+        );
       }
       error = new DeploymentError('FETCH_STATUS', currentStatus, e);
       console.error(error);
@@ -407,7 +426,7 @@ export function getAvailableCatalystServer(triedServers: Set<string>, chainId: C
   return availableServers[randomIndex];
 }
 
-export function translateError(error: SerializedError) {
+export function translateError(error: SerializedError, files: File[] = []) {
   switch (error.name) {
     case 'INVALID_URL':
       return t('modal.publish_project.deploy.deploying.errors.invalid_url');
@@ -423,6 +442,14 @@ export function translateError(error: SerializedError) {
       return t('modal.publish_project.deploy.deploying.errors.no_internet_connection');
     case 'CATALYST_SERVERS_EXHAUSTED':
       return t('modal.publish_project.deploy.deploying.errors.catalyst');
+    case 'UPLOAD_TIMEOUT':
+      return t('modal.publish_project.deploy.deploying.errors.upload_timeout', {
+        size: formatSize(getTotalSize(files)),
+      });
+    case 'UPLOAD_RATE_LIMITED':
+      return t('modal.publish_project.deploy.deploying.errors.upload_rate_limited');
+    case 'SERVER_UNAVAILABLE':
+      return t('modal.publish_project.deploy.deploying.errors.server_unavailable');
     case 'DEPLOYMENT_NOT_FOUND':
       return t('modal.publish_project.deploy.deploying.errors.not_found');
     case 'DEPLOYMENT_FAILED':
@@ -441,6 +468,8 @@ export function translateError(error: SerializedError) {
       return t('modal.publish_project.deploy.deploying.errors.deploy_request_timeout');
     case 'REGISTRY_UNREACHABLE':
       return t('modal.publish_project.deploy.deploying.errors.registry_unreachable');
+    case 'CONVERSION_UNCONFIRMED':
+      return t('modal.publish_project.deploy.deploying.errors.conversion_unconfirmed');
     default:
       return t('modal.publish_project.deploy.deploying.errors.unknown');
   }
@@ -452,6 +481,32 @@ export function isMaxPointerSizeExceededError(error: any): boolean {
   }
 
   return false;
+}
+
+// CLIs without the deploy resource send no code, so their other steps are told by their text.
+const NOT_UPLOADING = /delet(?:e|ing) existing scenes|which content the server already has/i;
+
+function isUploadError(error: unknown): boolean {
+  const code = error instanceof DeployRequestError ? error.code : undefined;
+  if (code) return code === 'DEPLOY_UPLOAD_FAILED';
+  return error instanceof Error && !NOT_UPLOADING.test(error.message);
+}
+
+/**
+ * Names why the content server turned a deployment down, when its answer says what the creator can
+ * do about it. A gateway that times out on the upload gave up on the scene's size.
+ */
+export function getServerErrorName(error: unknown): ErrorName | undefined {
+  if (!(error instanceof Error)) return undefined;
+  const status = getHttpStatus(error.message);
+  const isUpload = isUploadError(error);
+  if (isUpload && status === 413) return 'MAX_POINTER_SIZE_EXCEEDED';
+  if (isUpload && (status === 408 || status === 504 || status === 524)) return 'UPLOAD_TIMEOUT';
+  if (isUpload && status === undefined && /\btimed?[- ]?out\b/i.test(error.message)) {
+    return 'UPLOAD_TIMEOUT';
+  }
+  if (status === 429) return 'UPLOAD_RATE_LIMITED';
+  return status !== undefined && status >= 500 ? 'SERVER_UNAVAILABLE' : undefined;
 }
 
 export function isInvalidCreatorWalletError(error: any): boolean {

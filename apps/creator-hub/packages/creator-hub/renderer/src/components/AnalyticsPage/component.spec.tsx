@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { Provider } from 'react-redux';
 import { MemoryRouter } from 'react-router';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { settings as settingsPreload } from '#preload';
@@ -105,6 +105,16 @@ describe('AnalyticsPage', () => {
   describe('when the creator is signed in', () => {
     beforeEach(() => {
       setAuth(true);
+    });
+
+    it('should fetch the snapshot again when a failed one is retried', async () => {
+      vi.mocked(fetchAnalyticsSnapshot).mockRejectedValueOnce(new Error('HTTP 502: Bad Gateway.'));
+      render(<AnalyticsPage />, { wrapper });
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+
+      await waitFor(() => expect(store.getState().placeAnalytics.status).toBe('succeeded'));
+      expect(screen.queryByText('HTTP 502: Bad Gateway.')).toBeNull();
     });
 
     it('should load the snapshot', async () => {

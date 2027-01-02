@@ -589,6 +589,7 @@
         "deploying": {
           "publish": "Publicando...",
           "failed": "Error al publicar",
+          "unconfirmed": "Escena publicada, conversión sin confirmar",
           "try_again": "Por favor inténtalo de nuevo",
           "step": {
             "uploading": "Subiendo",
@@ -613,16 +614,20 @@
             "fetch_timeout_error": "Error al obtener información de la publicación.\nPor favor, verifica tu conexión a internet e inténtalo de nuevo.",
             "no_internet_connection": "No hay conexión a internet.\nPor favor, verifica tu conexión e inténtalo de nuevo.",
             "catalyst": "Error al publicar en los nodos de Catalyst.\nPor favor, inténtalo de nuevo o verifica tu conexión a internet.",
-            "max_retries": "Límite de reintentos excedido.\nPor favor, inténtalo de nuevo más tarde.",
+            "max_retries": "Tu escena está publicada, pero después de una hora sus assets todavía se estaban convirtiendo.\nNo hace falta que la publiques de nuevo. Entrá más tarde para ver cómo quedó.",
             "not_found": "Algo salió mal.\nPor favor, inténtalo de nuevo.",
             "failed": "Algo salió mal.\nPor favor, inténtalo de nuevo.",
             "invalid_url": "Algo salió mal.\nPor favor, inténtalo de nuevo.",
             "invalid_identity": "No se pudo validar su identidad.",
             "max_file_size_exceeded": "Uno o más activos exceden el límite permitido ({maxFileSizeInMb}MB).\nOptimiza o elimina archivos grandes y vuelve a intentarlo.",
             "max_scene_size_exceeded": "Tu escena excede el tamaño máximo permitido.\nReducí la cantidad o el tamaño de los assets e intentá de nuevo.",
+            "upload_timeout": "El servidor tardó demasiado en recibir tu escena ({size}).\nReducí el tamaño de sus modelos, texturas y sonidos y volvé a publicarla. Si tu escena ya es liviana, esperá unos minutos y reintentá.",
+            "upload_rate_limited": "Subiste demasiado contenido en poco tiempo.\nEsperá unos minutos e intentá de nuevo.",
+            "server_unavailable": "El servidor no está disponible en este momento. No es un problema de tu escena.\nEsperá unos minutos e intentá de nuevo.",
             "deploy_state_lost": "Se perdió el seguimiento de la publicación, que aún podría completarse.\nRevisa la escena en la sección Gestionar antes de volver a publicar.",
             "deploy_request_timeout": "La publicación no terminó en 60 minutos y aún podría estar en curso.\nRevisa la escena en la sección Gestionar antes de volver a publicar.",
             "registry_unreachable": "Tu escena se subió, pero el servicio de asset bundles no responde, así que no se puede confirmar su procesamiento.\nRevisa tu conexión a internet y luego revisa la escena en la sección Gestionar.",
+            "conversion_unconfirmed": "Tu escena está publicada, pero no se pudo confirmar que sus assets se convirtieran para el cliente.\nNo hace falta que la publiques de nuevo. Entrá para ver cómo quedó.",
             "unknown": "Algo salió mal.\nPor favor, inténtalo de nuevo.",
             "invalid_creator_wallet": "El creador debe ser una dirección de billetera Ethereum válida."
           },
@@ -1064,6 +1069,9 @@
         "actions": {
           "view": "Ver"
         }
+      },
+      "unconfirmed": {
+        "title": "{title} está publicada, pero no se pudo confirmar su conversión"
       },
       "error": {
         "title": "{title} proceso de publicación falló",
@@ -1567,7 +1575,8 @@
       }
     },
     "error": {
-      "title": "No pudimos cargar tus Places"
+      "title": "No pudimos cargar tus Places",
+      "description": "Esperá unos minutos e intentá de nuevo."
     },
     "actions": {
       "export": "Exportar Analíticas",

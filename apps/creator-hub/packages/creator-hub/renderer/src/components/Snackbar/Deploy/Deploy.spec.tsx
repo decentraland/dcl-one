@@ -10,13 +10,17 @@ import { Snackbar } from '..';
 
 const PATH = '/scenes/final-boss';
 
+const hooks = vi.hoisted(() => ({
+  deployment: { status: 'complete' } as { status: string; error?: { name: string } },
+}));
+
 vi.mock('/@/modules/store/translation/utils', async importOriginal => ({
   ...((await importOriginal()) as object),
   t: (id: string) => id,
 }));
 vi.mock('/@/hooks/useDeploy', () => ({
   useDeploy: () => ({
-    getDeployment: () => ({ status: 'complete', info: { title: 'Final Boss' } }),
+    getDeployment: () => ({ info: { title: 'Final Boss' }, ...hooks.deployment }),
   }),
 }));
 vi.mock('/@/hooks/useWorkspace', () => ({
@@ -81,5 +85,34 @@ describe('when a deploy succeeded', () => {
     it('should keep its dialog open', () => {
       expect(screen.getByRole('dialog').textContent).toBe('Deploy');
     });
+  });
+});
+
+describe('when a deploy ended with its conversion unconfirmed', () => {
+  beforeEach(() => {
+    hooks.deployment = { status: 'failed', error: { name: 'CONVERSION_UNCONFIRMED' } };
+    const store = createTestStore();
+    store.dispatch(
+      actions.pushSnackbar(
+        createCustomNotification({ type: 'deploy', path: PATH }, { duration: 0, requestId: PATH }),
+      ),
+    );
+    render(
+      <Provider store={store}>
+        <Snackbar />
+      </Provider>,
+    );
+  });
+
+  afterEach(() => {
+    hooks.deployment = { status: 'complete' };
+  });
+
+  it('should say the scene is published and offer to view it, not to retry', () => {
+    expect(screen.getByText('snackbar.deploy.unconfirmed.title')).toBeTruthy();
+    expect(screen.queryByText('snackbar.deploy.error.title')).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'snackbar.deploy.success.actions.view' }),
+    ).toBeTruthy();
   });
 });

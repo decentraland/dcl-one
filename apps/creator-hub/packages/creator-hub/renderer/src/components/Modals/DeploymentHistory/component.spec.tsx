@@ -10,11 +10,13 @@ import { TestProviders } from '../../../../tests/utils/TestProviders';
 
 import { DeploymentHistory } from './component';
 
+const hooks = vi.hoisted(() => ({ history: [] as unknown[] }));
+
 vi.mock('/@/hooks/useDeploy', () => ({
   useDeploy: () => ({
     getDeployment: () => undefined,
-    getDeploymentHistory: () => [],
-    deriveOverallStatus: () => 'idle',
+    getDeploymentHistory: () => hooks.history,
+    deriveOverallStatus: ({ status }: { status: string }) => status,
   }),
 }));
 
@@ -61,5 +63,23 @@ describe('DeploymentHistory', () => {
     expect(onClose).toHaveBeenCalledTimes(2);
     pressBackdrop();
     expect(onClose).toHaveBeenCalledTimes(3);
+  });
+
+  it('should not call a publish with an unconfirmed conversion a failure', () => {
+    hooks.history = [
+      {
+        id: '1',
+        status: 'failed',
+        info: { isWorld: true, title: 'Example' },
+        componentsStatus: { catalyst: 'complete', assetBundle: 'idle' },
+        lastUpdated: 0,
+        error: { name: 'CONVERSION_UNCONFIRMED', message: 'Published' },
+      },
+    ];
+    renderModal();
+    hooks.history = [];
+
+    expect(screen.getByText(t('modal.publish_project.deploy.deploying.unconfirmed'))).toBeTruthy();
+    expect(screen.queryByText(t('modal.publish_project.deploy.deploying.failed'))).toBeNull();
   });
 });

@@ -8,7 +8,7 @@ import Text from '/@/atoms/Text';
 import { analytics, misc } from '#preload';
 import { useDispatch, useSelector } from '#store';
 
-import { type File, type Info, type Status } from '/@/lib/deploy';
+import { isPublishUnconfirmed, type File, type Info, type Status } from '/@/lib/deploy';
 
 import { useAuth } from '/@/hooks/useAuth';
 import { useWorkspace } from '/@/hooks/useWorkspace';
@@ -380,8 +380,10 @@ export function Deploy(props: Props) {
                       ? 'identity_error'
                       : 'deployment_error'
                 }
+                unconfirmed={!publishError && isPublishUnconfirmed(deployment?.error)}
                 steps={steps}
                 onRetry={handleDeployRetry}
+                onJumpIn={handleJumpIn}
                 onReportIssue={handleReportIssue}
                 goToSignIn={handleGoToSignIn}
               />
@@ -548,8 +550,11 @@ type ErrorProps = {
   errorMessage?: string;
   errorCause?: string;
   errorType: 'code_error' | 'identity_error' | 'deployment_error';
+  /** The scene is live and only its conversion is unknown: offer to visit it, not to retry. */
+  unconfirmed: boolean;
   steps: Step[];
   onRetry: () => void;
+  onJumpIn: () => void;
   onReportIssue: () => void;
   goToSignIn: () => void;
 };
@@ -558,8 +563,10 @@ function Error({
   errorMessage,
   errorCause,
   errorType,
+  unconfirmed,
   steps,
   onRetry,
+  onJumpIn,
   onReportIssue,
   goToSignIn,
 }: ErrorProps) {
@@ -592,7 +599,11 @@ function Error({
     >
       <div className="header">
         <div className="Warning" />
-        <Text variant="h5">{t('modal.publish_project.deploy.deploying.failed')}</Text>
+        <Text variant="h5">
+          {unconfirmed
+            ? t('modal.publish_project.deploy.deploying.unconfirmed')
+            : t('modal.publish_project.deploy.deploying.failed')}
+        </Text>
       </div>
       <p className="description">{renderErrorMessage(errorMessage)}</p>
       {errorCause && (
@@ -617,15 +628,26 @@ function Error({
         >
           {t('modal.publish_project.deploy.deploying.actions.report_issue')}
         </Button>
-        <Button
-          variant="text"
-          size="lg"
-          className="hub-button hub-button--primary"
-          data-testid="publish-modal-deploy-error-retry"
-          onClick={onRetry}
-        >
-          {t('modal.publish_project.deploy.deploying.actions.retry')}
-        </Button>
+        {unconfirmed ? (
+          <Button
+            variant="text"
+            size="lg"
+            className="hub-button hub-button--primary"
+            onClick={onJumpIn}
+          >
+            {t('modal.publish_project.deploy.success.jump_in')}
+          </Button>
+        ) : (
+          <Button
+            variant="text"
+            size="lg"
+            className="hub-button hub-button--primary"
+            data-testid="publish-modal-deploy-error-retry"
+            onClick={onRetry}
+          >
+            {t('modal.publish_project.deploy.deploying.actions.retry')}
+          </Button>
+        )}
       </div>
     </div>
   );

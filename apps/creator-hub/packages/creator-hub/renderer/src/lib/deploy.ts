@@ -69,6 +69,9 @@ export type ErrorName =
   | 'FETCH_TIMEOUT_ERROR'
   | 'NO_INTERNET_CONNECTION'
   | 'CATALYST_SERVERS_EXHAUSTED'
+  | 'UPLOAD_TIMEOUT'
+  | 'UPLOAD_RATE_LIMITED'
+  | 'SERVER_UNAVAILABLE'
   | 'DEPLOYMENT_NOT_FOUND'
   | 'DEPLOYMENT_FAILED'
   | 'INVALID_URL'
@@ -79,7 +82,8 @@ export type ErrorName =
   | 'DEPLOYMENT_CANCELLED'
   | 'DEPLOY_STATE_LOST'
   | 'DEPLOY_REQUEST_TIMEOUT'
-  | 'REGISTRY_UNREACHABLE';
+  | 'REGISTRY_UNREACHABLE'
+  | 'CONVERSION_UNCONFIRMED';
 
 export class DeploymentError extends ErrorBase<ErrorName> {
   /** The Sentry event that reported this failure, linked from the user's issue report. */
@@ -93,6 +97,19 @@ export class DeploymentError extends ErrorBase<ErrorName> {
     super(name, error?.message || `Deployment error: ${name}`);
   }
 }
+
+const UNCONFIRMED: ReadonlySet<string> = new Set<ErrorName>([
+  'MAX_RETRIES',
+  'REGISTRY_UNREACHABLE',
+  'CONVERSION_UNCONFIRMED',
+]);
+
+/**
+ * Whether the publish ended with the scene uploaded and live, and only its conversion unknown: the
+ * creator must not read it as a failed publish, nor publish again.
+ */
+export const isPublishUnconfirmed = (error: { name: string } | undefined): boolean =>
+  !!error && UNCONFIRMED.has(error.name);
 
 export const isDeploymentError = (
   error: unknown,

@@ -9,12 +9,14 @@ import { createTestStore } from '../../../../tests/utils/testStore';
 import { config } from '/@/config';
 import { DeploymentError } from '../../../lib/deploy';
 import { accountChanged } from '../account';
+import type * as Utils from './utils';
 import {
   actions,
   cancelDeployment,
   executeDeployment,
   initializeDeployment,
   statusRegistryPolled,
+  type Deployment,
 } from './slice';
 
 const TEST_PATH = '/test/path';
@@ -73,7 +75,14 @@ vi.mock('./deploy-api', async importOriginal => ({
   requestDeploymentCancel: vi.fn(),
 }));
 
-import { deploy, checkDeploymentStatus, fetchDeploymentStatus, fetchInfo } from './utils';
+import {
+  deploy,
+  checkDeploymentStatus,
+  fetchDeploymentStatus,
+  fetchFiles,
+  fetchInfo,
+  reportDeployRequestError,
+} from './utils';
 import {
   deployWithProgress,
   isDeployResourceAvailable,
@@ -595,6 +604,43 @@ describe('deployment slice', () => {
       });
     });
 
+    describe('when the registry never knows the deployed scene', () => {
+      let whilePolling: Deployment | undefined;
+
+      beforeEach(async () => {
+        const actual = await vi.importActual<typeof Utils>('./utils');
+        store = await initDeploymentStore();
+        mockDeploySuccess();
+        vi.mocked(fetchDeploymentStatus).mockImplementation(async () => {
+          whilePolling = store.getState().deployment.deployments[TEST_PATH];
+          throw new Error('Error fetching deployment status: 404');
+        });
+        vi.mocked(checkDeploymentStatus).mockImplementation((max, _delay, ...rest) =>
+          actual.checkDeploymentStatus(max, 0, ...rest),
+        );
+        await store.dispatch(executeDeployment(TEST_PATH));
+      });
+
+      afterEach(() => {
+        vi.mocked(fetchDeploymentStatus).mockResolvedValue({} as never);
+      });
+
+      it('should show the upload done and the conversion in process while it waits', () => {
+        expect(whilePolling?.status).toBe('pending');
+        expect(whilePolling?.componentsStatus).toEqual({
+          catalyst: 'complete',
+          assetBundle: 'pending',
+        });
+      });
+
+      it('should end saying the scene is published, with the upload still done', () => {
+        const deployment = store.getState().deployment.deployments[TEST_PATH];
+        expect(deployment?.error?.name).toBe('CONVERSION_UNCONFIRMED');
+        expect(deployment?.error?.message).toContain('Your scene is published');
+        expect(deployment?.componentsStatus).toEqual({ catalyst: 'complete', assetBundle: 'idle' });
+      });
+    });
+
     describe('when deployment not found', () => {
       beforeEach(() => {
         store = createTestStore(); // not initialized
@@ -681,6 +727,95 @@ describe('deployment slice', () => {
         const deployment = store.getState().deployment.deployments[TEST_PATH];
         expect(deployment?.error?.name).toBe('MAX_POINTER_SIZE_EXCEEDED');
         expect(deployment?.error?.eventId).toBe('sentry-event-id');
+      });
+    });
+
+    describe('when a world server answers the deployment with an error page', () => {
+      const page = (title: string) =>
+        `<!DOCTYPE html><html><head><title>${title}</title></head><body>...</body></html>`;
+
+      const failWith = async (message: string, code?: string) => {
+        vi.mocked(fetchInfo).mockResolvedValue({ ...TEST_SCENE_INFO, isWorld: true } as any);
+        vi.mocked(fetchFiles).mockResolvedValue([
+          { name: 'a.glb', size: 100 * 1024 * 1024 },
+          { name: 'b.glb', size: 50 * 1024 * 1024 },
+        ]);
+        store = await initDeploymentStore();
+        vi.mocked(deploy).mockRejectedValue(reportDeployRequestError(message, { code }));
+        await store.dispatch(executeDeployment(TEST_PATH));
+        return store.getState().deployment.deployments[TEST_PATH]?.error;
+      };
+
+      afterEach(() => {
+        vi.mocked(fetchFiles).mockResolvedValue([]);
+      });
+
+      it('should advise reducing the scene, and its size, when the upload timed out', async () => {
+        const error = await failWith(
+          `Could not upload content: Server responded with status 504: ${page('dcl.dev | 504: Gateway time-out')} Retry in 120 s.`,
+          'DEPLOY_UPLOAD_FAILED',
+        );
+
+        expect(error?.name).toBe('UPLOAD_TIMEOUT');
+        expect(error?.message).toContain('150.00 MB');
+        expect(error?.message).toContain('Reduce the size');
+        expect(error?.cause).toBe(
+          'Could not upload content: Server responded with status 504: Gateway time-out. Retry in 120 s.',
+        );
+      });
+
+      it.each([
+        ['Could not upload content: ', '504 Gateway Time-out', undefined, 'UPLOAD_TIMEOUT'],
+        [
+          'Could not upload content: ',
+          '413 Request Entity Too Large',
+          undefined,
+          'MAX_POINTER_SIZE_EXCEEDED',
+        ],
+        [
+          'Could not upload content: ',
+          '502 Bad Gateway',
+          'DEPLOY_UPLOAD_FAILED',
+          'SERVER_UNAVAILABLE',
+        ],
+        [
+          'Could not upload content: ',
+          '429 Too Many Requests',
+          'DEPLOY_UPLOAD_FAILED',
+          'UPLOAD_RATE_LIMITED',
+        ],
+        [
+          'Could not upload content: ',
+          '403 Forbidden',
+          'DEPLOY_UPLOAD_FAILED',
+          'CATALYST_SERVERS_EXHAUSTED',
+        ],
+        [
+          'Failed (status 504): ',
+          '504 Gateway Time-out',
+          'DEPLOY_DELETE_FAILED',
+          'SERVER_UNAVAILABLE',
+        ],
+        [
+          'Failed to delete existing scenes from "a.dcl.eth" (status 504): ',
+          '504 Gateway Time-out',
+          undefined,
+          'SERVER_UNAVAILABLE',
+        ],
+      ])('should report "%s%s" with code %s as %s', async (prefix, title, code, name) => {
+        const error = await failWith(`${prefix}${page(title)}`, code);
+
+        expect(error?.name).toBe(name);
+        expect(error?.cause).not.toContain('<');
+      });
+
+      it('should report an upload the CLI gave up on as timed out', async () => {
+        const error = await failWith(
+          'Could not upload content: network timeout at: https://worlds.example.com/entities',
+          'DEPLOY_UPLOAD_FAILED',
+        );
+
+        expect(error?.name).toBe('UPLOAD_TIMEOUT');
       });
     });
   });

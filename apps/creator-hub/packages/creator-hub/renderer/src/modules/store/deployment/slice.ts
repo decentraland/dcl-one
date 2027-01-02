@@ -43,6 +43,7 @@ import {
   getAvailableCatalystServer,
   translateError,
   getCatalystServers,
+  getServerErrorName,
   isMaxPointerSizeExceededError,
   isInvalidCreatorWalletError,
 } from './utils';
@@ -53,11 +54,11 @@ import {
   requestDeploymentCancel,
 } from './deploy-api';
 
-function buildError(action: any): Deployment['error'] {
+function buildError(action: any, files?: File[]): Deployment['error'] {
   const error = isRejectedWithValue(action) ? action.payload : action.error;
   return {
     name: error?.name || 'UNKNOWN_ERROR',
-    message: translateError(error),
+    message: translateError(error, files),
     cause: error?.message,
     eventId: error?.eventId,
   };
@@ -284,7 +285,11 @@ export const deploy = createAsyncThunk(
 
         if (retries <= 0) {
           return rejectWithValue(
-            new DeploymentError('CATALYST_SERVERS_EXHAUSTED', componentsStatus, error),
+            new DeploymentError(
+              getServerErrorName(error) ?? 'CATALYST_SERVERS_EXHAUSTED',
+              componentsStatus,
+              error,
+            ),
           );
         }
 
@@ -372,7 +377,12 @@ export const executeDeployment = createAsyncThunk(
         dispatch(actions.updateDeploymentStatus({ path, deploymentId, componentsStatus }));
       };
 
-      const currentStatus = getInitialDeploymentStatus();
+      // The server took the scene: show the upload done even while the registry has no status.
+      const currentStatus: DeploymentComponentsStatus = {
+        catalyst: 'complete',
+        assetBundle: 'pending',
+      };
+      onStatusChange(currentStatus);
       const componentsStatus = await checkDeploymentStatus(
         maxRetries,
         retryDelayInMs,
@@ -594,7 +604,7 @@ const deploymentSlice = createSlice({
         const deployment = state.deployments[path];
         // An orphaned run (the user published again) must not mark the newer deployment.
         if (deployment?.executeRequestId === action.meta.requestId) {
-          const error = buildError(action);
+          const error = buildError(action, deployment.files);
           resetProgress(deployment);
           deployment.lastUpdated = Date.now();
           if (error?.name === 'DEPLOYMENT_CANCELLED') {

@@ -5,7 +5,7 @@ import Text from '/@/atoms/Text';
 import { t } from '/@/modules/store/translation/utils';
 import { useDeploy } from '/@/hooks/useDeploy';
 import type { Deployment as DeploymentType } from '/@/modules/store/deployment/slice';
-import type { Status } from '/@/lib/deploy';
+import { isPublishUnconfirmed, type Status } from '/@/lib/deploy';
 import type { Step } from '/@/components/Step/types';
 import { ConnectedSteps } from '/@/components/Step';
 import { Loader } from '/@/components/Loader';
@@ -112,10 +112,13 @@ function Deployment({
   }, [componentsStatus, getStepDescription]);
 
   const title = useMemo(() => {
+    if (isPublishUnconfirmed(error)) {
+      return t('modal.publish_project.deploy.deploying.unconfirmed');
+    }
     if (overallStatus === 'failed') return t('modal.publish_project.deploy.deploying.failed');
     if (overallStatus === 'complete') return t('modal.publish_project.deploy.success.message');
     return t('modal.publish_project.deploy.deploying.publish');
-  }, [overallStatus]);
+  }, [overallStatus, error]);
 
   return (
     <div className={styles.card}>
@@ -131,7 +134,7 @@ function Deployment({
           </div>
           {error && (
             <Alert
-              severity="error"
+              severity={isPublishUnconfirmed(error) ? 'warning' : 'error'}
               role="note"
               className={styles.error}
             >

@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import Spinner from '/@/atoms/Spinner';
 
+import { isPublishUnconfirmed } from '/@/lib/deploy';
 import { t } from '/@/modules/store/translation/utils';
 import { useDeploy } from '/@/hooks/useDeploy';
 import { useWorkspace } from '/@/hooks/useWorkspace';
@@ -24,6 +25,14 @@ export function Deploy({ path, onClose, onHold }: Props) {
 
   if (deployment?.status === 'pending') return <Pending {...props} />;
   if (deployment?.status === 'complete') return <Success {...props} />;
+  if (deployment?.status === 'failed' && isPublishUnconfirmed(deployment.error)) {
+    return (
+      <Success
+        {...props}
+        unconfirmed
+      />
+    );
+  }
   if (deployment?.status === 'failed') return <Error {...props} />;
 
   return null;
@@ -80,11 +89,14 @@ function Pending({ path, title, onClose }: { path: string; title: string; onClos
 function Success({
   path,
   title,
+  unconfirmed = false,
   onClose,
   onHold,
 }: {
   path: string;
   title: string;
+  /** The scene is live, but its conversion could not be confirmed. */
+  unconfirmed?: boolean;
   onClose: () => void;
   onHold?: () => void;
 }) {
@@ -104,7 +116,7 @@ function Success({
     <>
       {!open && (
         <SnackbarAlert
-          severity="success"
+          severity={unconfirmed ? 'warning' : 'success'}
           action={
             <SnackbarAction onClick={openModal}>
               {t('snackbar.deploy.success.actions.view')}
@@ -112,7 +124,9 @@ function Success({
           }
           onClose={onClose}
         >
-          {t('snackbar.deploy.success.title', { title })}
+          {unconfirmed
+            ? t('snackbar.deploy.unconfirmed.title', { title })
+            : t('snackbar.deploy.success.title', { title })}
         </SnackbarAlert>
       )}
       <PublishProject
