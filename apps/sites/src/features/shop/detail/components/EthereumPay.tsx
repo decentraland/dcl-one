@@ -22,6 +22,8 @@ import { useEthereumFunding } from "../../mana/useEthereumFunding";
 import { ethereumWalletNow, useEthereumByEmail, type EthereumWallet } from "../../market/ethereum/capability";
 import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseView } from "../../market/ethereum/useEthereumPurchase";
 import { purchaseKey, venueOf, type EthereumPurchase } from "../../market/ethereum/venue";
+import { readBoughtToken } from "../../market/lib/arrivals";
+import { followPurchase, inMyItems, stopFollowing, usePurchases } from "../../market/lib/confirmed-sales";
 import { fetchTrade, type Trade } from "../../market/lib/trades";
 import { BoughtName } from "./BoughtName";
 import { readsAgainOnOpen, tradeFault, type EthereumListing } from "../lib/ethereumPay";
@@ -184,7 +186,12 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
   else if (kept !== null && held === null) setHeld(kept);
   const purchase = held ?? ready ?? kept;
   // Another account never follows what this one opened, not even for the moment the dialog takes to close.
-  const view = useEthereumPurchase(left ? null : purchase, env, { onBuySent: () => removeSentToken(cart, account, token) });
+  const view = useEthereumPurchase(left ? null : purchase, env, {
+    onBuySent: (hash, through) => {
+      removeSentToken(cart, account, token);
+      if (account) followPurchase(token, hash, account, through);
+    },
+  });
   // A step the network lost keeps nothing back: the token's new listing can be bought, and its purchase takes that nonce.
   if (held?.kind === "kept" && view.lost && listed.purchase !== null) setHeld(listed.purchase);
   const opened = useRef(false);
@@ -206,8 +213,19 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
     if (!complete || bought.current) return;
     bought.current = true;
     invalidateAfterPurchase(qc, { contractAddress: token.contractAddress.toLowerCase(), tokenId: token.tokenId });
+    if (account) readBoughtToken(qc, account, token);
     onBought();
-  }, [complete, qc, token, onBought]);
+  }, [complete, qc, token, onBought, account]);
+  const ended = view.send?.kind === "failed" && view.send.reason !== "rejected" ? view.txHash : null;
+  useEffect(() => {
+    if (ended && account) stopFollowing(ended, account);
+  }, [ended, account]);
+  // My items is promised only while the account is known to have it. `withdrawn`: it was, and isn't any more.
+  const purchases = usePurchases();
+  const has = account !== null && inMyItems(purchases, token, account);
+  const [had, setHad] = useState(false);
+  if (has && !had) setHad(true);
+  const withdrawn = had && !has;
 
   // The switch going off empties the hook: what this account sent stays on screen as last known. Another account, or
   // none, never sees it.
@@ -268,7 +286,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
   // send and reads again, as the notice would over nothing sent.
   const keptBehind = (view.send?.kind === "failed" || view.send?.kind === "fee-moved") && !!view.waitsForAnother;
   if (usedName && account && view.send?.kind === "complete")
-    return <BoughtName bought={view.send} txUrl={view.txUrl} usd={view.usd} token={token} account={account} item={item} confirmed={view.recordMax} pressedWith={pressedWith} onMyItems={onMyItems} onClose={onClose} env={env} />;
+    return <BoughtName bought={view.send} txUrl={view.txUrl} usd={view.usd} token={token} account={account} item={item} confirmed={view.recordMax} pressedWith={pressedWith} withdrawn={withdrawn} onMyItems={withdrawn ? undefined : onMyItems} onClose={onClose} env={env} />;
   if (view.send)
     return (
       <ShopEthereumSend
@@ -298,7 +316,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
         // showing it.
         onDismiss={canPutAway ? putAway : undefined}
         dismissFailed={notPutAway}
-        onMyItems={onMyItems}
+        onMyItems={has ? onMyItems : undefined}
         onClose={wait}
       />
     );

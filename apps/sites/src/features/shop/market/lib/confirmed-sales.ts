@@ -51,6 +51,8 @@ const BOUGHT_KEY = "dcl-shop-bought:v1";
 let purchases: readonly Purchase[] | null = null;
 /** The tokens a dialog of this page is buying, by account, from the buyer's press until that purchase ends. */
 const buying = new Set<string>();
+/** The transactions `followPurchase` was told of, by account, and those of them it was told went through. */
+const followed = new Set<string>();
 /** The purchases that ended because the reads have them, by account. */
 const arrived = new Set<string>();
 /** Who is signed in; undefined while no page has said. */
@@ -344,6 +346,33 @@ export function followSent(token: Token & { chainId: number }, hash: string, acc
 }
 
 /**
+ * `account`'s purchase of the token was sent, from this press or from before: a reload, another tab. It is shown nowhere until
+ * the chain says the token is the account's, however late it is noticed here. `through`: its transaction went through, so the
+ * chain is asked at once. Each is taken once, as its sender repeats itself.
+ */
+export function followPurchase(token: Token & { chainId: number }, hash: string, account: string, through: boolean): void {
+  const [id, owner, now] = [tokenId(token), account.toLowerCase(), Date.now()];
+  const sent = `${owner}|${hash.toLowerCase()}`;
+  if ((holder !== undefined && holder !== owner) || followed.has(`${sent}|through`) || (!through && followed.has(sent))) return;
+  // The reads had it before its sender said that it went through.
+  const over = followed.has(sent) && arrived.has(`${owner}|${id}`);
+  followed.add(through ? `${sent}|through` : sent);
+  if (over) return;
+  const before = readPurchases().find((p) => p.account === owner && p.id === id);
+  const same = before?.kind === "token" && before.hash?.toLowerCase() === hash.toLowerCase();
+  if (same && before.standing !== "sent") return;
+  arrived.delete(`${owner}|${id}`);
+  const { chainId, contractAddress, tokenId: its } = token;
+  writePurchases([...readPurchases().filter((p) => p !== before), { kind: "token", contractAddress, tokenId: its, hash, tradeId: null, id, account: owner, chainId, at: now, until: now + CONFIRMED_FOR_MS, standing: "sent", late: false }]);
+}
+
+/** That transaction didn't buy it: what was followed by it is over. Another purchase of the token is still followed. */
+export function stopFollowing(hash: string, account: string): void {
+  const its = (p: Purchase) => p.kind === "token" && p.standing === "sent" && p.account === account.toLowerCase() && p.hash?.toLowerCase() === hash.toLowerCase();
+  forgetPurchases(readPurchases().filter(its).map((p) => p.id));
+}
+
+/**
  * `account` bought `goal`: My items asks for it until its reads have it. A token is taken once per press on this page
  * (`startBuying`): one found done after a reload, or that another tab sent, may have been sold since. Answers whether it is kept.
  */
@@ -404,6 +433,7 @@ export function purchasesChangeHands(account: string | null, before: string | nu
   holder = account?.toLowerCase() ?? null;
   if (before && before.toLowerCase() !== holder) {
     buying.clear();
+    followed.clear();
     arrived.clear();
   }
   if (before && before.toLowerCase() !== holder) {
@@ -532,6 +562,7 @@ export function resetConfirmedForTests(): void {
   changes.clear();
   cancelled.clear();
   buying.clear();
+  followed.clear();
   arrived.clear();
   writePurchases([]);
   purchases = null;
