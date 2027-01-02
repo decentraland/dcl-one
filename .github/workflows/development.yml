@@ -727,6 +727,9 @@ jobs:
           nix develop .#web --command pnpm --dir apps/sites install --frozen-lockfile
       # Also library/shop's and library/web-core's tests (its shop-core and web-core projects).
       - name: Run the /play web host unit tests
+        env:
+          # Reuse compiled Node modules across isolated workers in this step only.
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/play-node-compile
         if: matrix.app == 'play-unit' || (matrix.app == 'play' && needs.changes.outputs.split-web != 'true')
         timeout-minutes: 20
         run: nix develop .#web --command pnpm --dir apps/bevy-explorer/src/play test
