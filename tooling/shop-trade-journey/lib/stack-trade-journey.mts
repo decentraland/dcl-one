@@ -167,9 +167,10 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
             }
           }, logins.includes(step));
         }
+        await gate.reported();
         await a.context.close();
         await b.context.close();
-        console.log("Mined local call", gate.complete());
+        console.log("Mined local call", gate.complete(true));
         report.finish();
       } finally {
         globalThis.fetch = original;

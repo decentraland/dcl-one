@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -102,6 +102,27 @@ test("the public scan checks subjects and bodies in the whole range except co-au
     assert.ok(!(result.stdout + result.stderr).includes(fake));
     assert.ok(!(result.stdout + result.stderr).includes("mail" + ".invalid"));
   }
+});
+
+test("the scan lets only exact public texts through, and only in their own file", t => {
+  const { cwd, git } = history(t);
+  git("commit", "--allow-empty", "-qm", "base");
+  const base = git("rev-parse", "HEAD"), folder = join(cwd, "tooling/shop-trade-journey/lib");
+  mkdirSync(folder, { recursive: true });
+  const manager = "0xb65fd692d15c30c3adcacdd5ccf80e1facecfc" + "7c", fake = "0x" + "ab".repeat(20);
+  const scan = (name: string, text: string) => {
+    writeFileSync(join(folder, name), text + "\n");
+    const { status } = spawnSync(process.execPath, [resolve("scan-stack.mts"), base], { cwd, encoding: "utf8" });
+    rmSync(join(folder, name));
+    return status;
+  };
+  const own = "stack-run.test.mts";
+  assert.equal(scan(own, `const x = "${manager}";`), 0);
+  // Another file, another value, one digit more or less, and a second value on the same line.
+  assert.equal(scan("stack-other.test.mts", `const x = "${manager}";`), 1);
+  for (const text of [`"${fake}"`, `"${manager}0"`, `"${manager.slice(0, -1)}d"`, manager, `"${manager}", "${fake}"`]) assert.equal(scan(own, text), 1, text);
+  assert.equal(scan("stack-creator.mts", "const post = (signature" + ": Hex) => 1;"), 0);
+  assert.equal(scan("stack-creator.mts", 'const signature = "' + fake + '";'), 1);
 });
 
 for (const conflict of [false, true]) {

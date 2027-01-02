@@ -82,7 +82,7 @@ export function endpoint(life: Lifetime, store: Pick<Store, Network>) {
   }));
 }
 
-function proxy(req: IncomingMessage, res: ServerResponse, port: number, path: string, post?: { ticket?: string; data: unknown; browser?: Store["gate"]; credit?: NonNullable<Store["gate"]> }, signed = false) {
+function proxy(req: IncomingMessage, res: ServerResponse, port: number, path: string, post?: { ticket?: string; data: unknown; browser?: Store["gate"]; credit?: NonNullable<Store["gate"]>; take?: (answer: unknown) => void | Promise<void> }, signed = false) {
   const host = "127.0.0.1";
   const identity = (signed || path === tradePath || path.split("?")[0] === "/notifications/notifications" || path === "/shop-api/v1/purchase-offers") ?
     Object.fromEntries(Object.entries(req.headers).filter(([k]) => /^x-identity-(timestamp|metadata|auth-chain-[0-2])$/.test(k))) : {};
@@ -103,13 +103,13 @@ function proxy(req: IncomingMessage, res: ServerResponse, port: number, path: st
       })().catch(error => { gate.refuse(error); res.writeHead(403).end(); });
       return;
     }
-    const credit = post?.credit;
-    if (credit) {
-      // The guard takes the one credit before the page can sign with it.
+    const { credit, take } = post ?? {};
+    if (credit && take) {
+      // The guard takes the one credit before the page can sign with it, and the Shop's answer to the page's report.
       void (async () => {
         if (headers.location || reply.statusCode !== 200) throw Error();
         const value = await body(reply);
-        await credit.credit(post.data, value);
+        await take(value);
         res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
       })().catch(error => { credit.refuse(error); res.writeHead(403).end(); });
       return;
@@ -118,7 +118,7 @@ function proxy(req: IncomingMessage, res: ServerResponse, port: number, path: st
     res.writeHead(reply.statusCode!, headers);
     reply.pipe(res);
   });
-  call.on("error", () => { post?.browser?.refuse(); post?.credit?.refuse(); res.destroy(); });
+  call.on("error", error => { post?.browser?.refuse(error); post?.credit?.refuse(error); res.destroy(); });
   if (post) call.end(JSON.stringify(post.data));
   else req.pipe(call);
 }
@@ -239,7 +239,8 @@ export async function gateway(life: Lifetime, root: string, reads: number, api: 
         const data = await body(req, 8192);
         if (card && !isDeepStrictEqual(data, { credits: creditTopup })) throw Error();
         if (path === creditPaths.submitted) gate.submitted(data);
-        return proxy(req, res, api, path, { data, credit: path === creditPaths.batch ? gate : undefined }, true);
+        return proxy(req, res, api, path, card ? { data } : { data, credit: gate,
+          take: path === creditPaths.batch ? answer => gate.credit(data, answer) : answer => gate.recorded(answer) }, true);
       } catch (error) {
         gate.refuse(error);
         return void res.writeHead(403).end();

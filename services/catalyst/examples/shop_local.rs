@@ -809,7 +809,11 @@ async fn main() -> anyhow::Result<()> {
             input.read_exact(&mut *signer)?;
             ensure!(signer[..] != bytes[64..]);
             let settings = credits_settings(&amoy, manager, *from)?;
-            till = Some(Arc::new(Till::open(&state, settings, hex::encode(*signer))));
+            till = Some(Arc::new(Till::open(
+                &state,
+                settings,
+                hex::encode(signer.as_slice()),
+            )));
         }
         ensure!(input.read(&mut [0])? == 0);
         let ticket = hex::encode(&bytes[..32]);

@@ -1026,7 +1026,7 @@ same block for the signature index, pause flag, reentrancy guard, fee collector,
 fee rate, royalty resolver and royalty rate. A missing slot stops the offline
 run. Both proofs replayed against the same cache with fresh accounts and collections.
 
-For the ten browser journeys of the table below, use `--trade-pages` on both commands after
+For every browser journey of the table below, use `--trade-pages` on both commands after
 `--trade-slots`. It adds ten public reads for the MANA display rate and
 Multicall3 at the same pin. It verifies the feed address, both contract
 runtimes and the unchanged block before saving. An existing row stops the
@@ -1096,13 +1096,16 @@ UC-02a and UC-07e store no trade and publish the indexes once, after the payment
 the mock card, and the Credits contract pays the Store 1 MANA for each item. The page shows 3 Credits for each item, rounded up.
 The run makes its own signer key, gives it the signer role on the fork only, and wipes it after the one credit it signs. The guard
 takes that credit once, and checks that the payment spent exactly the price from it and none of A's MANA.
+The page then reports the payment to the Shop. The run waits up to 30 seconds for that report, and passes only when the Shop answers
+that it recorded one.
 The Shop then reads the spent Credits itself. If that pass stops early, doesn't publish or finds another number, the run ends with
 a `stopped:` line that says which.
-They need 15 more public Amoy values, saved with `prepare-cache.mts amoy "$CACHE"` and, in this order, `--credits-code` for the contract's code and
+Save `--trade-pages` first, as for the other journeys: the credits options don't check for it, but every run of these two cases had it. They also need 15 more public Amoy values, saved with `prepare-cache.mts amoy "$CACHE"` and, in this order, `--credits-code` for the contract's code and
 `--credits-slots` for 14 values of its state. `uc-01h-reads.mts amoy` with the same option prints each list. Each option asks once, and a value
 that a payment can't work with stops it. Refused answers stay in `refused-credits.json`, under the same rules as `refused-settings.json`.
 
-When the guard refuses something, the run prints `Refused while`, its phase, and the files and lines of the check. It never prints a value.
+When one of the guard's own checks refuses something, the run prints `Refused while`, its phase, and the files and lines of the check. It never prints a value.
+When the browser, a page or a connection stops the run instead, there can be no such line. The last line, `Local stack stopped at`, says at which step.
 
 The transfer page asks a public Ethereum node whether the recipient is a contract there. The
 browser sends that one address to the local Sepolia fork, and the report counts those requests.
@@ -1146,7 +1149,7 @@ runs with and without a browser, and each call has its own limit.
 | `safeTransferFrom` on the collection | UC-20a | 161,530 | 181,152 | 200,000 |
 | `buy` on the Store, for two items | UC-07b | 550,438 | 563,836 | 600,000 |
 | `useCredits` on the Credits contract, for one item | UC-02a | 469,583 | 500,752 | 530,000 |
-| `useCredits` on the Credits contract, for two items | UC-07e | 658,919 | 693,001 | 730,000 |
+| `useCredits` on the Credits contract, for two items | UC-07e | 658,967 | 693,049 | 730,000 |
 | `approve` on MANA, 0 for the Store | UC-21a | 67,440 | 89,250 | 100,000 |
 | `approve` on MANA, 0 for the marketplace | UC-21a | 50,340 | 72,150 | 80,000 |
 | `setApprovalForAll` on the collection, off | UC-21a | 73,753 | 79,220 | 90,000 |

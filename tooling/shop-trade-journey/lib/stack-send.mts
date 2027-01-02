@@ -288,7 +288,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     new Set([...trade.tickets, ...passes]).size === count.trades + count.publications));
   check(!trade || !trade.credit === (count!.end !== "credited"));
   let order: ReturnType<typeof admission> | undefined;
-  let reported = false;
+  let report: "none" | "sent" | "recorded" = "none";
   let stored = 0, published = 0;
   const plan = planFor(trade?.id ?? (lane.buying ? "UC-01a" : "--prove-relay"));
   const sends = trade ? plan.filter(part => !signsTrade(part.action)).length : plan.length;
@@ -590,8 +590,10 @@ export async function writeGate(life: Lifetime, lane: Lane) {
       await lane.verify();
       live("done");
     },
-    complete() {
+    /** `last`: once the pages are about to close or closed. Before that, the page's report can still be on its way. */
+    complete(last = false) {
       live("done");
+      check(!last || !trade?.credit || report === "recorded");
       check(costs.length === sends && relay.length === sends && (!count || (stored === count.trades && published === count.publications &&
         (count.trades ? market?.kept.at(-1)?.status === count.end : market?.sent === sends && !market.kept.length))));
       return costs;
@@ -609,9 +611,28 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     submitted(body: unknown) {
       try {
         live("done");
-        check(deal?.credit && !reported);
-        reported = true;
+        check(deal?.credit && report === "none");
+        report = "sent";
         same(body, { salts: [deal.credit.salt], txHash: confirmed });
+      } catch (error) { refuse(error); throw error; }
+    },
+    /** What the Shop answered to it. Only now does the report count. */
+    recorded(answer: unknown) {
+      try {
+        live("done");
+        check(report === "sent");
+        same(answer, { recorded: 1 });
+        report = "recorded";
+      } catch (error) { refuse(error); throw error; }
+    },
+    /** Waits for that answer in a payment with Credits. The page sends its report after the payment, so the run can get here first. */
+    async reported(ms = 30_000) {
+      try {
+        for (let left = ms; trade?.credit && report !== "recorded" && left > 0; left -= 100) {
+          live("done");
+          await sleep(100);
+        }
+        this.complete(true);
       } catch (error) { refuse(error); throw error; }
     },
     admitTrade(body: unknown, headers: Record<string, unknown>) {

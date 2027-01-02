@@ -243,7 +243,7 @@ function askGateway(root: string, port: number, path: string, body: unknown, fro
   });
 }
 
-const faults = ["none", "no page", "chain says open", "chain says sold", "Shop says open", "nothing granted", "relay sends another call", "wrong person", "another request", "step after the end", "Store nonce moved", "no credit", "credit asked twice", "manager pays more", "another payment reported"] as const;
+const faults = ["none", "no page", "chain says open", "chain says sold", "Shop says open", "nothing granted", "relay sends another call", "wrong person", "another request", "step after the end", "Store nonce moved", "no credit", "credit asked twice", "manager pays more", "another payment reported", "report not recorded", "report answered 500", "no report"] as const;
 const routeFaults = ["credits routes", "another amount", "card from the page", "no identity", "cancel"] as const;
 type Input = { who: "a" | "b"; input: Parameters<ReturnType<Awaited<ReturnType<typeof writeGate>>["page"]>>[1] };
 const people = () => ({ desk: fresh(), keys: { a: generatePrivateKey(), b: generatePrivateKey() }, relay: fresh(), creator: fresh().address, collector: fresh().address });
@@ -409,6 +409,7 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] | 
       if (/^\/(?:credits|shop-api\/v1\/credit-auth)/.test(req.url!)) {
         assert.ok(req.headers["x-identity-auth-chain-0"] && !req.headers["x-local-proof"]);
         posts.push(req.url!);
+        if (req.url === submittedPath) return reply({ recorded: fault === "report not recorded" ? 0 : 1 }, fault === "report answered 500" ? 500 : 200);
         return reply(req.url!.endsWith("/batch") ? await signsCredit() : { ok: true });
       }
       const found = rows.find(({ row }) => req.url === "/shop-api/v1/trades/" + row.id);
@@ -490,14 +491,25 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] | 
       if (credited) {
         const report = (salt: Hex) => asks(submittedPath, { salts: [salt], txHash: gate.relay[0].hash });
         if (fault === "another payment reported") { assert.equal(await report(word(78n)), 403); }
+        else if (fault === "report not recorded" || fault === "report answered 500") assert.equal(await report(word(77n)), 403);
+        else if (fault === "no report") {
+          // The payment itself is whole. Only the last check knows that the page said nothing.
+          gate.complete();
+          await gate.reported(200);
+        }
         else if (fault === "none") {
+          assert.throws(() => gate.complete(true));
+          // The run can start to wait before the page reports.
+          const waits = gate.reported();
           assert.equal(await report(word(77n)), 200);
+          await waits;
+          gate.complete(true);
           assert.deepEqual(posts, ["/credits/topup/mock-card", batchPath, submittedPath]);
         }
       }
       if (fault === "step after the end") await submit(who, { params: [] });
       await gate.verifyTrade();
-      return gate.complete();
+      return gate.complete(fault === "none");
     };
     if (script) {
       await assert.rejects(run());
@@ -537,7 +549,7 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] | 
 // A cancelled state needs a cancellation, and a permission can only be missing where setup didn't give it.
 // A payment with Credits needs its page: without one there is no credit to sign with.
 const applies = (id: TradeId, fault: typeof faults[number]) => fault === "no page" ? !creditIds.includes(id) : fault === "Store nonce moved" ? id === "UC-21a" || creditIds.includes(id)
-  : ["no credit", "credit asked twice", "manager pays more", "another payment reported"].includes(fault) ? creditIds.includes(id) : creditIds.includes(id) && fault === "nothing granted" ? false : fault === "nothing granted" ? !tradeCases[id].permitted
+  : ["no credit", "credit asked twice", "manager pays more", "another payment reported", "report not recorded", "report answered 500", "no report"].includes(fault) ? creditIds.includes(id) : creditIds.includes(id) && fault === "nothing granted" ? false : fault === "nothing granted" ? !tradeCases[id].permitted
   : !(fault.startsWith("chain says") || fault === "Shop says open") || planFor(id).some(s => s.action === "remove" || s.action === "withdraw");
 for (const id of ids) for (const fault of faults.filter(f => applies(id, f))) test(id + " through the gateway / " + fault, t => lane(t, id, fault).then(() => {}));
 
