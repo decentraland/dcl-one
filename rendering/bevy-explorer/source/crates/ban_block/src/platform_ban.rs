@@ -164,16 +164,16 @@ impl Plugin for PlatformBanPlugin {
             .add_event::<PlatformBanRefreshRequested>()
             .add_console_command::<BanBlockRefreshCommand, _>(ban_block_refresh)
             .add_systems(
-                Update,
-                check_platform_ban.run_if(|| !common::structs::server_mode()),
-            )
-            .add_systems(
                 PostUpdate,
                 // records this frame's refusal before `change_realm` runs
                 cross_feed_admission_refusal
                     .run_if(resource_changed::<SceneAdmission>)
                     .before(ipfs::change_realm),
             );
+        // a scene server has no player to check; adding the system would build its HTTP client
+        if !common::structs::server_mode() {
+            app.add_systems(Update, check_platform_ban);
+        }
     }
 }
 
