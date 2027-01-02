@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { ReadFailure } from "./stack-life.mts";
 import type { Page, Route } from "playwright-core";
 import type { Store } from "./stack-gateway.mts";
+import { untilReload } from "./shop.mts";
 import { tradeJourney, tradeReport, type TradeEvidence } from "./stack-trade-journey.mts";
 import type { Context, Step } from "./scenarios.mts";
 import { test } from "node:test";
@@ -241,6 +242,25 @@ for (const id of Object.keys(tradeCases) as TradeId[]) test(id + " reports a per
       })();
       if (times === Number(id === "UC-13a" || id === "UC-16a")) await done;
       else await assert.rejects(done);
+    } finally {
+      rmSync(dirname(dirname(report.folder)), { recursive: true, force: true });
+    }
+  }
+});
+
+test("the report of UC-21a says that a permission stayed on until a reload, without the page's words, and the case goes on", async () => {
+  const page = { url: () => sites + "/shop", getByText() {}, locator: () => ({}), screenshot: async () => Buffer.from("masked") };
+  const c = { sites, a: { name: "A", page }, b: { name: "B", page: { url: () => "about:blank" } } } as unknown as Context;
+  const step = { part: "when", actor: "A", name: "Act" } as Step;
+  for (const [id, said] of [["UC-21a", ["A permission that was already off stayed on the page as on until a reload."]], ["UC-18a", []]] as const) {
+    const report = tradeReport(id, "fixture", c, "Case", [step], { answered: 0, ethereum: 0 });
+    try {
+      await report.record(step, async s => { s.note(untilReload + "private words"); s.note("another note"); });
+      report.finish();
+      const saved = readFileSync(join(report.folder, "run.json"), "utf8"), [row] = JSON.parse(saved).steps;
+      assert.equal(row.ok, true);
+      assert.deepEqual(row.notes.slice(1), said);
+      assert.ok(!saved.includes("private words") && !saved.includes("another note"));
     } finally {
       rmSync(dirname(dirname(report.folder)), { recursive: true, force: true });
     }

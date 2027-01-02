@@ -151,13 +151,14 @@ export function requireEmailStore(store: Awaited<ReturnType<typeof startStore>>)
 
 type Options = { cache: string; exclusions: string; revision: string };
 export async function startStore(opts: Options, life: Lifetime, proof = false, buying = false, simulated = false,
-    trade?: TradeId, browserTrade = false, looking = false) {
+    trade?: TradeId, browserTrade = false, looking = false, bells = false) {
   if (Object.keys(opts).sort().join() !== "cache,exclusions,revision") throw Error("Invalid stack options");
   if (!opts.revision || opts.revision !== cleanRevision()) throw Error("Wrong stack revision");
   if (browserTrade && !trade) throw Error("Missing browser trade");
   if (simulated && !buying) throw Error("Local purchase required");
   if (buying && !proof) throw Error("The purchase needs the guarded relay");
   if (trade !== undefined && (!proof || buying || !isTrade(trade))) throw Error("Invalid local trade");
+  if (bells && (!trade || browserTrade)) throw Error("The bells need a sale without a browser");
   const deadline = trade ? walletDeadline() : 0;
   const { lane, secret, inboxes } = freshLane(opts.exclusions, simulated);
   if (!proof) secret.fill(0);
@@ -240,7 +241,7 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   }
   Object.freeze(lane.actors);
   const store = Object.freeze({ root, items, lane: Object.freeze(lane), buyer, collection, verify,
-    inboxes: buying || browserTrade ? inboxes : undefined, amoy: amoy.read, sepolia: sepolia.read, gate, supply });
+    inboxes: buying || browserTrade || bells ? inboxes : undefined, amoy: amoy.read, sepolia: sepolia.read, gate, supply });
   if (email) {
     emailStores.add(store);
     life.own(() => emailStores.delete(store));

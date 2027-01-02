@@ -32,7 +32,7 @@ test("the checkout asks for one copy of each item in the cart, in any order", ()
 test("the cart's button says how many there are", () =>
   assert.deepEqual([0, 1, 2].map(cartCount), ["Cart", "Cart, 1 item", "Cart, 2 items"]));
 
-test("the two cheapest wearables are taken, so that two that fit are always found", () => {
+test("of the cards in view, the two cheapest wearables are taken", () => {
   assert.deepEqual(cheapestFirst(["4 Credits", "1,200 Credits", "3 Credits", null, "2 Credits", "3 Credits"]), [4, 2, 5, 0, 1, 3]);
   assert.deepEqual(cheapestFirst([]), []);
 });

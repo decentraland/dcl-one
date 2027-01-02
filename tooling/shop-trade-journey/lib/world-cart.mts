@@ -3,7 +3,7 @@ import { lobby } from "./cases-world.mts";
 import { cents, centsOf, CREDIT, type Cents } from "./credits.mts";
 import { Waiting } from "./evidence.mts";
 import { PAGE_MS, type Scenario } from "./scenarios.mts";
-import { checkCartQuote, finishedQuote, worldDialog } from "./world-choice.mts";
+import { checkCartQuote, finishedQuote, paymentRow, worldDialog } from "./world-choice.mts";
 import { proveBlock, sameCredits, worldGuard } from "./world-guard.mts";
 import { catalogueOf, openSection, selectItem } from "./world-purchase.mts";
 
@@ -43,7 +43,7 @@ export const WORLD_CART: Scenario = {
     const adds = (which: "first" | "second") => ({
       name: `A opens a ${which} wearable and presses Add to cart. The cart's button counts it`, part: "when" as const, actor: "A",
       async run() {
-        // The two cheapest: if they don't fit in A's Credits, no two do.
+        // The two cheapest of the cards in view. A cheaper pair further down the catalogue isn't looked for.
         const chosen = await selectItem(hud, sites, rows, "wearable", n => cents(spent() + n + (which === "first" ? 1 : 0)) <= before!.free,
           card => !items.some(i => i.name === card.name || (i.contract === card.contract && i.itemId === card.itemId)), true);
         await chosen.panel.getByRole("button", { name: /^Add to cart$/i }).click(wait);
@@ -84,10 +84,10 @@ export const WORLD_CART: Scenario = {
         const title = await finishedQuote(await request.response(), view);
         for (const item of items)
           await view.getByTitle(item.name, { exact: true }).locator("xpath=../..").getByTitle(item.price, { exact: true }).waitFor(wait);
-        if (title === "Choose your payment method") return "Credits and Polygon MANA offered";
         if (title.toLowerCase() !== `buy ${items.length} items`) throw new Error("The purchase opened at “" + title + "”");
         await view.getByRole("button", { name: /^Buy items$/i, disabled: false }).waitFor(wait);
-        return "The Shop offered Credits alone, and “Buy items” can be pressed";
+        // A cart's dialog has the same title with or without the choice of MANA.
+        return `The Shop offered ${await paymentRow(view, "Polygon MANA").count() ? "Credits and Polygon MANA" : "Credits alone"}, and “Buy items” can be pressed`;
       },
     }, {
       name: "A chooses Cancel. Nothing was bought, and both wearables are still in the cart", part: "then", actor: "A", async run() {

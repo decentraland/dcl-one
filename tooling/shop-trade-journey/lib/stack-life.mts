@@ -110,7 +110,7 @@ export function localFailure(error: unknown) {
     "This launcher requires macOS process isolation", "Browser stopped", "Outside browser request", "Fork unavailable",
     "amoy stopped", "sepolia stopped", "startup timed out after 90 seconds", "Stack shutdown failed", "Run directory replaced",
     "Unexpected local request", "Local trade request refused",
-    "Write to the local Ethereum fork", "Write to the local Amoy fork", "Write during a search", "Wallet request during a search",
+    "Write to the local Ethereum fork", "Write to the local Amoy fork", "Write during a search", "Wallet request during a search", "Write while reading the bells",
     "Incomplete login", "Interrupted", "Shop stopped", "Sites stopped", "database stopped",
   ].includes(error.message) ? error.message : error instanceof Error && error.name === "TimeoutError"
     ? "timed out waiting for the page" : "check failed";

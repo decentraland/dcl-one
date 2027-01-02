@@ -898,6 +898,17 @@ signed-out visitor. The run has no relay. Any wallet request, even one that
 only reads the accounts, and any write stops it. Its catalogue has two items. The run passes only if
 the search suggests and lists the one it looks for and leaves the other one out.
 
+### Local notifications (UC-34a)
+
+With the cache of the trade cases, `local.mts UC-34a` runs the case that opens both bells. It has two phases. First it makes
+the sale of UC-18a without a browser, with that sale's own guard: B offers and A accepts, with one trade stored and two
+publications. Then it opens the browser, where A and B may only sign in, once each. Any other signature and any write,
+also marking a notification as read, stop the run.
+
+The sale leaves three notifications: Bid Received and Item Sold for A, and Bid Accepted for B. The run passes only if the
+bell, the signed inbox and the local database hold exactly those, each once and for the right person.
+It doesn't cover how long a notification takes to arrive, or the other kinds.
+
 ### Local relay proof
 
 Before submitting changes to the local stack, run the Shop example tests manually.
@@ -1063,8 +1074,10 @@ UC-21a stores no trade either, and publishes the indexes once, after its last ca
 three permissions, for the Store and the marketplace to spend its MANA and for the marketplace to move its items,
 so A's nonce is 3. The guard accepts only their removal, in the order that the page lists them, and no token or MANA movement.
 Settings also asks Sepolia about LAND, Estates and NAMEs. The `uc-01h-reads.mts sepolia --settings` list and
-`prepare-cache.mts sepolia "$CACHE" --settings` save the 18 public reads that this needs. If a check fails, the answers
-stay in `refused-settings.json`, which no run loads.
+`prepare-cache.mts sepolia "$CACHE" --settings` save the 18 public reads that this needs. If a check fails, or any read after the
+first does, the answers stay in `refused-settings.json`, which no run loads. While that file is there, `--settings` stops at
+`earlier refused answers` and asks for nothing, because the reads are made only once. Move it out of the cache directory only after
+reading it and deciding that the reads may be made again.
 
 The transfer page asks a public Ethereum node whether the recipient is a contract there. The
 browser sends that one address to the local Sepolia fork, and the report counts those requests.

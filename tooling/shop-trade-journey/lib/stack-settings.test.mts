@@ -56,10 +56,11 @@ test("the Settings supplement only adds rows, makes 20 requests and says where i
       env: {}, input: url + "\n" + JSON.stringify(list), encoding: "utf8", timeout: 5000,
     });
     assert.equal(child.stdout, "");
-    assert.ok(!child.stderr.includes(secret));
+    assert.ok(!child.stderr.includes(secret) && !child.stderr.includes(dir));
     const asked = readFileSync(count, "utf8").split("\n").length - 1, kept = join(dir, refusedSettings);
     const files = ["controlled.mjs", "count", "sepolia.json"];
     assert.ok(!child.stderr || !asked || existing || readdirSync(dir).includes(refusedSettings) || asked === 1);
+    if (readdirSync(dir).includes(refusedSettings) && readFileSync(kept, "utf8") === "taken") rmSync(kept);
     if (readdirSync(dir).includes(refusedSettings) && !existing) {
       // Only what was answered, in order, readable by its owner alone.
       assert.ok(child.stderr);
@@ -76,6 +77,9 @@ test("the Settings supplement only adds rows, makes 20 requests and says where i
     if (child.stderr) assert.equal(readFileSync(file, "utf8"), before);
     return [child.stderr.trim().replace("Cache preparation failed at ", ""), asked];
   }
+  // Answers that can't be written say so, without the path. Here something else takes their name first.
+  const taken = `appendFileSync(${JSON.stringify(join(dir, refusedSettings))}, "taken"); return ok("0x");`;
+  assert.deepEqual(run(20, taken), ["read 20 of 20, eth_getStorageAt (unexpected value)\nThe refused answers could not be saved", 20]);
   assert.deepEqual(run(0, ""), ["", 20]);
   const added = JSON.parse(readFileSync(file, "utf8")).rows;
   assert.deepEqual(added.slice(0, 2), rows);
@@ -92,6 +96,8 @@ test("the Settings supplement only adds rows, makes 20 requests and says where i
   // It stops at the first problem, and names it.
   assert.deepEqual(run(7, `return Response.json({ jsonrpc: "2.0", id, error: { code: -32000, message: "${secret}" } });`), ["read 7 of 20, eth_getBalance (RPC error -32000)", 7]);
   assert.deepEqual(run(2, `return ok({ ...${JSON.stringify(block)}, hash: "0x" + "1".repeat(64) });`), ["read 2 of 20, eth_getBlockByNumber (unexpected value)", 2]);
+  // The saved block must come back as it was saved, before any of the 18 reads.
+  assert.deepEqual(run(2, `return ok({ ...${JSON.stringify(block)}, timestamp: "0x1" });`), ["read 2, the chain and the block (not as saved)", 2]);
   assert.deepEqual(run(1, 'return ok("0x1");'), ["read 1 of 20, eth_chainId (unexpected value)", 1]);
   assert.deepEqual(run(3, 'return ok("0x");'), ["contracts (LANDProxy has no code)", 20]);
   const other = pad("0x" + "1".repeat(40));

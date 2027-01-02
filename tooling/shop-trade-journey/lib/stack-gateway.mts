@@ -150,12 +150,14 @@ function privatePath(path: string) {
   return true;
 }
 
-export async function gateway(life: Lifetime, root: string, reads: number, api: number, web: number | undefined, revision: string, gate?: Store["gate"], readsOnly?: LocalReads, reservedPort = 0) {
+export async function gateway(life: Lifetime, root: string, reads: number, api: number, site: number | undefined | (() => number | undefined), revision: string, gate?: Store["gate"], readsOnly?: LocalReads, reservedPort = 0) {
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
     "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", "tls", "-out", "cert"], { cwd: root, stdio: "ignore" });
   const ca = readFileSync(root + "/cert");
   const server = secure({ key: readFileSync(root + "/tls"), cert: ca }, async (req, res) => {
     const origin = "https://" + req.headers.host;
+    // A sale made before the pages open has no Sites server yet. Once there is one, its guard takes nothing more.
+    const web = typeof site === "function" ? site() : site;
     const url = req.url!, path = url.split("?")[0];
     if (gate && path === tradePath && req.method !== "GET") {
       try {
