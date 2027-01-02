@@ -758,7 +758,7 @@ describe("claiming the email account's rented parcel", () => {
     const land = { contract: SEPOLIA_LAND, tokenId: "6" };
     const listing = {
       signer: from, contractAddress: land.contract, tokenId: 6n, expiration: 123n, indexes: [1n, 2n, 3n],
-      minDays: [1n, 7n], maxDays: [1n, 7n], pricePerDay: [parseEther("1"), parseEther("1")], target: "0x0", signature: "0x01",
+      minDays: [1n, 7n], maxDays: [1n, 7n], pricePerDay: [parseEther("1"), parseEther("1")], target: "0x0", signature: "0x1b",
     };
     const owner = { address: from, wallet: { rentals: [{ ...land, signature: listing.signature, index: "3", message: listing }] } };
     const tenant = { address: SEPOLIA.mana };
@@ -769,9 +769,15 @@ describe("claiming the email account's rented parcel", () => {
         call: { name: "acceptListing", args: [{ ...listing, ...change }, tenant.address, 0n, 1n, fingerprint] },
       });
       ask({});
-      for (const bad of [{ signature: "0x02" }, { expiration: 124n }, { indexes: [1n, 5n, 3n] },
+      for (const bad of [{ signature: "0x1c" }, { expiration: 124n }, { indexes: [1n, 5n, 3n] },
         { minDays: [1n, 6n] }, { maxDays: [2n, 7n] }, { target: from }, { signer: tenant.address }]) assert.throws(() => ask(bad));
       assert.throws(() => ask({}, "0x01"));
+      for (const [signed, posted] of [["0x00", "0x1b"], ["0x01", "0x1c"]] as const) {
+        owner.wallet.rentals[0]!.signature = signed;
+        ask({ signature: posted });
+        assert.throws(() => ask({ signature: signed }));
+      }
+      owner.wallet.rentals[0]!.signature = listing.signature;
     }
   });
   it("only starts after expiry with the selected parcel in Rentals, and then checks A as lessor", async () => {

@@ -481,12 +481,12 @@ export const SENDS: Record<string, (p: Pages) => void> = {
   "UC-30c": p => {
     p.given("B", "rentals", false);
     p.send("use case", "email account", "Authorizes the Rentals contract for LAND if needed", "allow items");
-    p.sign("email account", "Lists the selected LAND for rent", "Anyone may rent it for one or seven days at 1 MANA a day until removal or expiry.");
+    p.sign("email account", "Lists the selected LAND for rent", "Anyone may rent it for one day at 1 MANA until removal or expiry.");
     p.allows("B", "rentals", { relay: false, exactly: "1 MANA" });
     p.send("use case", "B", "Rents the selected LAND for a day", "rent");
     p.pays("B", "the email account", 1 - FEE);
     p.pays("B", "the Rentals contract", FEE);
-    p.entry.stays.push("The LAND stays locked for 24 hours from the rental block, then until the email account claims it in a separate run. Rentals keeps permission for future listings.");
+    p.entry.stays.push("If B sends no rent, the email account takes the listing down and pays the gas. The LAND stays locked for 24 hours from the rental block, with B allowed to publish on it, then until the email account claims it in a separate run. Rentals keeps permission for future listings.");
   },
   "UC-28d": emailRentsOut,
   "UC-28e": emailRentsOut,

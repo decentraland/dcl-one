@@ -93,7 +93,7 @@ type FinalChecks = Pick<Awaited<ReturnType<typeof emailFunds>>, "audit" | "expec
 };
 
 // Never let one failure prevent the other end reads. Only fixed codes and confirmed costs reach the report.
-export async function reconcileEmail(run: RunRecord, a: Actor, others: Actor[], check: FinalChecks) {
+export async function reconcileEmail(run: RunRecord, a: Actor, others: Actor[], check: FinalChecks, id = run.uc) {
   const failures: string[] = [];
   const { audit, expected } = check;
   const { wallet } = a;
@@ -115,7 +115,7 @@ export async function reconcileEmail(run: RunRecord, a: Actor, others: Actor[], 
       run.emailListing = { price, until: new Date(expires * 1000).toISOString(), published: !!published, state: now, ...(rent ? { rent } : {}), ...(id ? { id } : {}) };
     }
   }
-  const may = sellsToEmail(run.uc);
+  const may = sellsToEmail(id);
   const theirs = new Set<string>();
   for (const x of others) {
     for (const hash of x.wallet.sent) theirs.add(hash);

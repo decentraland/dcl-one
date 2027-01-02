@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { chosen, guardRelays, windowSettings } from "../scenario.mts";
+import { paidPhase } from "./email-rental.mts";
 import { runCollections } from "../collections.mts";
 import { openActor } from "./actor.mts";
 import { CASES } from "./cases.mts";
@@ -41,6 +42,11 @@ test("the email guard follows the starting network even when the transfer settle
   assert.equal(emailGuard.budget, 10n ** 15n);
   const lists = await windowSettings(row("UC-26d"), { site: { origin }, at, gas: false, parcels: { shared: "7" } } as never, SEPOLIA.mana, 0, async () => funds as never);
   assert.equal(lists.emailGuard?.land, "7");
+  for (const [phase, land, caseId, listing] of [["rent", "8", "UC-30c-rent", undefined], ["claim", "7", "UC-30c-claim", "the id"]] as const) {
+    const { emailGuard: guard } = await windowSettings(paidPhase(row("UC-30c"), phase), { site: { origin }, at, gas: false, parcels: { shared: "7", rental: "8" }, claiming: listing } as never, SEPOLIA.mana, 0, async () => funds as never);
+    assert.deepEqual([guard?.land, guard?.caseId, guard?.rental?.listing], [land, caseId, listing]);
+  }
+  assert.equal(lists.emailGuard?.rental, undefined);
   const context = {
     setDefaultNavigationTimeout() {}, routeWebSocket() {}, route() {},
     newPage: async () => ({ on() {} }),

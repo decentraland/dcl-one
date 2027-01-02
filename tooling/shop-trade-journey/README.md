@@ -404,7 +404,7 @@ payment is confirmed is reported separately from an unknown payment. Both stop t
 #### Paid Sepolia cases
 
 With `--spend-gas` an email run accepts only a single case by its exact ID. Set `E2E_MAX_ETH` explicitly
-to at most 0.0016 for UC-43h or UC-27c, exactly 0.0016 for UC-26d, UC-28d or UC-28e, 0.0024 for UC-26e, 0.0022 for UC-31c or UC-25j, or 0.003 for UC-27d or UC-29f. Set `E2E_MAX_BATCH_ETH` to at least
+to at most 0.0016 for UC-43h or UC-27c, exactly 0.0016 for UC-26d, UC-28d or UC-28e, 0.0024 for UC-26e, 0.0022 for UC-31c or UC-25j, 0.003 for UC-27d or UC-29f, or for UC-30c exactly 0.0016 to rent and at most 0.0026 to claim. Set `E2E_MAX_BATCH_ETH` to at least
 the case limit and at most 0.0054. A file named for the case in the user's `.shop-journey-paid`
 directory reserves the entire case once, even if it fails or stops before signing. A retry is refused.
 Before that, the runner works out the fee that the Shop would quote now. The run stops, and the case stays unclaimed,
@@ -427,7 +427,7 @@ Offers require at least 0.00146 ETH of budget, with a ceiling of 4 gwei, 165,000
 check My offers and cancel any open 1 MANA offer manually when fees permit.
 The case checks the cancellation receipt and the Marketplace's record for that offer.
 
-Only the email account can send, except in UC-25j, UC-27d and UC-29f. There are no top-ups or permission resets.
+Only the email account can send, except in UC-25j, UC-27d, UC-29f and the rent of UC-30c. There are no top-ups or permission resets.
 
 In UC-25j the email account buys a LAND from B for 1 MANA, in up to two transactions, in order: its permission for
 exactly 1 MANA, if it is missing, and then the purchase. The budget rule below applies to that permission too. B needs a free LAND
@@ -444,6 +444,17 @@ UC-27d stops before sending anything when B allows the marketplace only part of 
   B keeps the LAND. Both permissions for the marketplace stay on: B's MANA and the email account's LAND.
 - **UC-29f:** the email account rents a free LAND from B for one day, for 1 MANA, and allows exactly that amount. The LAND
   stays in the Rentals contract until B claims it after the rental ends. B's permission for that contract stays on.
+
+UC-30c takes two paid runs at least a day apart, chosen with `E2E_EMAIL_RENTAL_PHASE`. Each has its own claim file, `UC-30c-rent`
+and `UC-30c-claim`, and is used once. The LAND is the one in `E2E_EMAIL_RENTED_LAND`.
+
+- **`rent`:** the email account lists the LAND for one day at 1 MANA, and B rents it. B needs 1 MANA, no permission for the
+  Rentals contract, and ETH for its approval and its rent, which have their own limit of 0.0071 ETH. The run passes only if the
+  contract shows B's rental, for 24 hours from its block, paid once. If B sent no rent, the account takes the listing down.
+  Anyone on Sepolia can rent the LAND first: it then stays rented for that day, and the run fails. While it is rented, B can publish on it.
+- **`claim`:** the email account takes the LAND back with one transaction of at most 650,000 gas. `UC-30c-rent.json`, beside the claim
+  files, keeps which rental it is. The run stops before using its attempt unless that rental has ended on chain and the Shop
+  shows it as rented by B. It can follow a rent that failed after B paid.
 
 If a run fails before the offer or the listing is taken, and its cancellation fails too, the report says so. Take it down by hand.
 
