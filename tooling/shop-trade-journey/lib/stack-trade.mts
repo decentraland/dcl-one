@@ -11,6 +11,7 @@ import { creditPaths, creditTopup } from "./stack-credits.mts";
 
 const pages: Partial<Record<string, string>> = { listing: "/sell", "permit-items": "/sell", reprice: "/sell", accept: "/bids", remove: "/cancel", transfer: "/transfer" };
 const ownPages: Partial<Record<string, string>> = { withdraw: "/shop/my-items?section=bids", buy: "/shop/cart",
+  "open-sales": "/shop/my-store?tab=collections", "sell-new": "/shop/my-store?tab=collections",
   "revoke-store": "/shop/settings", "revoke-market": "/shop/settings", "revoke-items": "/shop/settings" };
 type Stop = () => never;
 
@@ -19,7 +20,7 @@ export function tradeSource(id: TradeId, sites: string, collection: string, who:
   const part = planFor(id)[step];
   check(enabled && main && part?.actor === who);
   // A new price takes the old listing down on the page that sells it again. An offer is cancelled from My items, a cart is paid on its own page,
-  // and a permission is turned off in Settings.
+  // a permission is turned off in Settings, and a creator sells from My store.
   const suffix = id === "UC-14a" ? "/sell" : pages[part.action] ?? "";
   const own = part.action !== "credits" ? ownPages[part.action] : id === "UC-07e" ? "/shop/cart" : "/shop/item/" + collection.toLowerCase() + "/0";
   check(url === sites + (own ?? "/shop/token/" + collection.toLowerCase() + "/1" + suffix));

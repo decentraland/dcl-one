@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { anchors, cacheFolder, hex, pins, replay, type Network } from "./stack-cache.mts";
 import { forkSource, localEndpoint } from "./stack-source.mts";
 import { writeGate } from "./stack-send.mts";
-import { isTrade, itemsOf, tradeCases, type TradeId } from "./stack-plan.mts";
+import { isTrade, itemsOf, sellsItem, tradeCases, type TradeId } from "./stack-plan.mts";
 import { signedHeaders } from "./signed.mts";
 import { walletDeadline, clockStep, tradePath } from "./stack-intent.mts";
 import { nativeBaseline, addBeacon, word, tradeSlots, fixtureReads, settingsSlots, fundProof, item, provision, type Rpc } from "./stack-store.mts";
@@ -168,11 +168,12 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   life.own(() => secret.fill(0));
   if (looking && proof) throw Error("A search can't have a relay");
   const items = itemsOf(looking ? "UC-35a" : trade);
-  const creator = (buying ? lane.actors.a : lane.actors.treasury).address;
-  const fresh = [...lane.addresses, item(creator, items).collection];
+  const sells = !!trade && sellsItem(trade);
+  const creator = (buying || sells ? lane.actors.a : lane.actors.treasury).address;
+  const fresh = [...lane.addresses, item(creator, items, sells).collection];
   const given = trade && tradeCases[trade];
   const holders = given && { seller: lane.actors[given.seller].address, buyer: lane.actors[given.buyer].address, permitted: given.permitted, trades: given.trades,
-    cart: given.end === "bought", gives: given.end === "revoked", credits: given.end === "credited" };
+    cart: given.end === "bought", gives: given.end === "revoked", credits: given.end === "credited", sells };
   // The key that signs the run's one credit. Like the relay's, it goes only through the Shop's private pipe.
   const creditSecret = holders?.credits ? randomBytes(32) : undefined;
   life.own(() => creditSecret?.fill(0));
@@ -213,7 +214,7 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
     holders, items);
   const { b, relay, email } = lane.actors;
   const buyer = email ?? b;
-  if (proof) await fundProof(change, holders?.buyer ?? buyer.address, relay.address, credits ? 0 : items);
+  if (proof) await fundProof(change, holders?.buyer ?? buyer.address, relay.address, credits || sells ? 0 : items);
   if (signer) await change("anvil_setStorageAt", [AMOY_CREDITS_MANAGER, signerSlot(signer), word(1)]);
   setup = false;
   await verify();

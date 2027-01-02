@@ -245,6 +245,14 @@ export async function gateway(life: Lifetime, root: string, reads: number, api: 
         return void res.writeHead(403).end();
       }
     }
+    if (gate?.creator && /^\/builder-api(?:\/|$)/.test(path)) {
+      // The creator's own two lists, and nothing else of the Builder.
+      const own = "/builder-api/v1/" + gate.creator.toLowerCase();
+      if (!local(req) || req.method !== "GET" || ![own + "/collections?is_published=true", own + "/items"].includes(url) ||
+          (req.headers.origin && req.headers.origin !== origin) || !req.headers["x-identity-auth-chain-0"])
+        return void res.writeHead(403).end();
+      return proxy(req, res, api, url, undefined, true);
+    }
     // What A reads of its own Credits is signed.
     const own = !!gate?.credits && req.method === "GET" && /^\/(?:credits|shop-api\/v1\/(?:users|credit-authorizations))\//.test(path);
     const rpc = /^\/rpc\/(sepolia|amoy)$/.test(url);

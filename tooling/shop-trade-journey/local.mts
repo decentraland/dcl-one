@@ -9,7 +9,7 @@ import { checkWall } from "./lib/linux-wall.mts";
 import { contained, Lifetime, localFailure, profile } from "./lib/stack-life.mts";
 import { endpoint, gateway, flagsSource, requireFlags } from "./lib/stack-gateway.mts";
 import { emailSession, localClient, localLabel, serverLock } from "./lib/stack-email.mts";
-import { isTrade, saleFor, tradeCases } from "./lib/stack-plan.mts";
+import { isTrade, saleFor, sellsItem, tradeCases } from "./lib/stack-plan.mts";
 import { storedNotices } from "./lib/stack-bells.mts";
 import { visit } from "./lib/stack-browser.mts";
 import { AMOY_CREDITS_MANAGER } from "./lib/contracts.mts";
@@ -74,7 +74,7 @@ try {
           ...(client && name === "Sites" && { THIRDWEB_CLIENT_ID: client }),
           ...(name === "Shop" && (id === "UC-01h" || looking || buying || journey) && { LOCAL_PICTURE: "1" }),
           ...(gate && { WRITE_PORT: String(extra[0]), SPLIT_PORT: String(extra[1]), ...((buying || trade) && { PURCHASE: "1" }),
-            ...(trade && { TRADES: String(tradeCases[trade].trades), PUBLICATIONS: String(tradeCases[trade].publications), GATEWAY_PORT: String(gatewayPort),
+            ...(trade && { TRADES: String(tradeCases[trade].trades), PUBLICATIONS: String(tradeCases[trade].publications), GATEWAY_PORT: String(gatewayPort), ...(sellsItem(trade) && { BUILDER: "1" }),
               // The index of Credits starts after the saved block, so it asks for no public history.
               ...(tradeCases[trade].end === "credited" && { CREDITS_MANAGER: AMOY_CREDITS_MANAGER, CREDITS_FROM: String(pins.amoy.block + 1) }) }) }) };
       if (name === "Sites") requireFlags(childEnv);

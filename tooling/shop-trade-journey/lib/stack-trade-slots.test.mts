@@ -136,7 +136,7 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " only serves this lan
 
 test("only the cases with two trades or three relayed calls start one block lower, to stay inside the saved block hashes", () => {
   assert.deepEqual(Object.entries(tradeCases).map(([id, { trades, end }]) => [id, setupBlocks(trades, end === "revoked")]), [["UC-02a", 68], ["UC-07b", 68], ["UC-07e", 68], ["UC-11b", 68], ["UC-13a", 68],
-    ["UC-14a", 67], ["UC-15a", 68], ["UC-16a", 68], ["UC-17a", 68], ["UC-18a", 68], ["UC-20a", 68], ["UC-21a", 67]]);
+    ["UC-14a", 67], ["UC-15a", 68], ["UC-16a", 68], ["UC-17a", 68], ["UC-18a", 68], ["UC-20a", 68], ["UC-21a", 67], ["UC-22a", 68]]);
   assert.equal(setupBlocks(), 68);
 });
 
@@ -165,8 +165,9 @@ test("only the case that gives the MANA permission reads the buyer's nonce on th
 
 test("only a purchase from the Store reads what its buyer allowed the Store and signed for it, and no case without a trade binds an order", () => {
   for (const id of Object.keys(tradeCases) as TradeId[]) {
-    const cart = ["UC-07b", "UC-02a", "UC-07e"].includes(id), here = item(creator, id === "UC-07b" || id === "UC-07e" ? 2 : 1).collection;
-    const slots = tradeSlots(id, { seller, buyer }, creator);
+    const cart = ["UC-07b", "UC-02a", "UC-07e"].includes(id), sells = id === "UC-22a", maker = sells ? seller : creator;
+    const here = item(maker, id === "UC-07b" || id === "UC-07e" ? 2 : 1, sells).collection;
+    const slots = tradeSlots(id, { seller, buyer }, maker);
     const lookup = fixtureReads("amoy", [creator, buyer, seller, here], missing, undefined, true, true, undefined, slots);
     const read = (to: Hex, slot: Hex) => lookup("eth_getStorageAt", [to, slot, pin]);
     const own: [Hex, Hex][] = [[mana, hash(store, hash(buyer, 1))], [store, hash(buyer, 2)]];
@@ -184,6 +185,29 @@ test("only a purchase from the Store reads what its buyer allowed the Store and 
     }
     if (!tradeCases[id].trades) for (const who of [seller, buyer]) assert.throws(() => slots.bind(who, word(7), word(8)), /Unexpected local order/);
   }
+});
+
+test("a creator's case binds its one sale at its own price, and only when the seller is the creator", () => {
+  const { collection: own } = item(seller, 1, true), fresh = [buyer, seller, own];
+  const slots = tradeSlots("UC-22a", { seller, buyer }, seller);
+  const lookup = fixtureReads("amoy", fresh, missing, undefined, true, true, undefined, slots);
+  const read = (to: Hex, slot: Hex) => lookup("eth_getStorageAt", [to, slot, pin]);
+  assert.notEqual(own, item(seller).collection);
+  const digest = word(7), salt = word(8), signature = word(9), price = 2n * 10n ** 17n;
+  const uses = hash(hash(seller, digest), 6), id = (units: bigint) => {
+    const prior = keccak256(encodePacked(["bytes32", "address"], [salt, buyer]));
+    return hash(keccak256(encodePacked(["bytes32", "address", "uint256"], [prior, mana, units])), 9);
+  };
+  for (const key of [uses, id(price)]) assert.throws(() => read(market, key), /missing/);
+  assert.throws(() => slots.bind(buyer, digest, salt, signature, price));
+  slots.bind(seller, digest, salt, signature, price);
+  for (const key of [uses, id(price)]) assert.equal(read(market, key), word(0));
+  assert.throws(() => read(market, id(10n ** 18n)), /missing/);
+  assert.throws(() => slots.bind(seller, word(10), word(11), word(12), price), /Unexpected local order/);
+  // The older book holds orders for a token, and this item has none.
+  assert.throws(() => read(legacy, hash(1, hash(own, 4))), /missing/);
+  const wrong = tradeSlots("UC-22a", { seller, buyer }, creator);
+  assert.throws(() => fixtureReads("amoy", [creator, buyer, seller, item(creator, 1, true).collection], missing, undefined, true, true, undefined, wrong), /actors/);
 });
 
 test("Settings reads only the permissions that its fresh account never gave, each in its own contract", () => {

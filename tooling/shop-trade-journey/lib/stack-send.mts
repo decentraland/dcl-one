@@ -12,11 +12,12 @@ import {
 } from "viem";
 import { contracts, envelope, exactCall, one, relayData, same, type Terms } from "./amoy-intent.mts";
 import { acceptance, bought, cancellation, direct, effect, handed, movements, permission, revocation, tradeState, type BoundOrder, type Call, type Kept } from "./stack-accept.mts";
+import { creatorState, opened, opening, saleSeconds, sellDraft } from "./stack-creator.mts";
 import { creditCall, creditMoves, creditState, type oneCredit } from "./stack-credits.mts";
 import type { Issued } from "./credits.mts";
 import { royalties } from "./stack-store.mts";
 import { admission, readStored, tradePath, validIdentity, walletDraft, type TradePost, type TradeStatus } from "./stack-intent.mts";
-import { isTrade, itemsOf, planFor, signsTrade, storeStep, tradeCases, type End, type TradeId } from "./stack-plan.mts";
+import { isTrade, itemsOf, planFor, salePrice, sellsItem, signsTrade, storeStep, tradeCases, type End, type TradeId } from "./stack-plan.mts";
 import { failedAt, type Lifetime } from "./stack-life.mts";
 import type { Rpc } from "./stack-store.mts";
 
@@ -148,6 +149,7 @@ type Deal = { action: string; call: Call; becomes?: "sold" | "cancelled"; credit
 async function stateOf(lane: Lane, order: Terms, sent: number, kept: Kept[] = []) {
   check(lane.trade);
   const { creator, credit } = lane.trade;
+  if (sellsItem(lane.trade.id)) return creatorState(lane.read, order, lane.relay, creator, sent, kept);
   if (!credit) return tradeState(lane.read, order, lane.relay, creator, sent, kept);
   check((sent === 0 || sent === 1) && !kept.length);
   return creditState(lane.read, order, lane.relay, creator, sent);
@@ -196,6 +198,7 @@ async function reconcile(lane: Lane, step: number, tx: Decoded, before: Awaited<
       movements(r.logs, market.order, market.rates, deal.call);
     } else if (deal.credit) creditMoves(r.logs, market.order, market.rates, deal.credit);
     else if (deal.action === "transfer") handed(r.logs, market.order);
+    else if (deal.action === "open-sales") opened(r.logs, market.order, deal.call);
     else if (deal.action === "buy") bought(r.logs, market.order, market.rates);
     else effect(r.logs, market.order, deal.action, deal.call);
     await lane.verify();
@@ -351,7 +354,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
   check(bound && typeof bound !== "string");
   const relay: { hash: Hex }[] = [];
   // A browser resumes the same proof twice a step, once for the signature and once for its POST.
-  async function* runTrade(port: number, api: number, ca: Buffer, page?: { first: TradeInput; notices: AfterPublication }):
+  async function* runTrade(port: number, api: number, ca: Buffer, page?: { first: TradeInput; notices: AfterPublication; pressed?: number }):
       AsyncGenerator<Hex | Record<string, unknown>, Record<string, unknown>, TradeInput> {
     check(!!page === !!lane.browserTrade);
     check(trade && count);
@@ -400,9 +403,11 @@ export async function writeGate(life: Lifetime, lane: Lane) {
       if (signsTrade(part.action)) {
         check(actor === signer && stored < count.trades);
         const request = input && message(input, signer.address);
-        const effective = request ? request.message.checks.effective : String(Math.floor(Date.now() / 1000));
-        const salt = request ? request.message.checks.salt : toHex(randomBytes(32));
-        const draft = walletDraft(terms, part.action === "listing" ? "list" : part.action as "offer" | "reprice", effective, salt, trade.deadline);
+        const now = Math.floor(Date.now() / 1000), sale = part.action === "sell-new";
+        const { effective, expiration, salt } = request ? request.message.checks
+          : { effective: String(now), expiration: String(now + saleSeconds), salt: toHex(randomBytes(32)) };
+        const draft = sale ? sellDraft(terms, { effective, expiration, salt }, page ? page.pressed : Date.now())
+          : walletDraft(terms, part.action === "listing" ? "list" : part.action as "offer" | "reprice", effective, salt, trade.deadline);
         if (request) {
           const { EIP712Domain } = envelope(terms, "market", "0x", true).types;
           same(request, { ...draft.typed, types: { EIP712Domain, ...draft.typed.types } });
@@ -452,7 +457,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
         await lane.verify();
         live("storing");
         const bound = trade.bind(signer.address, digest, draft.typed.message.checks.salt as Hex,
-          page && part.action !== "offer" ? hash : undefined, part.action === "reprice" ? one * 3n / 2n : one);
+          page && part.action !== "offer" ? hash : undefined, sale ? salePrice : part.action === "reprice" ? one * 3n / 2n : one);
         phase = "ticking";
         head = lastHead = await trade.tick(record.id, Number(effective), () => !life.closing && phase === "ticking");
         live("ticking");
@@ -476,7 +481,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
       if (credit) {
         check(input);
         call = await creditCall(terms, message(input, actor.address), credit, part.cap);
-      } else if (!stored) call = count.trades ? permission(terms) : count.end === "revoked" ? revocation(terms, part) : await direct(terms);
+      } else if (!stored) call = part.action === "open-sales" ? opening(terms) : count.trades ? permission(terms) : count.end === "revoked" ? revocation(terms, part) : await direct(terms);
       check(call);
       check(call.account === actor.address);
       if (input) same(message(input, actor.address), call.asked);
@@ -545,7 +550,10 @@ export async function writeGate(life: Lifetime, lane: Lane) {
   }
   return {
     port: bound.port, ticket, refuse, relay, browserTrade: lane.browserTrade, credits: !!trade?.credit,
-    page(port: number, api: number, notices: AfterPublication) {
+    /** Who reads its own collections in the Builder, in a case that sells a new item. */
+    creator: trade && sellsItem(trade.id) ? trade.creator : undefined,
+    /** `pressed`: when the person last pressed, in milliseconds. It is read once, with the first request. */
+    page(port: number, api: number, notices: AfterPublication, pressed?: () => number | undefined) {
       check(trade && lane.browserTrade);
       let index = 0, proof: ReturnType<typeof runTrade>;
       return async (who: "a" | "b", input: TradeInput) => {
@@ -555,7 +563,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
           check(i >= 0 && i < 2 * plan.length && plan[Math.floor(i / 2)].actor === who && ("params" in input) === (i % 2 === 0));
           if (i === 0) {
             live("ready");
-            proof = runTrade(port, api, readFileSync(lane.root + "/cert"), { first: input, notices });
+            proof = runTrade(port, api, readFileSync(lane.root + "/cert"), { first: input, notices, pressed: pressed?.() });
           }
           const result = await (i ? proof.next(input) : proof.next());
           const last = i + 1 === 2 * plan.length;

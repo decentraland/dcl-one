@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { BrowserContext, Page, Route } from "playwright-core";
 import { signIn } from "./actor.mts";
 import { CART_AND_CREDITS } from "./cases-cart.mts";
+import { CREATOR_AND_BELL } from "./cases-creator.mts";
 import { WITH_CREDITS } from "./cases-credits.mts";
 import { TRADES } from "./cases-trade.mts";
 import { saveRecord, type StepTools } from "./evidence.mts";
@@ -15,7 +16,7 @@ import { nothingElse, opensBell, panelOf, watchBell, type Context, type Person, 
 import { untilReload } from "./shop.mts";
 import { throughSite } from "./stack-email.mts";
 import type { Store } from "./stack-gateway.mts";
-import { asksPermission, isOffer, itemsOf, planFor, tradeCases, type TradeId } from "./stack-plan.mts";
+import { asksPermission, isOffer, itemsOf, planFor, sellsItem, tradeCases, type TradeId } from "./stack-plan.mts";
 import { requireTrade as check, tradePath } from "./stack-intent.mts";
 import { localPicture, loginPictures } from "./stack-purchase.mts";
 import { creditTopup } from "./stack-credits.mts";
@@ -33,9 +34,16 @@ type Window = {
 
 /** The steps that the public run has for a case. Each local case has exactly one. */
 export function scenarioFor(id: TradeId) {
-  const found = [...TRADES, ...CART_AND_CREDITS, ...WITH_CREDITS].filter(s => s.id === id);
+  const found = [...TRADES, ...CART_AND_CREDITS, ...WITH_CREDITS, ...CREATOR_AND_BELL].filter(s => s.id === id);
   check(found.length === 1);
   return found[0];
+}
+
+/** What the local run does of them. The public run ends UC-22a by turning its permission off again. The fork is thrown away, so this one doesn't. */
+export function stepsFor(id: TradeId, c: Context) {
+  const steps = scenarioFor(id).steps(c);
+  if (sellsItem(id)) check(steps.pop()?.part === "after");
+  return steps;
 }
 
 export function tradeJourney(store: Store, port: number, { id, revision, api }: TradeRun, evidence: TradeEvidence) {
@@ -45,13 +53,15 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
   const stop = (): never => { gate.refuse(); throw Error("Direct action refused"); };
   const chain = tradeChain(sites, port, stop);
   let c: Context, phase = 0;
+  // When the picture before the press was taken. The press comes right after it.
+  let pressed: number | undefined;
   const { end, buyer } = tradeCases[id], credits = end === "credited", offer = isOffer(id), planned = planFor(id).length;
   async function notices(state: typeof end) {
     const [a, b] = await Promise.all([c.a, c.b].map(x => inbox(x.key, sites)));
     tradeNotices(id, state, sites, collection, a, b);
     return a;
   }
-  const submit = gate.page(port, api, async state => { await notices(state); });
+  const submit = gate.page(port, api, async state => { await notices(state); }, () => pressed);
   function person(who: Who, window: Window): Person {
     listenToBell(window.page);
     const address = store.lane.actors[who].address;
@@ -102,7 +112,7 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
       globalThis.fetch = guardedReads(sites, port, stop, credits ? c[buyer].address : undefined);
       try {
         const scenario = scenarioFor(id);
-        const steps = scenario.steps(c);
+        const steps = stepsFor(id, c);
         const create = steps.find(s => s.part === "given" && s.asks);
         const act = steps.find(s => s.part === "when");
         check(act && (!create || steps.indexOf(create) < steps.indexOf(act)) && !create !== tradeCases[id].permitted);
@@ -139,7 +149,7 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
               check(phase === Number(!!create && step === act));
               (step.actor === "A" ? a : b).enable(true);
             }
-            try { await step.run(s); }
+            try { await step.run(signing ? { ...s, shot: async (what, settle) => { await s.shot(what, settle); pressed = Date.now(); } } : s); }
             finally { a.enable(false); b.enable(false); }
             if (step === create) {
               check(phase === 1);
@@ -189,6 +199,8 @@ const roles: Record<typeof tradeCases[TradeId]["end"], [string, string]> = {
 };
 function scopeOf(id: TradeId) {
   const { seller, buyer, permitted, end } = tradeCases[id];
+  if (sellsItem(id)) return "Simulated on local forks with disposable accounts and the Marketplace switch on. Setup made one collection of A's with one item, " +
+    "gave nobody permission to sell it, and gave neither person any MANA. The case's last step, which takes that permission away again, is left out.";
   if (end === "bought") return "Simulated on local forks with disposable accounts and the Marketplace switch on. Setup made two items, " +
     "funded " + buyer.toUpperCase() + " with 2 MANA and let the Collection Store spend it.";
   if (end === "credited") return "Simulated on local forks with disposable accounts and the Marketplace switch on. Setup made " + (itemsOf(id) === 2 ? "two items" : "one item") +
@@ -210,7 +222,7 @@ export function tradeReport(id: TradeId, commit: string, c: Context, title: stri
     uc: id, title, scenario: id, site: "local", commit, note: scope + " " + limits,
     planned: steps.map(({ name, part }) => ({ name, part })), steps: [],
     startedAt: new Date().toISOString(), endedAt: null,
-    windows: [c.a, c.b].map(x => ({ name: x.name, role: roles[tradeCases[id].end][x === c[tradeCases[id].seller] ? 0 : 1], address: "" })),
+    windows: [c.a, c.b].map(x => ({ name: x.name, role: (sellsItem(id) ? ["creator", "other account"] : roles[tradeCases[id].end])[x === c[tradeCases[id].seller] ? 0 : 1], address: "" })),
   };
   function save() {
     run.note = scope + " " + limits + " Polygon MANA balance reads answered locally with an error ×" + evidence.answered +

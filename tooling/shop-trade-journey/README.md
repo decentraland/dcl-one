@@ -1061,6 +1061,7 @@ credit that the server gives it.
 | UC-18a | B offers, A accepts | 1 | sold |
 | UC-20a | A transfers its copy to B | 0 | the copy belongs to B |
 | UC-21a | A turns off its three permissions in Settings | 0 | none is on |
+| UC-22a | A lets the marketplace sell its collection, then puts a new item on sale | 1 | open |
 
 The Shop gets one single-use ticket for each trade and for each publication, and
 refuses any other count. Cancelled, sold and open trades are told apart by the
@@ -1082,6 +1083,14 @@ Settings also asks Sepolia about LAND, Estates and NAMEs. The `uc-01h-reads.mts 
 first does, the answers stay in `refused-settings.json`, which no run loads. While that file is there, `--settings` stops at
 `earlier refused answers` and asks for nothing, because the reads are made only once. Move it out of the cache directory only after
 reading it and deciding that the reads may be made again.
+
+In UC-22a, A is the creator. Setup makes one collection with one item, lets nobody sell it, issues no copy and gives
+neither person MANA. The guard accepts one call, which lets the marketplace and nobody else sell the collection, and then one
+sale: all 100,000 copies at 0.2 USD each, which the page shows as 2 Credits. The page chooses only the sale's salt and its two times. The
+start must be within 90 seconds of A's press, and the end within 90 seconds of 182 days after it. My store lists what A made from the
+Builder, so the local Shop also runs the node's Builder on the same database, with its writes off. It answers only A's two lists, of
+collections and of items, and setup copies both rows there from the Shop's index. The case's last step takes the permission away again.
+The local run leaves it out, and its report says so.
 
 UC-02a and UC-07e store no trade and publish the indexes once, after the payment. A has no MANA: it tops up 10 Credits with
 the mock card, and the Credits contract pays the Store 1 MANA for each item. The page shows 3 Credits for each item, rounded up.
@@ -1141,3 +1150,4 @@ runs with and without a browser, and each call has its own limit.
 | `approve` on MANA, 0 for the Store | UC-21a | 67,440 | 89,250 | 100,000 |
 | `approve` on MANA, 0 for the marketplace | UC-21a | 50,340 | 72,150 | 80,000 |
 | `setApprovalForAll` on the collection, off | UC-21a | 73,753 | 79,220 | 90,000 |
+| `setMinters` on the collection, for the marketplace | UC-22a | not measured | not measured | 130,000, provisional |
