@@ -1,13 +1,15 @@
-import { readFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { tradeEndpoint, tradeExtension, tradeReads } from "./lib/stack-trade-cache.mts";
-import { settingsEndpoint, settingsProblem, settingsReads } from "./lib/stack-settings.mts";
+import { refusedSettings, settingsEndpoint, settingsProblem, settingsReads } from "./lib/stack-settings.mts";
 import { isDeepStrictEqual } from "node:util";
 import { pins, openCache, cacheFolder, checked, digest, header, matchBlock, validate, type Read } from "./lib/stack-cache.mts";
 
 // Only local labels and numeric status codes may reach stderr.
 let failure = "Cache preparation refused or incomplete";
+// A one-time read can't be asked again, so a failed check keeps what was answered, away from the cache that runs load.
+let keep = () => {};
 
 async function prepare() {
   const [, , net, path] = process.argv;
@@ -55,6 +57,7 @@ async function prepare() {
   }
 
   let rows: [Read, unknown][] = [];
+  const answers: [Read, unknown][] = [];
   let source: string | undefined, previous: [Read, unknown][] = [];
   if (settings) {
     // These reads go after the rows that the cache has. None of those may be asked again or changed.
@@ -63,6 +66,9 @@ async function prepare() {
     previous = JSON.parse(source).rows;
     openCache(folder, "sepolia");
     if (previous.some(([q]) => reads.some(r => isDeepStrictEqual(r, q)))) throw Error();
+    stage("earlier refused answers");
+    if (existsSync(join(folder, refusedSettings))) throw Error();
+    keep = () => { if (answers.length) writeFileSync(join(folder, refusedSettings), JSON.stringify(answers), { mode: 0o600, flag: "wx" }); };
   }
   let owner: string | undefined;
   let nextId = 0;
@@ -127,6 +133,7 @@ async function prepare() {
       seen.add(key);
     }
     const reply = { result: await fetchRow(r, `read ${rows.length + 1} of ${requests.length}, ${r.method}`) };
+    if (settings) answers.push([r, reply.result]);
     checked(net, r, reply.result);
     if (ownerSlot(r) && typeof reply.result === "string" && /^0x0{24}[a-f0-9]{40}$/i.test(reply.result))
       owner = "0x" + reply.result.slice(-40).toLowerCase();
@@ -155,4 +162,5 @@ async function prepare() {
 prepare().catch(() => {
   console.error(failure);
   process.exitCode = 1;
+  keep();
 });

@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_NAMES } from "./contracts.mts";
 import { digest, header, hex, pins, type Read } from "./stack-cache.mts";
-import { settingsEndpoint, settingsReads } from "./stack-settings.mts";
+import { refusedSettings, settingsEndpoint, settingsReads } from "./stack-settings.mts";
 import { DEFAULT_RPC } from "./wallet.mts";
 
-const landCode = "0xe8737b4d17df2f54fff5193a225561a9ff99b11f", estateCode = "0xe69dd486ac000186af573361fb454bbbb85add85";
+const landCode = "0xe8737b4d17df2f54fff5193a225561a9ff99b11f", estateCode = "0xd27b7075917579a3d243e4b6a058cef5c0aac5d5";
 const implementation = "0x7050c9e0f4ca769c69bd3a8ef740bc37934f8e2c036e5a723fd8ee048ed3f8c3";
 const admin = "0x10d6a54a4754c8869d6886b5f5d7fbfa5b4522237ea5c60d11bc4e7a1ff9390b";
 
@@ -34,7 +34,8 @@ test("the Settings supplement only adds rows, makes 20 requests and says where i
   const save = (x: unknown[]) => JSON.stringify({ rows: x, checksum: digest(JSON.stringify(x)) });
   const saved = save(rows), secret = "do-not-print-this", command = new URL("../prepare-cache.mts", import.meta.url).href;
   const pad = (address: string) => "0x" + address.slice(2).padStart(64, "0");
-  function run(at: number, reply: string, { url = settingsEndpoint as string, list = settingsReads(), before = saved } = {}) {
+  function run(at: number, reply: string, { url = settingsEndpoint as string, list = settingsReads(), before = saved, existing = "" } = {}) {
+    if (existing) writeFileSync(join(dir, refusedSettings), existing);
     writeFileSync(file, before);
     writeFileSync(count, "");
     writeFileSync(runner, `
@@ -56,10 +57,24 @@ test("the Settings supplement only adds rows, makes 20 requests and says where i
     });
     assert.equal(child.stdout, "");
     assert.ok(!child.stderr.includes(secret));
-    assert.deepEqual(readdirSync(dir).sort(), ["controlled.mjs", "count", "sepolia.json"]);
+    const asked = readFileSync(count, "utf8").split("\n").length - 1, kept = join(dir, refusedSettings);
+    const files = ["controlled.mjs", "count", "sepolia.json"];
+    assert.ok(!child.stderr || !asked || existing || readdirSync(dir).includes(refusedSettings) || asked === 1);
+    if (readdirSync(dir).includes(refusedSettings) && !existing) {
+      // Only what was answered, in order, readable by its owner alone.
+      assert.ok(child.stderr);
+      const answers = JSON.parse(readFileSync(kept, "utf8")) as [Read, unknown][];
+      assert.ok(answers.length === asked || answers.length === asked - 1);
+      assert.deepEqual(answers.slice(2).map(([r]) => r), settingsReads().slice(0, Math.max(0, answers.length - 2)));
+      assert.ok(!readFileSync(kept, "utf8").includes(secret));
+      assert.equal(statSync(kept).mode & 0o777, 0o600);
+      rmSync(kept);
+    }
+    if (existing) { assert.equal(readFileSync(kept, "utf8"), existing); rmSync(kept); }
+    assert.deepEqual(readdirSync(dir).sort(), files);
     assert.equal(child.status, child.stderr ? 1 : 0);
     if (child.stderr) assert.equal(readFileSync(file, "utf8"), before);
-    return [child.stderr.trim().replace("Cache preparation failed at ", ""), readFileSync(count, "utf8").split("\n").length - 1];
+    return [child.stderr.trim().replace("Cache preparation failed at ", ""), asked];
   }
   assert.deepEqual(run(0, ""), ["", 20]);
   const added = JSON.parse(readFileSync(file, "utf8")).rows;
@@ -72,6 +87,8 @@ test("the Settings supplement only adds rows, makes 20 requests and says where i
     assert.deepEqual(run(0, "", { list: bad }), ["read list", 0]);
   assert.deepEqual(run(0, "", { before: JSON.stringify(added) }), ["saved cache", 0]);
   assert.deepEqual(run(0, "", { before: save(added) }), ["saved cache", 0]);
+  // Answers that were kept are never replaced by asking again.
+  assert.deepEqual(run(0, "", { existing: "[]" }), ["earlier refused answers", 0]);
   // It stops at the first problem, and names it.
   assert.deepEqual(run(7, `return Response.json({ jsonrpc: "2.0", id, error: { code: -32000, message: "${secret}" } });`), ["read 7 of 20, eth_getBalance (RPC error -32000)", 7]);
   assert.deepEqual(run(2, `return ok({ ...${JSON.stringify(block)}, hash: "0x" + "1".repeat(64) });`), ["read 2 of 20, eth_getBlockByNumber (unexpected value)", 2]);
@@ -79,5 +96,5 @@ test("the Settings supplement only adds rows, makes 20 requests and says where i
   assert.deepEqual(run(3, 'return ok("0x");'), ["contracts (LANDProxy has no code)", 20]);
   const other = pad("0x" + "1".repeat(40));
   assert.deepEqual(run(18, `return ok("${other}");`), [`contracts (LANDProxy points to ${other} and not to LANDRegistry)`, 20]);
-  assert.deepEqual(run(19, `return ok("${other}");`), [`contracts (EstateProxy points to ${other} and not to EstateRegistry)`, 20]);
+  assert.deepEqual(run(19, `return ok("${other}");`), [`contracts (EstateProxy points to ${other} and not to EstateCode)`, 20]);
 });
