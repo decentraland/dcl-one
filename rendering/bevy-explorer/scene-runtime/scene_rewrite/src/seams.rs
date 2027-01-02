@@ -6,6 +6,8 @@
 
 use std::collections::HashMap;
 
+use oxc::allocator::Allocator;
+
 use crate::{
     print::{print, Print},
     read::{read, Found, Read},
@@ -95,10 +97,17 @@ impl Script {
 
     /// A script that is not a file's: `path` is what it is called in an error.
     pub fn of(text: String, path: &str) -> Result<Self, String> {
-        let (written, reprinted) = read(&text, true).map_err(|error| format!("{path}: {error}"))?;
+        // One arena for both reads: wasm memory never shrinks, and two would each add to it. Few
+        // trees take more than sixteen times their script, and one that does adds to the arena.
+        // It starts with 64 MiB at most: a host counts what is asked for, used or not.
+        let mut arena = Allocator::with_capacity(16 * text.len().min(4 << 20));
+        let (written, _, reprinted) =
+            read(&mut arena, &text, true).map_err(|error| format!("{path}: {error}"))?;
         let reprinted = reprinted.expect("asked for");
-        let (plain, _) =
-            read(&reprinted, false).map_err(|error| format!("{path}, printed again: {error}"))?;
+        let (plain, scopes, _) = read(&mut arena, &reprinted, false)
+            .map_err(|error| format!("{path}, printed again: {error}"))?;
+        // the prints take its place
+        drop(arena);
         if plain.functions.len() != written.functions.len() {
             return Err(format!(
                 "{path}: {} functions as written and {} printed again",
@@ -109,7 +118,7 @@ impl Script {
         let prints = plain
             .functions
             .iter()
-            .map(|function| print(&plain, &reprinted, function))
+            .map(|function| print(&plain, &scopes, &reprinted, function))
             .collect();
         let marks = marks(&written.comments);
         let modules = written

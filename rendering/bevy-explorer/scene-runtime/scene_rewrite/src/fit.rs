@@ -8,8 +8,10 @@
 
 use std::collections::HashMap;
 
+use oxc::allocator::Allocator;
+
 use crate::{
-    read::Bound,
+    read::{read, Bound, Read, Scopes},
     seams::{find, is, Script},
 };
 
@@ -26,15 +28,17 @@ pub struct Fitted {
 }
 
 /// The text of the reference's function `from` for the place of the bundle's function `to`,
-/// with `inserts` added at places in the reference's text.
-pub fn fit(
+/// with `inserts` added at places in the reference's text. `read` and `scopes` are the
+/// reference's, read again: a `Script` does not keep where its symbols are declared.
+fn fit(
     reference: &Script,
+    (read, scopes): (&Read, &Scopes),
     from: usize,
     bundle: &Script,
     to: usize,
     inserts: &[(u32, String)],
 ) -> Result<Fitted, String> {
-    let function = &reference.read.functions[from];
+    let function = &read.functions[from];
     let (theirs, ours) = (&reference.prints[from], &bundle.prints[to]);
     let names: HashMap<&str, &str> = theirs
         .free
@@ -51,7 +55,7 @@ pub fn fit(
 
     let mut edits = Vec::new();
     let mut renamed = 0;
-    for name in reference.read.names_in(function) {
+    for name in read.names_in(function) {
         let written = &reference.text[name.start as usize..name.end as usize];
         let own = function.id.is_some_and(|(start, _)| start == name.start);
         let fitted = if own {
@@ -70,7 +74,7 @@ pub fn fit(
                     }
                     continue;
                 }
-                Bound::To(symbol) if reference.read.inside(symbol, function) => {
+                Bound::To(symbol) if scopes.inside(symbol, function) => {
                     if !taken(written) {
                         continue;
                     }
@@ -156,6 +160,7 @@ const COUNTED: &[(&str, &str, &[&str])] = &[
 pub fn counted(bundle: &str, reference: &str, out: &str) -> Result<(), String> {
     let bundle = Script::open(bundle)?;
     let reference = Script::open(reference)?;
+    let (read, scopes, _) = read(&mut Allocator::default(), &reference.text, false)?;
     let mut splices = Vec::new();
     for (file, path, counters) in COUNTED {
         let module = format!("{ECS}{file}");
@@ -183,7 +188,7 @@ pub fn counted(bundle: &str, reference: &str, out: &str) -> Result<(), String> {
                 format!("globalThis.{name} = (globalThis.{name} | 0) + 1;"),
             ));
         }
-        let fitted = fit(&reference, from, &bundle, to, &inserts)
+        let fitted = fit(&reference, (&read, &scopes), from, &bundle, to, &inserts)
             .map_err(|error| format!("{path}: {error}"))?;
         println!(
             "{path}: bundle {}..{} ({} bytes) replaced by {} bytes; {} free variables remapped; {} local references renamed to avoid capture; counters: {}",
@@ -205,4 +210,24 @@ pub fn counted(bundle: &str, reference: &str, out: &str) -> Result<(), String> {
     std::fs::write(out, &text).map_err(|error| format!("{out}: {error}"))?;
     println!("{} bytes -> {} bytes", bundle.text.len(), text.len());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_function_is_fitted_with_the_names_the_bundle_has_for_what_is_around_it() {
+        let script = |text: &str| Script::of(text.to_owned(), "the script").unwrap();
+        let reference =
+            script("var count = 0; function add(e) { var by = e; return count += by; }");
+        let bundle = script("var e=0;function n(t){var r=t;return e+=r}");
+        let (read, scopes, _) = read(&mut Allocator::default(), &reference.text, false).unwrap();
+        let fitted = fit(&reference, (&read, &scopes), 0, &bundle, 0, &[]).unwrap();
+        assert_eq!(
+            fitted.text,
+            "function n(e$L) { var by = e$L; return e += by; }"
+        );
+        assert_eq!((fitted.free, fitted.renamed), (1, 2));
+    }
 }
