@@ -45,6 +45,10 @@ struct ChainStub {
     /// The highest block the answering node has: it leaves out later logs
     /// and gives no error.
     behind: Option<u64>,
+    /// Whether its logs come without their `blockTimestamp`.
+    untimed: bool,
+    /// Whether it has no answer for a block asked by number.
+    no_blocks: bool,
     get_logs: usize,
     /// The `address` and `topics` of the last `eth_getLogs`.
     last_filter: Option<(Value, Value)>,
@@ -57,6 +61,14 @@ async fn chain_rpc(
     axum::Json(req): axum::Json<Value>,
 ) -> axum::Json<Value> {
     let mut c = chain.lock().unwrap();
+    axum::Json(match req.as_array() {
+        Some(batch) => batch.iter().map(|req| chain_answer(&mut c, req)).collect(),
+        None => chain_answer(&mut c, &req),
+    })
+}
+
+fn chain_answer(c: &mut ChainStub, req: &Value) -> Value {
+    let id = &req["id"];
     let hex = |n: u64| format!("0x{n:x}");
     let parse =
         |v: &Value| u64::from_str_radix(v.as_str().unwrap().trim_start_matches("0x"), 16).unwrap();
@@ -66,6 +78,7 @@ async fn chain_rpc(
             let n = match req["params"][0].as_str().unwrap() {
                 "finalized" => c.finalized,
                 "latest" => c.head,
+                _ if c.no_blocks => return json!({ "jsonrpc": "2.0", "id": id, "result": null }),
                 _ => parse(&req["params"][0]),
             };
             json!({ "number": hex(n), "hash": format!("0x{n:064x}"), "timestamp": hex((c.t_base + 2 * n as i64) as u64) })
@@ -77,9 +90,7 @@ async fn chain_rpc(
                 parse(&req["params"][0]["toBlock"]),
             );
             if to - from + 1 > c.limit {
-                return axum::Json(
-                    json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32602, "message": format!("range {} exceeds limit of {}", to - from + 1, c.limit) } }),
-                );
+                return json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": format!("range {} exceeds limit of {}", to - from + 1, c.limit) } });
             }
             let filter = &req["params"][0];
             c.last_filter = Some((filter["address"].clone(), filter["topics"].clone()));
@@ -93,12 +104,19 @@ async fn chain_rpc(
                         && c.behind.is_none_or(|has| parse(&l["blockNumber"]) <= has)
                         && (from..=to).contains(&parse(&l["blockNumber"])))
                     .cloned()
+                    .map(|mut l| {
+                        if !c.untimed {
+                            let time = c.t_base + 2 * parse(&l["blockNumber"]) as i64;
+                            l["blockTimestamp"] = json!(hex(time as u64));
+                        }
+                        l
+                    })
                     .collect::<Vec<_>>()
             )
         }
         other => panic!("unexpected {other}"),
     };
-    axum::Json(json!({ "jsonrpc": "2.0", "id": 1, "result": result }))
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
 
 fn word(n: u128) -> String {
@@ -450,6 +468,8 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
             ),
         ],
         behind: None,
+        untimed: false,
+        no_blocks: false,
         get_logs: 0,
         last_filter: None,
     }));
@@ -714,6 +734,14 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
         (StatusCode::OK, Some(true), Some(9_990)),
         "{v}"
     );
+    let at = |field: &str| {
+        chrono::DateTime::parse_from_rfc3339(v["cursor"][field].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(
+        at("foldedBlockTime") - at("closedBlockTime"),
+        chrono::Duration::seconds(2 * 128),
+        "{v}"
+    );
     let report = state.reconcile_report().await.unwrap();
     assert_eq!(report.credit_usage_index, "ready");
     let unpaid: Vec<&str> = report
@@ -865,7 +893,7 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
     };
     sqlx::query(
         "UPDATE credits.usage_index_cursor SET contract = $2, last_block = 2000, \
-         folded_block = NULL, folded_block_time = NULL, folded_at = NULL WHERE chain_id = $1",
+         folded_block = NULL, folded_block_time = NULL, closed_block_time = NULL, folded_at = NULL WHERE chain_id = $1",
     )
     .bind(chain_id)
     .bind(&contract)
@@ -923,7 +951,7 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
     // old one: it could have been used on a chain nothing reads any more.
     sqlx::query(
         "UPDATE credits.usage_index_cursor SET folded_block = last_block, \
-         folded_block_time = timezone('UTC', now()), folded_at = timezone('UTC', now()) WHERE chain_id = $1",
+         closed_block_time = timezone('UTC', now()), folded_at = timezone('UTC', now()) WHERE chain_id = $1",
     )
     .bind(chain_id)
     .execute(&pool)
@@ -968,9 +996,9 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
 pub(super) async fn index_folded_past_now(pool: &PgPool) {
     sqlx::query(
         "INSERT INTO credits.usage_index_cursor \
-             (chain_id, contract, last_block, folded_block, folded_block_time, folded_at, full_replay_started) \
+             (chain_id, contract, last_block, folded_block, closed_block_time, folded_at, full_replay_started) \
          VALUES (137, $1, 100, 100, timezone('UTC', now()) + interval '1 hour', timezone('UTC', now()), true) \
-         ON CONFLICT (chain_id) DO UPDATE SET folded_block_time = EXCLUDED.folded_block_time",
+         ON CONFLICT (chain_id) DO UPDATE SET closed_block_time = EXCLUDED.closed_block_time",
     )
     .bind(format!("0x{}", "c".repeat(40)))
     .execute(pool)
@@ -984,8 +1012,8 @@ pub(super) async fn index_folded_past_now(pool: &PgPool) {
 async fn folded_through_block_1000(pool: &PgPool, contract: &str) {
     sqlx::query(
         "INSERT INTO credits.usage_index_cursor \
-             (chain_id, contract, last_block, folded_block, folded_block_time, folded_at, full_replay_started) \
-         VALUES (137, $1, 1000, 1000, $2, $2, true)",
+             (chain_id, contract, last_block, folded_block, folded_block_time, closed_block_time, folded_at, full_replay_started) \
+         VALUES (137, $1, 1000, 1000, $2, $2, $2, true)",
     )
     .bind(contract)
     .bind(super::store::now() - chrono::Duration::seconds(18_000))
@@ -1043,6 +1071,67 @@ async fn a_pledge_signed_under_the_index_stays_held_while_the_node_runs_without_
         .await
         .unwrap();
     assert_eq!(unpaid, 0);
+    db.drop().await;
+}
+
+/// A pass reads the last blocks again, so a use mined just before its credit's
+/// expiry can still be found after the fold is past that expiry. The credit is
+/// held until then, and pays for the use.
+#[tokio::test]
+async fn a_credit_is_held_while_a_late_log_of_its_use_can_still_be_found() {
+    let Some(db) = OwnDatabase::create("usage_late_log").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let buyer = scratch_wallet();
+    seed_wallet(&pool, &buyer.address, "0", "150").await;
+    let (late, closed) = (salt(), salt());
+    // The fold ends at block 1,990 and the next pass reads again from 1,863 on.
+    let expiry = |block: i64| super::store::now() - chrono::Duration::seconds(20_000 - 2 * block);
+    authorization(
+        &pool,
+        &late,
+        &buyer.address,
+        1_000,
+        "authorized",
+        expiry(1_880),
+    )
+    .await;
+    authorization(
+        &pool,
+        &closed,
+        &buyer.address,
+        500,
+        "authorized",
+        expiry(1_850),
+    )
+    .await;
+    let index = one_used_credit_index(&pool, &buyer.address, &salt()).await;
+    folded_through_block_1000(&pool, index.settings.contract.as_deref().unwrap()).await;
+    let sweep = || async {
+        Credits::new(pool.clone())
+            .with_usage_index(137)
+            .expire_stale_authorizations()
+            .await
+            .unwrap()
+    };
+
+    assert!(index.run_pass(None, true).await.unwrap().published);
+    assert_eq!(sweep().await, 1);
+    assert_eq!(auth_status(&pool, &closed).await, "expired");
+    assert_eq!(auth_status(&pool, &late).await, "authorized");
+
+    let manager = index.settings.contract.as_deref().unwrap();
+    used_at(&pool, manager, 1_870, &buyer.address, &late, 1).await;
+    let out = index.run_pass(None, true).await.unwrap();
+    assert_eq!((out.consumed, out.failed), (1, 0), "{out:?}");
+    assert_eq!(auth_status(&pool, &late).await, "consumed");
+    let recovered: i64 = sqlx::query_scalar("SELECT count(*) FROM credits.alerts WHERE kind = $1")
+        .bind(super::alerts::RECOVERED_CONSUMPTION)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(recovered, 0, "its hold was still there");
     db.drop().await;
 }
 
@@ -1118,6 +1207,12 @@ async fn only_a_published_fold_moves_the_expiry_bound() {
     .unwrap();
     assert_eq!(folded().await, None);
     assert_eq!(sweep().await, 0, "a replay holds every pledge");
+    // A build without the closed block starts its replay and leaves that time.
+    sqlx::query("UPDATE credits.usage_index_cursor SET closed_block_time = timezone('UTC', now())")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(sweep().await, 0, "no fold stands behind the bound");
     assert_eq!(auth_status(&pool, &unused).await, "authorized");
 
     let out = index.run_pass(None, true).await.unwrap();
@@ -1339,6 +1434,8 @@ async fn the_usage_pass_folds_and_publishes_only_while_the_switch_lets_it() {
             10u128.pow(19),
         )],
         behind: None,
+        untimed: false,
+        no_blocks: false,
         get_logs: 0,
         last_filter: None,
     }));
@@ -1458,6 +1555,8 @@ async fn used_credits_index(
             })
             .collect(),
         behind: None,
+        untimed: false,
+        no_blocks: false,
         get_logs: 0,
         last_filter: None,
     }));
@@ -2255,6 +2354,8 @@ async fn stub_index(
         t_base: chrono::Utc::now().timestamp() - 20_000,
         logs,
         behind: None,
+        untimed: false,
+        no_blocks: false,
         get_logs: 0,
         last_filter: None,
     }));
@@ -2270,6 +2371,225 @@ async fn stub_index(
         usage_settings(&rpc, chain_id, contract, 50),
     );
     (index, chain)
+}
+
+/// A creation that locks `credits.authorizations` too would meet the expiry
+/// sweep, which takes it and the index cursor in the other order.
+#[tokio::test]
+async fn the_superseded_shares_lock_no_other_table_when_created() {
+    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    let parents: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_constraint \
+         WHERE contype = 'f' AND conrelid = 'credits.superseded_purchase_shares'::regclass",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(parents, 0);
+}
+
+/// A credit of 30.6 MANA, all used in block 1,500, before a retry raised its
+/// share from 20.4 to all of it. The log comes without its time, and is read
+/// by this pass or `stored` by an earlier one. Returns the credit, its index
+/// and the chain.
+async fn untimed_use(
+    pool: &PgPool,
+    stored: bool,
+) -> (String, super::usage::UsageIndex, SharedChain) {
+    let wallet = scratch_wallet().address;
+    seed_wallet(pool, &wallet, "0", "200").await;
+    let pledge = pledge_with_headroom(pool, &wallet, Some(SIGNED_WITH_HEADROOM)).await;
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let used = 306 * 10u128.pow(17);
+    let log = credit_used_log(&contract, 1_500, 0, &wallet, &pledge, used, used);
+    let (index, chain) = stub_index(pool, 137, &contract, vec![log]).await;
+    let mined = {
+        let mut chain = chain.lock().unwrap();
+        chain.untimed = true;
+        chrono::DateTime::from_timestamp(chain.t_base + 2 * 1_500, 0).unwrap()
+    };
+    sqlx::query("INSERT INTO credits.superseded_purchase_shares (authorization_id, purchase_wei, superseded_at) VALUES ($1, $2::numeric, $3)")
+        .bind(&pledge)
+        .bind(BUFFERED_SHARE)
+        .bind((mined + chrono::Duration::seconds(1)).naive_utc())
+        .execute(pool)
+        .await
+        .unwrap();
+    if stored {
+        used_at(pool, &contract, 1_500, &wallet, &pledge, used).await;
+    }
+    (pledge, index, chain)
+}
+
+/// What a use pays can depend on its time, so a log that comes without one
+/// gets its block's before it is stored, or before it settles when an earlier
+/// pass stored it. Without that block the pass fails and the use is not
+/// priced. 10.2 MANA above the share of its time are 3.06 USD, 31 credits.
+#[tokio::test]
+async fn a_log_without_a_time_gets_the_one_of_its_block_before_it_settles() {
+    for stored in [false, true] {
+        let Some(db) = OwnDatabase::create("usage_untimed").await else {
+            return;
+        };
+        let (pledge, index, chain) = untimed_use(&db.pool, stored).await;
+        let logs = async || -> (i64, i64) {
+            sqlx::query_as("SELECT count(*), count(block_time) FROM credits.usages")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap()
+        };
+        chain.lock().unwrap().no_blocks = true;
+        index.run_pass(None, true).await.unwrap_err();
+        assert_eq!(logs().await, (i64::from(stored), 0));
+        assert!(settled_rows(&db.pool, &pledge).await.is_empty());
+
+        chain.lock().unwrap().no_blocks = false;
+        let out = index.run_pass(None, true).await.unwrap();
+        assert!(out.published && out.consumed == 1, "{out:?}");
+        assert_eq!(logs().await, (1, 1));
+        let [(_, debited, unpaid)] = &settled_rows(&db.pool, &pledge).await[..] else {
+            panic!("one settlement");
+        };
+        assert_eq!((debited.parse::<f64>(), unpaid), (Ok(91.0), &None));
+        db.drop().await;
+    }
+}
+
+/// [`untimed_use`] stored, and the operator's reconcile over it: a wallet
+/// whose balance has no ledger row stands beside it.
+async fn untimed_reconcile(pool: &PgPool) -> (String, SharedState, SharedChain) {
+    let (pledge, index, chain) = untimed_use(pool, true).await;
+    let contract = index.settings.contract.clone().unwrap();
+    folded_through_block_1000(pool, &contract).await;
+    sqlx::query("UPDATE credits.usage_index_cursor SET last_block = 1990")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO credits.wallets (address, available) VALUES ($1, 1)")
+        .bind(scratch_wallet().address)
+        .execute(pool)
+        .await
+        .unwrap();
+    let mut settings = Settings::parse(RawSettings {
+        writes_enabled: true,
+        admin_token: Some("s3cret".into()),
+        ..RawSettings::default()
+    })
+    .unwrap();
+    settings.usage = index.settings.clone();
+    let state = State::with_sources(
+        pool.clone(),
+        Outbound::for_tests(),
+        settings,
+        Arc::new(super::tests::FakeMarket::default()),
+        None,
+    );
+    (pledge, Arc::new(state), chain)
+}
+
+async fn reconcile(state: &SharedState) -> Value {
+    let bearer = (
+        "authorization".parse::<axum::http::HeaderName>().unwrap(),
+        "Bearer s3cret".parse().unwrap(),
+    );
+    let (status, _, report) = send(
+        &app(state.clone()),
+        "GET",
+        "/credits/admin/reconcile",
+        HeaderMap::from_iter([bearer]),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    report
+}
+
+/// The reconcile settles what it finds too, so it reads the missing times.
+#[tokio::test]
+async fn the_reconcile_reads_the_time_of_a_use_stored_without_one() {
+    let Some(db) = OwnDatabase::create("usage_untimed_report").await else {
+        return;
+    };
+    let (pledge, state, _chain) = untimed_reconcile(&db.pool).await;
+    let report = reconcile(&state).await;
+    assert_eq!(
+        report["creditUsagesReconciled"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(report["creditUsageError"], json!(null), "{report}");
+    let [(_, debited, _)] = &settled_rows(&db.pool, &pledge).await[..] else {
+        panic!("one settlement");
+    };
+    assert_eq!(debited.parse::<f64>(), Ok(91.0));
+    db.drop().await;
+}
+
+/// When that time cannot be read, or the endpoint serves another chain, whose
+/// time is not the use's, the report says so beside the ledger's checks. It
+/// settles nothing, and the next one does.
+#[tokio::test]
+async fn a_reconcile_without_the_time_of_a_use_reports_why_and_settles_nothing() {
+    for (chain_id, no_blocks, why) in [(137, true, "returned null"), (1, false, "serves chain 1")] {
+        let Some(db) = OwnDatabase::create("usage_untimed_refused").await else {
+            return;
+        };
+        let (pledge, state, chain) = untimed_reconcile(&db.pool).await;
+        let answers = |id, missing| {
+            let mut chain = chain.lock().unwrap();
+            (chain.chain_id, chain.no_blocks) = (id, missing);
+        };
+        answers(chain_id, no_blocks);
+        let report = reconcile(&state).await;
+        let error = report["creditUsageError"].as_str().unwrap_or_default();
+        assert!(error.contains(why), "{report}");
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(
+            report["ledgerBalanceMismatches"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(report["creditUsagesReconciled"], json!([]), "{report}");
+        assert!(settled_rows(&db.pool, &pledge).await.is_empty());
+        let timed: i64 = sqlx::query_scalar("SELECT count(block_time) FROM credits.usages")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(timed, 0);
+
+        answers(137, false);
+        reconcile(&state).await;
+        let [(_, debited, _)] = &settled_rows(&db.pool, &pledge).await[..] else {
+            panic!("one settlement");
+        };
+        assert_eq!(debited.parse::<f64>(), Ok(91.0));
+        db.drop().await;
+    }
+}
+
+/// The endpoint's chain is asked in every pass, not once per process.
+#[tokio::test]
+async fn an_endpoint_that_changes_chain_is_refused_by_a_running_index() {
+    let Some(db) = OwnDatabase::create("usage_chain").await else {
+        return;
+    };
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let (index, chain) = stub_index(&db.pool, 137, &contract, Vec::new()).await;
+    assert!(index.run_pass(None, true).await.unwrap().published);
+    {
+        let mut chain = chain.lock().unwrap();
+        (chain.chain_id, chain.finalized, chain.head) = (1, 2_990, 3_000);
+    }
+    let refused = index.run_pass(None, true).await.map_err(|e| e.to_string());
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.contains("serves chain 1")),
+        "{refused:?}"
+    );
+    let cursor = super::usage::cursor(&db.pool, 137).await.unwrap().unwrap();
+    assert_eq!(cursor.last_block, 1_990);
+    db.drop().await;
 }
 
 /// `log` in transaction `tx`.
@@ -3155,7 +3475,7 @@ async fn the_tick_keeps_a_route_the_index_has_not_read_past() {
     );
 
     // A cursor of another manager speaks for nothing here: nothing is purged.
-    sqlx::query("UPDATE credits.usage_index_cursor SET contract = '0x00000000000000000000000000000000000000ff', folded_block_time = timezone('UTC', now())")
+    sqlx::query("UPDATE credits.usage_index_cursor SET contract = '0x00000000000000000000000000000000000000ff', closed_block_time = timezone('UTC', now())")
         .execute(&pool)
         .await
         .unwrap();
@@ -3167,7 +3487,7 @@ async fn the_tick_keeps_a_route_the_index_has_not_read_past() {
     );
 
     // Once its own index has read past it, the route goes.
-    sqlx::query("UPDATE credits.usage_index_cursor SET contract = $1, folded_block_time = timezone('UTC', now())")
+    sqlx::query("UPDATE credits.usage_index_cursor SET contract = $1, closed_block_time = timezone('UTC', now())")
         .bind(&contract)
         .execute(&pool)
         .await

@@ -8240,8 +8240,9 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
   - `submitted_unconsumed`, keyed by salt: a pledge it expires that has a
     `submitted_tx_hash` and no `credits.usages` row (`usages_salt_idx`), unless
     another pledge of the same wallet with that hash was consumed. The sweep
-    expires a pledge only once the CreditUsed index has folded past its
-    expiry (`usage::expiry_bound_sql`), and none on a node without the index;
+    expires a pledge only once the CreditUsed index has folded 128 blocks past
+    its expiry (`usage::expiry_bound_sql`, `closed_block_time`), since each
+    pass reads those blocks again and can still find a use there, and none on a node without the index;
     a NAME credit whose signature was never handed out (`signature_withheld`)
     is released at its expiry by the clock and raises neither alert ("Credits
     NAME route workload");
@@ -9134,13 +9135,15 @@ is answered again at its own `amount_wei`, so a MANA rate that moved between
 the two requests neither re-prices the fee nor asks the wallet for more than
 it already holds; its `purchase_wei` is raised to this call's share when that
 is higher, never above its `amount_wei`, and stays NULL on a row that has
-none ("Credits purchase share and headroom settlement"). A rate that moved far enough for the pledge to carry less
+none ("Credits purchase share and headroom settlement"). The same statement
+keeps the share it replaces in `credits.superseded_purchase_shares`. A rate that moved far enough for the pledge to carry less
 than the call pulls fails that comparison, so the relay never sends a credit
 the chain would reject. Its `request_digest` is then set to this call's hash:
 the second writer of that column, and the only one that writes it outside the
 insert. Only a request with no pledge of its own reaches that rebinding, so a
 late duplicate cannot send the relay back to the call it carries. A pledge
-whose `submitted_tx_hash` is set is left exactly as it is, neither rebound
+whose `submitted_tx_hash` is set, or that has a `credits.usages` row
+(`usages_salt_idx`), is left exactly as it is, neither rebound
 nor given up: the request is refused instead, so one draft never holds a
 second credit while the first can still be spent. One that no longer fits is
 `retired` there and a fresh pledge reserved; the retired row stays in the
@@ -9170,6 +9173,13 @@ only after every refusal (the builder's publisher grant and fee, the issuance
 gate, the balance and the live bound) and before either signature. It settles
 when the CreditUsed index reads the credit's use, expires or is released by
 the sweep, and is listed in the wallet's purchases, as any authorization.
+Step `0157_credits_closed_block_time` adds the column of the sweep's bound,
+NULL until the next published fold: no pledge expires before it. The object
+pass creates `credits.superseded_purchase_shares`, empty. A build that knows
+neither keeps working: it raises the share without a record, its folds settle a
+use mined before a raise at the raised share, for good, and they leave the bound
+where it was. When it starts a replay the bound stays too, and
+counts for nothing until a fold is published again.
 Step `0099_credits_publication_fee_line` widens the two `CHECK`s of an applied
 database; it changes no row.
 
@@ -9192,7 +9202,20 @@ Facts and their writers:
   price, a USD-pegged group at its marketplace's feed); a Credits part's whole
   value. Never above `amount_wei`. A publication pledge taken for a later call
   is the one update: raised to that call's share ("Credits publication fee
-  workload"). The settlement therefore reads no setting, and a change of
+  workload"). `credits.superseded_purchase_shares` then keeps the share it had
+  and the time of the raise, one row per raise. A use whose `block_time` is
+  before that time settles at the share it had then, so a retry never pays for
+  headroom already spent. An endpoint can leave a log's time out: the index
+  then reads the block's header before it stores the use, and a pass that
+  cannot read it stores nothing. A use stored without a time gets it before it
+  settles, when its credit has a row here; each pass and the reconcile look
+  for those from this table through `usages_salt_idx`, and check the endpoint's
+  chain before they read a header. A reconcile that cannot read one settles
+  nothing and reports why (`creditUsageError`). Each settlement reads
+  the table by its primary key. Only a publication signed with headroom writes
+  it. It has no foreign key, whose creation would lock `authorizations` behind
+  the index cursor, against the expiry sweep's order; no authorization is
+  deleted. The settlement therefore reads no setting, and a change of
   `CREDITS_CAP_HEADROOM_PCT` or `CREDITS_ORACLE_BUFFER_BPS` moves no credit
   already signed.
 - `credits.usage_settlements.unpaid_credits`: on a credit's first settlement,
@@ -9375,7 +9398,7 @@ reads the recorded kind and moves nothing.
 The maintenance tick purges rows a day past `expires_at`, oldest first, in
 batches of up to 5,000, by `name_routes_expires_idx`, and only
 those whose expiry the CreditUsed index of their chain and manager has folded
-past (`expires_at < LEAST(now - 1 day, folded_block_time)`, the credits'
+past (`expires_at < LEAST(now - 1 day, closed_block_time)`, the credits'
 expiry bound, `usage::fold_bound_sql`): an upper limit on the same index range
 scan, so the tick's work stays bounded. With no index on the node, or one of
 another manager, nothing is purged. So an execution is always indexed while its

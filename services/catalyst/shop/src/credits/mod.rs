@@ -1231,6 +1231,14 @@ impl State {
         let Some(cursor) = usage::cursor(&self.credits.pool, settings.chain_id).await? else {
             return Ok(report);
         };
+        if let Err(e) = self.usage.time_stored_usages(contract, None).await {
+            // The fold would settle that use at its raised share, for good.
+            let error = settlement::redact(&format!("{e:#}"));
+            tracing::error!(%error, "RECONCILE ALERT: the time of a use stored without one could not be read, so no CreditUsed event was settled");
+            report.ok = false;
+            report.credit_usage_error = Some(error);
+            return Ok(report);
+        }
         let diffs = usage::fold(
             &self.credits,
             settings.chain_id,

@@ -867,7 +867,8 @@ CREATE INDEX fulfillment_outbox_external_ref_idx ON credits.fulfillment_outbox (
 -- the cap headroom), `amount_wei` the signed value, `purchase_wei` the part
 -- of it that is the purchase's (the value without the cap headroom, and no
 -- less than the need the credit was signed for plus the buffer; never above
--- `amount_wei`): what a first use consumes above it is debited on top of the
+-- `amount_wei`; a retried publication can raise it,
+-- `superseded_purchase_shares`): what a first use consumes above it is debited on top of the
 -- charge (`usage_settlements`). NULL on a row signed before the column or by
 -- a build that does not write it, whose first use settles at the charge
 -- alone. `contract` the
@@ -878,7 +879,7 @@ CREATE INDEX fulfillment_outbox_external_ref_idx ON credits.fulfillment_outbox (
 -- balance while it is `authorized` or `retired` (the buyer cancelled it,
 -- which is not proof the signed credit became unspendable); the sweep moves
 -- both to `released`/`expired` only once the CreditUsed index has read the
--- chain past the expiry (`usage_index_cursor.folded_block_time`), and the
+-- chain past the expiry (`usage_index_cursor.closed_block_time`), and the
 -- settlement pass moves any of them to `consumed` when a CreditUsed log
 -- names the salt, however late. `submitted_tx_hash` is the transaction the
 -- client reported submitting the credit in: a fact about an attempt, never
@@ -936,6 +937,19 @@ CREATE INDEX authorizations_address_status_expiry_idx ON credits.authorizations 
 CREATE INDEX authorizations_expiry_idx ON credits.authorizations (expires_at) WHERE status IN ('authorized', 'retired');
 -- The purchases history: the buyer's groups newest first, keyset on (created_at, id).
 CREATE INDEX authorizations_address_created_idx ON credits.authorizations (address, created_at DESC, id);
+
+-- The purchase shares a credit had before a retry of its publication raised
+-- `authorizations.purchase_wei`, each with the time of the raise: a use mined
+-- before it settles at the share of its time (src/credits/settlement.rs). No
+-- foreign key: creating one locks `authorizations` while the object pass
+-- already holds the usage cursor, and the expiry sweep takes the two in the
+-- other order. An authorization is never deleted.
+CREATE TABLE credits.superseded_purchase_shares (
+    authorization_id text NOT NULL,
+    purchase_wei numeric(78,0) NOT NULL,
+    superseded_at timestamp without time zone NOT NULL,
+    CONSTRAINT superseded_purchase_shares_pkey PRIMARY KEY (authorization_id, purchase_wei)
+);
 
 -- The lines of one credit, in request order: what each line bought (the
 -- payment rule's derivation: `sale_kind`/`asset_kind` are what
@@ -1261,7 +1275,8 @@ CREATE INDEX admin_audit_actor_idx ON ops.admin_audit (actor, at DESC);
 -- value, uint256 expiresAt, bytes32 salt) _credit, uint256 _value)` logs,
 -- read with eth_getLogs over the collections chain (RPC_ENDPOINT_POLYGON)
 -- up to its finalized block, one row per log. Chain facts, append-only:
--- a log is never updated, and a replay re-inserts the same key.
+-- a replay re-inserts the same key, and a log is updated only to give a
+-- `block_time` to one stored without it.
 CREATE TABLE credits.usages (
     chain_id bigint NOT NULL,
     block_number bigint NOT NULL,
@@ -1293,9 +1308,10 @@ CREATE INDEX usages_salt_idx ON credits.usages (salt);
 -- The indexer's durable progress, one row per chain: `last_block` is what
 -- the log holds (advanced in the transaction that inserts a range's rows),
 -- `folded_block` the block the last published fold covered, with
--- `folded_block_time` its chain time (the bound of the authorization expiry
--- sweep: a pledge is expired only once the index has read past its
--- expiry) and `folded_at` the wall clock of that publish (readers trust
+-- `folded_block_time` its chain time, `closed_block_time` the chain time of
+-- the newest block that no later pass reads again, 128 blocks behind the
+-- fold (while a fold stands, the bound of the authorization expiry sweep: a
+-- pledge is expired only once no use of it can still be found), and `folded_at` the wall clock of that publish (readers trust
 -- the index while it is at most 10 minutes old, also while a later pass has
 -- read past `folded_block`: a purchase not settled yet keeps its pledge held).
 -- `contract` refuses a node reconfigured to another manager without a
@@ -1306,6 +1322,7 @@ CREATE TABLE credits.usage_index_cursor (
     last_block bigint NOT NULL,
     folded_block bigint,
     folded_block_time timestamp without time zone,
+    closed_block_time timestamp without time zone,
     folded_at timestamp without time zone,
     full_replay_started boolean NOT NULL DEFAULT false,
     handover_block bigint,

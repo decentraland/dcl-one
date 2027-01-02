@@ -496,7 +496,7 @@ impl ChainGate {
     }
 }
 
-fn redact(message: &str) -> String {
+pub(super) fn redact(message: &str) -> String {
     let mut out = String::new();
     for word in message.split_whitespace() {
         if !out.is_empty() {
@@ -730,16 +730,14 @@ pub fn remainder_credits(
         u8::try_from(oracle_decimals?).ok()?,
     )?;
     let value = ManaWei::new(U256::from_str_radix(value_wei, 10).ok()?);
-    Some(match value.usd_cents_ceil(rate)?.charge_for_quote() {
-        Some(charge) => charge.credits_ceil(),
-        None => i64::from(!value.is_zero()),
-    })
+    let credits = value.usd_cents_ceil(rate)?.credits_ceil();
+    Some(credits.max(i64::from(!value.is_zero())))
 }
 
 /// Whole credits a credit's first use costs on top of its purchase's charge:
 /// the part of `value_wei` above `purchase_wei`, the purchase's share of the
-/// signed `amount_wei` as stored when the credit was signed
-/// (`CreditSizing::purchase_share`), priced as [`remainder_credits`] prices a
+/// signed `amount_wei` when the credit was used
+/// (`CreditSizing::purchase_share`, [`SHARE_AT_USE_SQL`]), priced as [`remainder_credits`] prices a
 /// later use, so headroom costs the same in whichever log it is spent. The
 /// consumption counts up to `amount_wei`, so a credit signed without headroom
 /// (its share is its whole value) adds nothing whatever the log says. A row
@@ -766,6 +764,15 @@ pub fn first_use_excess_credits(
     }
     remainder_credits(&excess.to_string(), oracle_rate, oracle_decimals)
 }
+
+/// The purchase's share of the authorization `a` at the time of its use `u`: a
+/// retry of the purchase can raise the share, and a use mined before that keeps
+/// the one it had. A use without a time takes the current one: the index gives
+/// every use whose share was raised its time first
+/// (`UsageIndex::time_stored_usages`).
+const SHARE_AT_USE_SQL: &str = "COALESCE((SELECT raised.purchase_wei FROM credits.superseded_purchase_shares raised \
+      WHERE raised.authorization_id = a.id AND raised.superseded_at > u.block_time \
+      ORDER BY raised.superseded_at LIMIT 1), a.purchase_wei)::text";
 
 /// The ledger key of the headroom a first use consumed, beside its
 /// purchase's (`tx_ref`, `credit-used:<salt>`).
@@ -1081,7 +1088,7 @@ impl Credits {
         .execute(&mut *tx)
         .await?;
         let row = sqlx::query(
-            "SELECT address, usd_cents, amount_wei::text AS amount_wei, purchase_wei::text AS purchase_wei, oracle_rate::text AS oracle_rate, oracle_decimals, credit_hash, status, trade_id \
+            "SELECT address, usd_cents, amount_wei::text AS amount_wei, oracle_rate::text AS oracle_rate, oracle_decimals, credit_hash, status, trade_id \
              FROM credits.authorizations WHERE id = $1 FOR UPDATE",
         )
         .bind(&c.salt)
@@ -1090,7 +1097,6 @@ impl Credits {
         let address: String = row.get("address");
         let usd_cents: i64 = row.get("usd_cents");
         let amount_wei: String = row.get("amount_wei");
-        let purchase_wei: Option<String> = row.get("purchase_wei");
         let oracle_rate: Option<String> = row.get("oracle_rate");
         let oracle_decimals: Option<i16> = row.get("oracle_decimals");
         let credit_hash: Option<String> = row.get("credit_hash");
@@ -1152,19 +1158,34 @@ impl Credits {
                 kind: DEFERRED.to_string(),
             });
         }
-        // The credit's first settled use: whether it comes after this log
-        // (the index can find an earlier use late), and what it consumed.
-        let settled: Option<(bool, Option<String>)> = sqlx::query_as(
-            "SELECT (s.block_number, s.log_index) > ($2, $3), u.value_wei::text \
-             FROM credits.usage_settlements s \
-             LEFT JOIN credits.usages u USING (chain_id, block_number, log_index) \
-             WHERE s.authorization_id = $1 ORDER BY s.block_number, s.log_index LIMIT 1",
-        )
+        let share: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT {SHARE_AT_USE_SQL} FROM credits.authorizations a \
+             LEFT JOIN credits.usages u ON (u.chain_id, u.block_number, u.log_index) = ($2, $3, $4) \
+             WHERE a.id = $1"
+        )))
         .bind(&c.salt)
+        .bind(chain_id)
         .bind(c.block_number)
         .bind(c.log_index)
-        .fetch_optional(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
+        // The credit's first settled use: whether it comes after this log
+        // (the index can find an earlier use late), what it consumed, and the
+        // share it was settled at.
+        let settled: Option<(bool, Option<String>, Option<String>)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT (s.block_number, s.log_index) > ($2, $3), u.value_wei::text, {SHARE_AT_USE_SQL} \
+                 FROM credits.usage_settlements s \
+                 JOIN credits.authorizations a ON a.id = s.authorization_id \
+                 LEFT JOIN credits.usages u \
+                   ON (u.chain_id, u.block_number, u.log_index) = (s.chain_id, s.block_number, s.log_index) \
+                 WHERE s.authorization_id = $1 ORDER BY s.block_number, s.log_index LIMIT 1"
+            )))
+            .bind(&c.salt)
+            .bind(c.block_number)
+            .bind(c.log_index)
+            .fetch_optional(&mut *tx)
+            .await?;
         let line_rows = sqlx::query(
             "SELECT position, charged_cents, trade_id, sale_kind, registered_name FROM credits.authorization_lines \
              WHERE authorization_id = $1 ORDER BY position",
@@ -1189,11 +1210,11 @@ impl Credits {
             tracing::warn!(credit = %c.salt, %address, sender = %c.sender, "credits-settlement: a credit this node signed for one wallet was used by another; debiting the signer's wallet");
         }
         // The headroom a first use consumed is a debit of its own, after the charge.
-        let excess = |value: &str| {
+        let excess = |value: &str, share: Option<&str>| {
             first_use_excess_credits(
                 value,
                 &amount_wei,
-                purchase_wei.as_deref(),
+                share,
                 oracle_rate.as_deref(),
                 oracle_decimals,
             )
@@ -1201,10 +1222,10 @@ impl Credits {
         let remainder =
             |value: &str| remainder_credits(value, oracle_rate.as_deref(), oracle_decimals);
         let (paid_as, credits, headroom) = if settled.is_none() {
-            let headroom = match excess(&c.value_wei) {
+            let headroom = match excess(&c.value_wei, share.as_deref()) {
                 Some(credits) => credits,
                 None => {
-                    tracing::error!(credit = %c.salt, value = %c.value_wei, signed = %amount_wei, purchase = ?purchase_wei, "credits-settlement: a first use consumed more than its purchase's share and it cannot be priced (no oracle rate, or a value out of range); the charge alone is debited");
+                    tracing::error!(credit = %c.salt, value = %c.value_wei, signed = %amount_wei, purchase = ?share, "credits-settlement: a first use consumed more than its purchase's share and it cannot be priced (no oracle rate, or a value out of range); the charge alone is debited");
                     0
                 }
             };
@@ -1218,9 +1239,9 @@ impl Credits {
                 // The later use paid as the purchase. It owes its price as a
                 // remainder, less the headroom it was debited, and this one
                 // its own headroom.
-                Some((true, Some(later))) => excess(&c.value_wei)
+                Some((true, Some(later), later_share)) => excess(&c.value_wei, share.as_deref())
                     .zip(remainder(later))
-                    .zip(excess(later))
+                    .zip(excess(later, later_share.as_deref()))
                     .map(|((own, rest), counted)| own + rest - counted),
                 _ => remainder(&c.value_wei),
             };
@@ -2470,6 +2491,19 @@ mod tests {
             Some(1),
             "any positive remainder costs a credit"
         );
+        // The largest amounts of cents an `i64` holds, at one dollar per MANA.
+        for (cents, credits) in [
+            ("9223372036854775800", 922_337_203_685_477_580),
+            ("9223372036854775801", 922_337_203_685_477_581),
+            ("9223372036854775807", 922_337_203_685_477_581),
+        ] {
+            let value = format!("{cents}{}", "0".repeat(16));
+            assert_eq!(
+                remainder_credits(&value, Some("1000000000000000000"), Some(18)),
+                Some(credits),
+                "{cents}"
+            );
+        }
         assert_eq!(remainder_credits("3000000000000000000", None, None), None);
         assert_eq!(remainder_credits("x", Some("1"), Some(18)), None);
     }
