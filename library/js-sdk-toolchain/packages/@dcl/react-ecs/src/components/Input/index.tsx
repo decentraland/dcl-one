@@ -7,10 +7,11 @@ import type { UiInputProps } from './types'
 import { getTextAlign, getFont, getFontSize } from '../Label/utils'
 
 function parseUiInput(props: Partial<UiInputProps>): PBUiInput {
-  const { textAlign, font, fontSize, ...otherProps } = props
+  // Always written, so an `undefined` placeholder has to become the default: it cannot be encoded
+  const { textAlign, font, fontSize, placeholder = '', ...otherProps } = props
   return {
     disabled: false,
-    placeholder: '',
+    placeholder,
     ...otherProps,
     ...getTextAlign(textAlign),
     ...getFont(font),

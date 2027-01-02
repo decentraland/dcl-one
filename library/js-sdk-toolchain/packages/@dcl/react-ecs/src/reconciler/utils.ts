@@ -83,16 +83,14 @@ const entityComponent: EntityComponents = {
 export const componentKeys: (keyof EntityComponents)[] = Object.keys(entityComponent) as (keyof EntityComponents)[]
 
 export function isEqual<T = unknown>(val1: T, val2: T): boolean {
-  if (!val1 && !val2) {
-    return true
-  }
-
-  if (!val1 || !val2) {
-    return val1 === val2
-  }
-
   if (val1 === val2) {
     return true
+  }
+
+  // `0`, `''` and `false` are values, and not the same as no value: an `opacity` of 0 hides an
+  // element and an unset one does not. Only NaN is the same as itself without being `===`.
+  if (!val1 || !val2) {
+    return val1 !== val1 && val2 !== val2
   }
 
   if (typeof val1 !== typeof val2) {

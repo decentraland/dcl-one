@@ -102,12 +102,17 @@ export function parseUiTransform(props: UiTransformProps = {}): PBUiTransform {
     borderRadius,
     borderWidth,
     borderColor,
+    // Always written, so `undefined` has to become the default: it would be encoded as NaN
+    flexGrow = defaultUiTransform.flexGrow,
+    flexBasis = defaultUiTransform.flexBasis,
     ...otherProps
   } = props
 
   return {
     ...defaultUiTransform,
     ...otherProps,
+    flexGrow,
+    flexBasis,
     ...parsePosition(props.position, 'position'),
     ...parsePosition(props.margin, 'margin'),
     ...parsePosition(props.padding, 'padding'),
