@@ -129,8 +129,9 @@ export function FieldLabel({ text }: { text: string }) {
   );
 }
 
-// A one-line text input. The Bevy explorer draws an input's text at the top left of the input's
-// box, so the box is one line high and this frame centres it.
+// A one-line text input. The Input itself is the whole 40 px box: on the Unity explorer an Input
+// only one line high showed no typed text or placeholder, and both explorers centre a
+// middle-left input's text vertically.
 export function TextField({
   value,
   placeholder,
@@ -145,31 +146,24 @@ export function TextField({
   uiTransform?: UiTransformProps;
 }) {
   return (
-    <UiEntity
+    <Input
+      onChange={onChange}
+      value={value}
+      fontSize={TYPE.body}
+      textAlign="middle-left"
+      placeholder={placeholder}
+      placeholderColor={COLORS.inputPlaceholder}
+      color={COLORS.inputText}
+      uiBackground={{ color: COLORS.inputBackground }}
       uiTransform={{
         height: 40,
-        flexDirection: 'row',
-        alignItems: 'center',
         borderRadius: RADIUS.md,
         borderWidth: 1,
         borderColor: invalid ? COLORS.danger : COLORS.inputBorder,
         padding: { left: SPACING.xl, right: SPACING.xl },
         ...uiTransform,
       }}
-      uiBackground={{ color: COLORS.inputBackground }}
-    >
-      <Input
-        onChange={onChange}
-        value={value}
-        fontSize={TYPE.body}
-        textAlign="middle-left"
-        placeholder={placeholder}
-        placeholderColor={COLORS.inputPlaceholder}
-        color={COLORS.inputText}
-        uiBackground={{ color: COLORS.transparent }}
-        uiTransform={{ width: '100%', height: TYPE.body * 1.5 }}
-      />
-    </UiEntity>
+    />
   );
 }
 
