@@ -638,6 +638,8 @@ struct Candidate {
     address: String,
     status: String,
     usd_cents: i64,
+    /// Whether its alert is queued ([`Credits::tell_unpaid`]).
+    told: bool,
 }
 
 /// A log's `(block, log index)`.
@@ -648,12 +650,15 @@ pub type LogKey = (i64, i32);
 fn candidates_sql(filter: &str) -> String {
     format!(
         "SELECT u.block_number, u.log_index, u.salt, u.sender, u.value_wei::text AS value_wei, u.tx_hash, \
-                a.address, a.status, a.usd_cents \
+                a.address, a.status, a.usd_cents, \
+                EXISTS (SELECT 1 FROM credits.alerts t WHERE t.kind = '{told}' \
+                        AND t.dedupe_key = concat_ws(':', u.chain_id, u.block_number, u.log_index)) AS told \
          FROM credits.usages u \
          JOIN credits.authorizations a ON a.id = u.salt \
          LEFT JOIN credits.usage_settlements s ON s.chain_id = u.chain_id AND s.block_number = u.block_number AND s.log_index = u.log_index \
          WHERE u.chain_id = $1 AND u.contract = $2 AND s.chain_id IS NULL AND {filter} \
-         ORDER BY u.block_number, u.log_index"
+         ORDER BY u.block_number, u.log_index",
+        told = alerts::UNPAID_CONSUMPTION
     )
 }
 
@@ -731,10 +736,9 @@ pub async fn settle_fenced(
         credits,
         chain_id,
         contract,
-        owed: fold.owed,
         fence,
         short: HashSet::new(),
-        unsettled: HashSet::new(),
+        used: HashSet::new(),
     };
     let below = fold.owed.partition_point(|(block, _)| *block <= fold.since);
     let owed_sql = candidates_sql(
@@ -789,13 +793,11 @@ struct Pass<'a> {
     credits: &'a Credits,
     chain_id: i64,
     contract: &'a str,
-    /// [`Fold::owed`].
-    owed: &'a [LogKey],
     fence: Option<&'a crate::jobs::Fence>,
     /// The wallets whose balance refused a debit.
     short: HashSet<String>,
-    /// The credits with an unsettled log.
-    unsettled: HashSet<String>,
+    /// The credits with an earlier log in this fold, settled or not.
+    used: HashSet<String>,
 }
 
 impl Pass<'_> {
@@ -815,6 +817,7 @@ impl Pass<'_> {
                 address: row.get("address"),
                 status: row.get("status"),
                 usd_cents: row.get("usd_cents"),
+                told: row.get("told"),
             };
             let diff = if self.short.contains(&c.address) {
                 self.wait(&c).await
@@ -831,24 +834,19 @@ impl Pass<'_> {
             };
             if !diff.consumed {
                 out.unsettled.push((c.block_number, c.log_index));
-                self.unsettled.insert(c.salt);
             }
+            self.used.insert(c.salt);
             out.diffs.push(diff);
         }
         Ok(())
     }
 
     /// Leaves `c` behind the debit its wallet's balance refused. The first use
-    /// of a credit is told to the operator when it is found, as a refused one
-    /// is; a later use when its own debit is refused.
+    /// of a credit is told to the operator once, by the first pass that can
+    /// queue it; a later use when its own debit is refused.
     async fn wait(&self, c: &Candidate) -> CreditUsageDiff {
-        let first_use = c.status != "consumed" && !self.unsettled.contains(&c.salt);
-        if first_use
-            && self
-                .owed
-                .binary_search(&(c.block_number, c.log_index))
-                .is_err()
-        {
+        let first_use = c.status != "consumed" && !self.used.contains(&c.salt);
+        if first_use && !c.told {
             self.credits
                 .tell_unpaid(
                     self.chain_id,

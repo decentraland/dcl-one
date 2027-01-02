@@ -157,10 +157,13 @@ impl Spendable {
     }
 
     /// What the wallet has to add before the debits of its used credits can
-    /// all be made, `unused_cents` of its holds being for credits not used yet.
+    /// all be made, `unused_cents` of its holds being for credits not used
+    /// yet: a debit beyond a hold leaves those covered, one of a held price
+    /// does not.
     pub fn lacking_cents(self, unused_cents: i64) -> i64 {
+        let passed_over = if self.owed_cents > 0 { 0 } else { unused_cents };
         self.owed_cents
-            .saturating_add(self.held_cents - unused_cents)
+            .saturating_add(self.held_cents - passed_over)
             .saturating_sub(self.balance_cents)
             .max(0)
     }

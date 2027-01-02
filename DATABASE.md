@@ -8200,8 +8200,8 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
     `amount_wei`, one aggregate over `usage_settlements_authorization_idx`;
   - `unpaid_consumption`, keyed by `chain:block:log`: a used credit its wallet
     cannot cover, or the first use of one that waits behind such a debit of its
-    wallet, written in its own statement once per log: the fold's retries add
-    nothing. The first use of a credit that still
+    wallet, written in its own statement once per log: the fold's retries write
+    it only when that failed. The first use of a credit that still
     held its price is measured against the balance alone, any other debit
     against the balance net of live pledges; keyed by
     `chain:block:log:headroom` (payload `headroom: true`): a purchase that
@@ -9187,7 +9187,8 @@ after its logs: once one is refused, the later ones of that wallet, whatever
 their credit, wait for the next pass. So a later, smaller debt the balance
 would cover waits too, a wallet in debt costs a pass one refused transaction,
 and every other wallet settles in the same pass. A first use that waits queues
-its `unpaid_consumption` alert when it is found.
+its `unpaid_consumption` alert when it is found, or in the next pass that can
+write it.
 
 Each pass of the index retries the logs still owed. The process remembers their
 keys and reads them by primary key, then the logs of the last 128 blocks and
@@ -9195,7 +9196,7 @@ the new ones. What it remembers is valid for one lease: its first pass after
 taking the lease reads the log from the start. So does the pass after one that
 ended more than 128 blocks below the published fold (an endpoint far behind),
 which may have missed a debt. With no debt a pass reads the last 128 blocks
-(0.2 ms); each 200 owed logs add 3 ms and 2,200 buffers, however old they are;
+(0.2 ms); each 200 owed logs add 3 ms and 3,000 buffers, however old they are;
 the read from the start takes 1.05 s and 627,000 buffers for 400,000 logs, half
 of them this node's (PostgreSQL 18, one core).
 
@@ -9216,7 +9217,8 @@ the index has not read yet is not known to be owed.
 The balance route answers `usd.held` with the live pledges no use was read for,
 which come back when they expire, and `usd.owedCredits` with what the wallet
 has to add before the debits of its used credits can all be made, absent when
-its balance covers them.
+its balance covers them. A debit beyond a live pledge has to leave the wallet's
+other pledges covered, so the amount counts those too.
 
 Readers: the purchase audit, the daily summary and the Shop activity read
 `debited_credits` and count the headroom once it is debited, in the row and the day of the purchase's `settled_at`. A daily

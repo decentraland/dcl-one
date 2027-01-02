@@ -2102,8 +2102,8 @@ async fn many_uses(
     (index, chain, debtor)
 }
 
-/// The transactions of this database so far, and the `credits` rows they wrote
-/// beside the index's cursor, rolled back or not. `pool` has one connection,
+/// The transactions of `pool`'s one connection so far, by its own count, and
+/// the `credits` rows they wrote beside the index's cursor, rolled back or not,
 /// whose counters this writes out first.
 async fn work(pool: &PgPool) -> (i64, i64) {
     sqlx::query("SELECT pg_stat_force_next_flush()")
@@ -2111,7 +2111,7 @@ async fn work(pool: &PgPool) -> (i64, i64) {
         .await
         .unwrap();
     sqlx::query_as(
-        "SELECT (SELECT xact_commit + xact_rollback FROM pg_stat_database WHERE datname = current_database()), \
+        "SELECT (SELECT split_part(virtualtransaction, '/', 2)::bigint FROM pg_locks WHERE pid = pg_backend_pid() LIMIT 1), \
                 (SELECT sum(n_tup_ins + n_tup_upd + n_tup_del)::bigint FROM pg_stat_user_tables \
                  WHERE schemaname = 'credits' AND relname <> 'usage_index_cursor')",
     )
@@ -2147,10 +2147,7 @@ async fn the_debits_behind_a_refused_one_cost_no_transaction() {
         pool.close().await;
         db.drop().await;
     }
-    assert!(
-        costs.iter().all(|cost| (cost - costs[0]).abs() < 5),
-        "{costs:?}"
-    );
+    assert!(costs.iter().all(|cost| *cost == costs[0]), "{costs:?}");
 }
 
 /// Unpaid headroom waits behind the wallet's first refusal too.
@@ -2184,7 +2181,7 @@ async fn the_unpaid_headroom_of_a_short_wallet_costs_one_transaction() {
         pool.close().await;
         db.drop().await;
     }
-    assert!((costs[1] - costs[0]).abs() < 5, "{costs:?}");
+    assert_eq!(costs[0], costs[1]);
 }
 
 /// A wallet's debits are made in log order: behind one its balance refuses,
@@ -2247,6 +2244,144 @@ async fn a_refused_debit_holds_back_its_wallet_and_no_other() {
     let out = pass_at(&index, &chain, 3_010).await;
     assert_eq!((out.consumed, out.failed, out.deferred), (2, 0, 0));
     assert!(balance_is(&pool, &debtor, "0").await);
+    db.drop().await;
+}
+
+/// A wallet of 100 credits with two signed: the first holds 60 of them, the
+/// other 10, and each MANA costs 3. `uses` are `(block, of the other, MANA)`.
+async fn two_credits(
+    pool: &PgPool,
+    uses: &[(u64, bool, u128)],
+) -> (
+    super::usage::UsageIndex,
+    SharedChain,
+    super::tests::Wallet,
+    [String; 2],
+) {
+    let wallet = scratch_wallet();
+    seed_wallet(pool, &wallet.address, "0", "100").await;
+    let first = pledge_with_headroom(pool, &wallet.address, None).await;
+    let other = salt();
+    let expiry = super::store::now() + chrono::Duration::minutes(10);
+    authorization(pool, &other, &wallet.address, 100, "authorized", expiry).await;
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let mana = 10u128.pow(18);
+    let logs = uses
+        .iter()
+        .map(|(block, of_other, spent)| {
+            let credit = if *of_other { &other } else { &first };
+            credit_used_log(
+                &contract,
+                *block,
+                0,
+                &wallet.address,
+                credit,
+                30 * mana,
+                spent * mana,
+            )
+        })
+        .collect();
+    let (index, chain) = stub_index(pool, 137, &contract, logs).await;
+    (index, chain, wallet, [first, other])
+}
+
+/// The credits whose refused or waiting debits the operator was told of.
+async fn told_unpaid(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar("SELECT payload->>'salt' FROM credits.alerts WHERE kind = $1 ORDER BY id")
+        .bind(super::alerts::UNPAID_CONSUMPTION)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// A later use that waits is not told as its credit's purchase, also when the
+/// purchase settled in the same pass.
+#[tokio::test]
+async fn a_waiting_later_use_is_not_told_as_a_purchase() {
+    let Some(db) = OwnDatabase::create("usage_waiting_alert").await else {
+        return;
+    };
+    let uses = [
+        (1_500, true, 1),
+        (1_600, false, 20),
+        (1_650, false, 15),
+        (1_700, true, 1),
+    ];
+    let (index, chain, _, [first, _]) = two_credits(&db.pool, &uses).await;
+    let out = pass_at(&index, &chain, 1_990).await;
+    assert_eq!((out.consumed, out.failed, out.deferred), (2, 1, 1));
+    assert_eq!(told_unpaid(&db.pool).await, [first]);
+    db.drop().await;
+}
+
+/// A waiting purchase whose alert could not be written is told by the next
+/// pass that can, once.
+#[tokio::test]
+async fn an_alert_that_was_not_queued_is_queued_by_a_later_pass() {
+    let Some(db) = OwnDatabase::create("usage_lost_alert").await else {
+        return;
+    };
+    let uses = [(1_500, false, 20), (1_600, false, 15), (1_700, true, 1)];
+    let (index, chain, _, [first, other]) = two_credits(&db.pool, &uses).await;
+    sqlx::query(
+        "ALTER TABLE credits.alerts ADD CONSTRAINT lost CHECK (dedupe_key <> '137:1700:0')",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let out = pass_at(&index, &chain, 1_990).await;
+    assert_eq!((out.consumed, out.failed, out.deferred), (1, 1, 1));
+    assert_eq!(told_unpaid(&db.pool).await, std::slice::from_ref(&first));
+    sqlx::query("ALTER TABLE credits.alerts DROP CONSTRAINT lost")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    for finalized in [1_991, 1_992] {
+        let out = pass_at(&index, &chain, finalized).await;
+        assert_eq!((out.consumed, out.failed, out.deferred), (0, 1, 1));
+        assert_eq!(told_unpaid(&db.pool).await, [first.clone(), other.clone()]);
+    }
+    db.drop().await;
+}
+
+/// A debit without a hold leaves the wallet's holds covered, so what the
+/// wallet is told to add counts an unused one. Adding that much is enough.
+#[tokio::test]
+async fn what_is_owed_counts_the_hold_its_debit_cannot_use() {
+    let Some(db) = OwnDatabase::create("usage_owed_beside_hold").await else {
+        return;
+    };
+    // 40 credits are left, 10 of them on hold, and the later use costs 33.
+    let uses = [(1_500, false, 20), (1_600, false, 11)];
+    let (index, chain, wallet, _) = two_credits(&db.pool, &uses).await;
+    let mut settings = Settings::parse(RawSettings::default()).unwrap();
+    settings.usage = index.settings.clone();
+    let app = app(Arc::new(State::with_sources(
+        db.pool.clone(),
+        Outbound::for_tests(),
+        settings,
+        Arc::new(super::tests::FakeMarket::default()),
+        None,
+    )));
+    let path = format!("/credits/users/{}/credits", wallet.address);
+    let shown = async || {
+        let (_, body) = call(&app, &wallet, "get", &path, &[], None).await;
+        let usd = &body["usd"];
+        [
+            &usd["balanceCents"],
+            &usd["held"]["credits"],
+            &usd["owedCredits"],
+        ]
+        .map(Value::clone)
+    };
+    let out = pass_at(&index, &chain, 1_990).await;
+    assert_eq!((out.consumed, out.failed), (1, 1));
+    assert_eq!(shown().await, [json!(0), json!(10), json!(3)]);
+
+    top_up(&db.pool, &wallet.address, "3").await;
+    let out = pass_at(&index, &chain, 1_991).await;
+    assert_eq!((out.consumed, out.failed), (1, 0));
+    assert_eq!(shown().await, [json!(0), json!(10), json!(null)]);
     db.drop().await;
 }
 

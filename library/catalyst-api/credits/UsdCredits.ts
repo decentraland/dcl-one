@@ -7,6 +7,6 @@ import type { HeldOut } from "./HeldOut";
  * floor, `held` the pledges not used yet when there are any (what the Shop's
  * credits page shows as "on hold"). `owedCredits`, this node's own field, is
  * what the wallet has to add to cover the credits it used, when its balance
- * does not.
+ * less its other pledges does not.
  */
 export type UsdCredits = { balanceCents: bigint, credits: number, held?: HeldOut, owedCredits?: number, };

@@ -275,7 +275,7 @@ pub struct CreditsTotals {
 /// floor, `held` the pledges not used yet when there are any (what the Shop's
 /// credits page shows as "on hold"). `owedCredits`, this node's own field, is
 /// what the wallet has to add to cover the credits it used, when its balance
-/// does not.
+/// less its other pledges does not.
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "credits/"))]
 pub struct UsdCredits {
