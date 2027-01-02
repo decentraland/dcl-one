@@ -1,12 +1,19 @@
 //! A run held to its parcels (`--bounds` / `?bounds=`, a LAND or an estate the web Shop shows in
-//! its scene view): the walls around the parcels and the per-frame backstop that puts back a player
-//! something took off them.
+//! its scene view): the walls around the parcels, the curtain that shows them, and the per-frame
+//! backstop that puts back a player something took off them.
 //!
 //! One wall per parcel edge that no other parcel of the set shares, standing the avatar's radius out
 //! of it (PlayerBounds::walls), so an estate of any shape is closed along its outline and open
-//! inside, and a body whose centre is on the set never touches a wall.
+//! inside, and a body whose centre is on the set never touches a wall. A curtain rises from the
+//! ground along the walls' inner faces (PlayerBounds::outline), tinted at the foot and clear at the
+//! top, so the player sees where the parcels end before walking into a wall.
 
-use bevy::prelude::*;
+use bevy::{
+    asset::RenderAssetUsages,
+    pbr::{NotShadowCaster, NotShadowReceiver},
+    prelude::*,
+    render::mesh::{Indices, PrimitiveTopology},
+};
 use common::{
     sets::PostUpdateSets,
     structs::{AvatarDynamicState, PlayerBounds, PlayerTeleported, PrimaryUser},
@@ -23,6 +30,14 @@ impl Plugin for BoundsPlugin {
     fn build(&self, app: &mut App) {
         app.add_event::<PlayerTeleported>()
             .add_systems(Startup, spawn_walls.run_if(resource_exists::<PlayerBounds>))
+            .add_systems(
+                Startup,
+                spawn_curtain.run_if(
+                    resource_exists::<PlayerBounds>
+                        .and(resource_exists::<Assets<Mesh>>)
+                        .and(resource_exists::<Assets<StandardMaterial>>),
+                ),
+            )
             .add_systems(
                 PostUpdate,
                 hold_on_set
@@ -51,6 +66,82 @@ fn spawn_walls(mut commands: Commands, bounds: Res<PlayerBounds>) {
         colliders,
         Transform::default(),
     ));
+}
+
+#[derive(Component)]
+struct BoundCurtain;
+
+/// How high the curtain rises from the ground, fading from its foot to clear at this height.
+const CURTAIN_HEIGHT: f32 = 2.5;
+/// The curtain's colour at its foot.
+const CURTAIN_COLOR: Color = Color::srgba(0.16, 0.83, 1.0, 0.45);
+
+fn spawn_curtain(
+    mut commands: Commands,
+    bounds: Res<PlayerBounds>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let material = StandardMaterial {
+        base_color: CURTAIN_COLOR,
+        unlit: true,
+        alpha_mode: AlphaMode::Blend,
+        double_sided: true,
+        cull_mode: None,
+        ..default()
+    };
+    commands.spawn((
+        Name::new("Bound curtain"),
+        BoundCurtain,
+        Mesh3d(meshes.add(curtain_mesh(&bounds.outline()))),
+        MeshMaterial3d(materials.add(material)),
+        Transform::default(),
+        NotShadowCaster,
+        NotShadowReceiver,
+    ));
+}
+
+/// One upright quad per outline run, from the ground to [`CURTAIN_HEIGHT`], opaque at its foot and
+/// clear at its top (the vertex colours scale the material's).
+fn curtain_mesh(outline: &[(Vec3, Vec3)]) -> Mesh {
+    let mut positions = Vec::with_capacity(outline.len() * 4);
+    let mut normals = Vec::with_capacity(outline.len() * 4);
+    let mut colors = Vec::with_capacity(outline.len() * 4);
+    let mut uvs = Vec::with_capacity(outline.len() * 4);
+    let mut indices = Vec::with_capacity(outline.len() * 6);
+    for &(centre, half) in outline {
+        // the run's two ends on the ground: along x, or along z
+        let along = if half.x > 0.0 {
+            Vec3::new(half.x, 0.0, 0.0)
+        } else {
+            Vec3::new(0.0, 0.0, half.z)
+        };
+        let (start, end) = (centre - along, centre + along);
+        let up = Vec3::Y * CURTAIN_HEIGHT;
+        let normal = along.normalize_or_zero().cross(Vec3::Y);
+        let first = positions.len() as u32;
+        for (corner, foot) in [
+            (start, true),
+            (end, true),
+            (end + up, false),
+            (start + up, false),
+        ] {
+            positions.push(corner.to_array());
+            normals.push(normal.to_array());
+            colors.push([1.0, 1.0, 1.0, if foot { 1.0 } else { 0.0 }]);
+            uvs.push([0.0, if foot { 1.0 } else { 0.0 }]);
+        }
+        indices.extend([first, first + 1, first + 2, first, first + 2, first + 3]);
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_indices(Indices::U32(indices))
 }
 
 /// How far the player's centre may stand off the set before [`hold_on_set`] moves it back: the
@@ -291,6 +382,119 @@ mod tests {
             .world_mut()
             .query_filtered::<&SceneColliderData, With<BoundWalls>>();
         assert_eq!(query.iter(none.world()).count(), 0);
+    }
+
+    /// The shapes the curtain tests close: one parcel, two side by side, an L (an inner corner) and
+    /// a ring of eight around a hole (inner corners facing in).
+    fn shapes() -> Vec<Vec<IVec2>> {
+        let ring = (-1..=1)
+            .flat_map(|x| (-1..=1).map(move |y| IVec2::new(x, y)))
+            .filter(|p| *p != IVec2::ZERO)
+            .collect();
+        vec![
+            vec![IVec2::new(2, 3)],
+            vec![IVec2::new(-37, -108), IVec2::new(-36, -108)],
+            vec![IVec2::new(0, 0), IVec2::new(1, 0), IVec2::new(0, 1)],
+            ring,
+        ]
+    }
+
+    #[test]
+    fn the_curtain_runs_along_the_walls_inner_faces_and_closes_at_every_corner() {
+        for set in shapes() {
+            let bounds = PlayerBounds::new(set.clone());
+            let outline = bounds.outline();
+            assert_eq!(outline.len(), bounds.walls().len(), "{set:?}");
+            let mut ends: Vec<Vec2> = Vec::new();
+            for &(centre, half) in &outline {
+                // flat on the ground, with no thickness: along x or along z
+                assert_eq!((centre.y, half.y), (0.0, 0.0), "{set:?}");
+                assert!((half.x == 0.0) != (half.z == 0.0), "{set:?} {half}");
+                let along = Vec2::new(half.x, half.z);
+                for at in [centre.xz() - along, centre.xz(), centre.xz() + along] {
+                    // on a wall's inner face: touching it, the avatar's radius off the set
+                    let touching = bounds
+                        .walls()
+                        .iter()
+                        .map(|wall| to_wall(at.x, at.y, *wall))
+                        .fold(f32::MAX, f32::min);
+                    assert!(touching < 1e-4, "{set:?} {at} is {touching} off the walls");
+                    assert!(
+                        !bounds.holds_point(Vec3::new(at.x, 0.0, at.y)),
+                        "{set:?} {at}"
+                    );
+                }
+                ends.extend([centre.xz() - along, centre.xz() + along]);
+            }
+            // closed: each end meets exactly one other run's end
+            for end in &ends {
+                let meeting = ends.iter().filter(|e| e.distance(*end) < 1e-4).count();
+                assert_eq!(meeting, 2, "{set:?}: {end} meets {meeting} ends");
+            }
+        }
+    }
+
+    #[test]
+    fn the_curtain_is_one_upright_quad_per_run_tinted_at_its_foot_and_clear_at_its_top() {
+        let outline = PlayerBounds::new(vec![IVec2::new(2, 3)]).outline();
+        let mesh = curtain_mesh(&outline);
+        assert_eq!(mesh.count_vertices(), 4 * outline.len());
+        assert_eq!(mesh.indices().map(Indices::len), Some(6 * outline.len()));
+        let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(positions)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("no positions")
+        };
+        let Some(bevy::render::mesh::VertexAttributeValues::Float32x4(colors)) =
+            mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("no colours")
+        };
+        for (position, color) in positions.iter().zip(colors) {
+            match position[1] {
+                0.0 => assert_eq!(color[3], 1.0),
+                CURTAIN_HEIGHT => assert_eq!(color[3], 0.0),
+                y => panic!("a vertex at {y}"),
+            }
+        }
+        // each quad's foot is its run, end to end, whichever way the run goes
+        for (i, &(centre, half)) in outline.iter().enumerate() {
+            let (start, end) = (
+                Vec3::from(positions[4 * i]),
+                Vec3::from(positions[4 * i + 1]),
+            );
+            assert!(((start + end) / 2.0).distance(centre) < 1e-4, "run {i}");
+            let length = 2.0 * half.x.max(half.z);
+            assert!((start.distance(end) - length).abs() < 1e-4, "run {i}");
+        }
+    }
+
+    #[test]
+    fn the_plugin_hangs_one_curtain_where_meshes_are_drawn() {
+        let parcels = vec![IVec2::new(-37, -108), IVec2::new(-36, -108)];
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .insert_resource(PlayerBounds::new(parcels.clone()))
+            .add_plugins(BoundsPlugin);
+        app.update();
+        let mut query = app
+            .world_mut()
+            .query_filtered::<&Mesh3d, With<BoundCurtain>>();
+        let curtains: Vec<Handle<Mesh>> = query.iter(app.world()).map(|m| m.0.clone()).collect();
+        assert_eq!(curtains.len(), 1);
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        assert_eq!(meshes.get(&curtains[0]).unwrap().count_vertices(), 4 * 6);
+        // an app that draws no meshes (a server, these tests' others) raises the walls alone
+        let mut bare = App::new();
+        bare.insert_resource(PlayerBounds::new(parcels))
+            .add_plugins(BoundsPlugin);
+        bare.update();
+        let mut query = bare.world_mut().query_filtered::<(), With<BoundCurtain>>();
+        assert_eq!(query.iter(bare.world()).count(), 0);
+        let mut query = bare.world_mut().query_filtered::<(), With<BoundWalls>>();
+        assert_eq!(query.iter(bare.world()).count(), 1);
     }
 
     /// An app running only [`hold_on_set`], held to 0,0, with the player at `at`.
