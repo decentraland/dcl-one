@@ -241,12 +241,16 @@ jobs:
           if [ "$restored" = true ] && [ "${{ steps.deps.outputs.cache-hit }}" != true ] && ! compgen -G 'services/catalyst/target/debug/gn_out/obj/*rusty_v8*' > /dev/null; then
             rm -rf services/catalyst/target/debug/build/v8-* services/catalyst/target/debug/.fingerprint/v8-*
           fi
+      # With draft backend coverage, only shard two still needs Cargo for auth stress.
       - name: Select a Linux Rust test snapshot
         id: test-key
         if: >-
           runner.os == 'Linux' && runner.arch == 'X64' && runner.environment == 'github-hosted'
-          && ((github.event_name == 'pull_request' && github.event.action != 'ready_for_review'
-          && github.event.pull_request.head.repo.full_name == github.repository)
+          && ((github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && (github.event.action != 'ready_for_review'
+          || (matrix.shard == 2 && github.run_attempt == '1'
+          && needs.changes.result == 'success' && needs.changes.outputs.draft-rust != '')))
           || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1'))
         continue-on-error: true
         env:
