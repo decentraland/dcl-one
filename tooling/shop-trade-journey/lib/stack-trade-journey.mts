@@ -17,6 +17,7 @@ import { captureMask } from "./stack-purchase.mts";
 import { relayOrigin, relayPath } from "./stack-send.mts";
 import { guardedReads, tradeChain, tradeNotices, tradeRead, tradeRequest, tradeSource, tradeWallet, type TradeId } from "./stack-trade.mts";
 
+export type TradeEvidence = { answered: number; onStop?: () => Promise<void> };
 export type TradeRun = { id: TradeId; revision: string; api: number };
 type Who = "a" | "b";
 type Window = {
@@ -25,7 +26,7 @@ type Window = {
   enable(value: boolean): void;
 };
 
-export function tradeJourney(store: Store, port: number, { id, revision, api }: TradeRun) {
+export function tradeJourney(store: Store, port: number, { id, revision, api }: TradeRun, evidence: TradeEvidence) {
   const { gate, inboxes, collection } = store;
   check(gate?.browserTrade && inboxes);
   const sites = relayOrigin("https://127.0.0.1:" + port, port);
@@ -110,7 +111,7 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
           },
         });
         steps.unshift(login(c.a, a), login(c.b, b));
-        const report = tradeReport(id, revision, c, scenario.title, steps);
+        const report = tradeReport(id, revision, c, scenario.title, steps, evidence);
         for (const [index, step] of steps.entries()) {
           progress(index + 1);
           await store.verify();
@@ -153,7 +154,7 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
 const scope = "Simulated on local forks with disposable accounts and the Marketplace switch on. Setup issued one token to A, funded B with 1 MANA and enabled both permissions.";
 const limits = "Index publication is forced. Royalty, transfer and rental notifications are outside this run.";
 
-function tradeReport(id: TradeId, commit: string, c: Context, title: string, steps: Step[]) {
+function tradeReport(id: TradeId, commit: string, c: Context, title: string, steps: Step[], evidence: TradeEvidence) {
   const folder = join(mkdtempSync(join(tmpdir(), "shop-trades-")), "local", id);
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   console.log("Private local report in", folder);
@@ -165,6 +166,7 @@ function tradeReport(id: TradeId, commit: string, c: Context, title: string, ste
     windows: [c.a, c.b].map(x => ({ name: x.name, role: x === c.a ? "seller" : "buyer", address: "" })),
   };
   function save() {
+    run.note = scope + " " + limits + " Polygon MANA balance reads answered locally with an error ×" + evidence.answered + ".";
     saveRecord(join(folder, "run.json"), run);
     writeFileSync(join(folder, "index.html"), renderReport(run), { mode: 0o600 });
   }
@@ -179,17 +181,23 @@ function tradeReport(id: TradeId, commit: string, c: Context, title: string, ste
       run.steps.push(row);
       save();
       const current = actor === "B" ? c.b : c.a;
-      async function capture(x: Person) {
+      async function capture(x: Person, timeout?: number) {
         const url = new URL(x.page.url());
         check(url.origin === c.sites && url.pathname.startsWith("/shop"));
         const file = String(++count).padStart(3, "0") + "-" + x.name + ".png";
-        const png = await x.page.screenshot({ animations: "disabled", maskColor: "#292337",
+        const png = await x.page.screenshot({ timeout, animations: "disabled", maskColor: "#292337",
           style: "iframe, input, textarea { visibility: hidden !important }",
           mask: [x.page.getByText(captureMask), x.page.locator('[aria-label^="Account: "]')] });
         writeFileSync(join(folder, file), png, { mode: 0o600, flag: "wx" });
         row.shots.push({ window: x.name, file });
       }
       const refuse = (): never => { throw Error("Unexpected payment or permission"); };
+      let stopped = false;
+      evidence.onStop = async () => {
+        stopped = true;
+        await capture(current, 1500);
+        save();
+      };
       let dialog = "";
       try {
         try {
@@ -217,15 +225,16 @@ function tradeReport(id: TradeId, commit: string, c: Context, title: string, ste
           });
         } finally {
           for (const x of [current, current === c.a ? c.b : c.a])
-            if (x.page.url() !== "about:blank") await capture(x);
+            if (!stopped && x.page.url() !== "about:blank") await capture(x);
         }
-        check(row.shots.length);
+        check(!stopped && row.shots.length);
         row.ok = true;
       } catch (error) {
         row.error = "The local check failed at " + name;
         if (error instanceof Error) console.error("Local check", error.stack?.match(/[\w-]+\.mts:\d+:\d+/g)?.slice(0, 4));
         throw error;
       } finally {
+        delete evidence.onStop;
         row.ms = Date.now() - row.at;
         save();
       }

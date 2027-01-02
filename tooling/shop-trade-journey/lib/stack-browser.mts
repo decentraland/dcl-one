@@ -1,12 +1,12 @@
 import { createHash, X509Certificate } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import type { LocalSession } from "../local.mts";
-import { laneCertificate } from "./stack-gateway.mts";
-import { chromium, type Request } from "playwright-core";
+import { denyBalance, laneCertificate } from "./stack-gateway.mts";
+import { chromium, type Page, type Request } from "playwright-core";
 import { hexToString, type Hex } from "viem";
 import { initiate, complete } from "./email-login.mts";
 import { relayPath } from "./stack-send.mts";
-import { tradeJourney, type TradeRun } from "./stack-trade-journey.mts";
+import { tradeJourney, type TradeEvidence, type TradeRun } from "./stack-trade-journey.mts";
 import { purchaseJourney } from "./stack-purchase.mts";
 import { BUY_NEW } from "./cases-new.mts";
 import type { Context } from "./scenarios.mts";
@@ -40,6 +40,14 @@ export function loginOnly(account: Pick<Store["lane"]["actors"]["a"], "address" 
     throw Error("Unexpected wallet request");
   }
   return { ask, wallet, signed: () => signed };
+}
+
+export function walletBalance(req: Request, page: Page, sites: string, account: Hex, signed: boolean) {
+  const data = req.postData();
+  if (!signed || req.frame() !== page.mainFrame() || new URL(page.url()).origin !== sites || req.redirectedFrom() ||
+      req.method() !== "POST" || req.url() !== sites + "/rpc/polygon" || !data || Buffer.byteLength(data) > 2048)
+    throw Error("Unexpected local read");
+  return denyBalance(JSON.parse(data), account);
 }
 
 // Request events include redirects that routing alone does not see. An exact login candidate
@@ -96,7 +104,8 @@ export function browserTraffic(sites: string, refuse: () => void) {
 }
 
 export async function visit(life: Lifetime, store: Store, port: number, progress: (step: number) => void, login?: LocalSession, run?: TradeRun) {
-  const trade = run && tradeJourney(store, port, run);
+  const evidence: TradeEvidence = { answered: 0 };
+  const trade = run && tradeJourney(store, port, run, evidence);
   const sites = "https://127.0.0.1:" + port;
   const root = store.root;
   const cert = new X509Certificate(login ? laneCertificate(store, port) : readFileSync(root + "/cert"));
@@ -108,16 +117,24 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
     args: ["--disable-background-networking", "--disable-component-update", "--disable-extensions",
       "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-sync", "--disable-quic", "--disable-domain-reliability", "--no-proxy-server",
       "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--ignore-certificate-errors-spki-list=" + pin] });
-  let late = false;
+  let late: Error | undefined;
   const traffic = browserTraffic(sites, () => {
     store.gate?.refuse();
-    late ||= life.closing;
-    life.abort(Error("Outside browser request"));
+    const error = Error("Outside browser request");
+    if (life.closing) late ??= error;
+    life.abort(error);
   });
   life.own(async () => {
+    if (evidence.onStop) {
+      store.gate?.refuse();
+      await evidence.onStop().catch(() => {});
+    }
     try { await (await opening).close(); }
-    finally { traffic.finish(); }
-    if (late) throw Error("Outside browser request");
+    finally {
+      traffic.finish();
+      if (!login) console.log("Polygon MANA balance reads answered locally ×" + evidence.answered);
+    }
+    if (late) throw late;
   });
   const browser = await opening;
   browser.on("disconnected", () => life.abort(Error("Browser stopped")));
@@ -138,6 +155,20 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
       const req = route.request();
       if (!traffic.inspect(req, simulated)) return route.abort().catch(() => {});
       const url = new URL(req.url());
+      if (!login && url.pathname.startsWith("/rpc/polygon")) {
+        try {
+          const json = walletBalance(req, page, sites, store.lane.actors[who].address, signer.signed());
+          await route.fulfill({ json });
+          evidence.answered++;
+          return;
+        } catch {
+          store.gate?.refuse();
+          const error = Error("Unexpected local read");
+          if (life.closing) late ??= error;
+          life.abort(error);
+          return route.abort().catch(() => {});
+        }
+      }
       if (trade) {
         try {
           if (await trade.intercept(who, page, purchasing, route)) return;
@@ -204,7 +235,7 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
         return fetch(path && init?.method === "POST" ? path : input, init);
       };
     }, [[DEFAULT_RPC[80002], "/rpc/amoy"], [DEFAULT_RPC[11155111], "/rpc/sepolia"],
-      ...(login ? [[new URL("/polygon", DEFAULT_RPC[80002]).href, "/rpc/polygon"]] : [])]);
+      [new URL("/polygon", DEFAULT_RPC[80002]).href, "/rpc/polygon"]]);
     return { page, context, signer: email ?? signer, mail: email?.mail, enable(value: boolean) { purchasing = value; } };
   }
   if (store.inboxes) {

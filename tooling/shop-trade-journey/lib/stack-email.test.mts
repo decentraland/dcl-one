@@ -20,10 +20,10 @@ import { endpoint, gateway, laneCertificate, polygonMana, type LocalReads, type 
 import { hex, pins } from "./stack-cache.mts";
 import { Lifetime } from "./stack-life.mts";
 import { shownBalance } from "./stack-purchase.mts";
-import { chromium, type Page } from "playwright-core";
+import { chromium, type Page, type Request } from "playwright-core";
 import type { TestnetWallet } from "./wallet.mts";
 
-import { browserTraffic, visit } from "./stack-browser.mts";
+import { browserTraffic, visit, walletBalance } from "./stack-browser.mts";
 
 test("only the local launcher can import the simulated login, including type and dynamic imports", () => {
   const root = resolve(import.meta.dirname, "..");
@@ -240,6 +240,27 @@ test("only the original certificate and port serve the two pinned chains", async
 const balance = (address: Hex) => encodeFunctionData({ abi: erc20Abi, functionName: "balanceOf", args: [address] });
 const message = (address: Hex) => ({ id: 1, method: "eth_call", jsonrpc: "2.0",
   params: [{ to: polygonMana, data: balance(address) }, "latest"] });
+
+test("each wallet page gets a local refusal only for its own Polygon MANA balance", async () => {
+  const sites = "https://127.0.0.1:4123", url = sites + "/rpc/polygon";
+  const a = fresh().address, b = fresh().address;
+  for (const [owner, other] of [[a, b], [b, a]] as const) {
+    const frame = {}, page = { mainFrame: () => frame, url: () => sites + "/shop" } as Page;
+    const ask = (body: unknown, change = {}, signed = true) => walletBalance({
+      frame: () => frame, method: () => "POST", url: () => url, redirectedFrom: () => null,
+      postData: () => JSON.stringify(body), ...change,
+    } as Request, page, sites, owner, signed);
+    assert.deepEqual(ask(message(owner)), { jsonrpc: "2.0", id: 1, error: { code: -32000, message: "Unavailable locally" } });
+    assert.throws(() => ask(message(other)));
+    assert.throws(() => ask({ ...message(owner), method: "eth_sendTransaction" }));
+    const wrong = message(owner);
+    (wrong.params[0] as { to: Hex }).to = other;
+    assert.throws(() => ask(wrong));
+    assert.throws(() => ask(message(owner), {}, false));
+    for (const change of [{ frame: () => ({}) }, { url: () => url + "?extra" }, { method: () => "GET" },
+      { url: () => otherSite.href }, { redirectedFrom: () => ({}) }]) assert.throws(() => ask(message(owner), change));
+  }
+});
 
 test("the gateway counts an error for the buyer's balance and serves the one local picture", async () => {
   await withGateway(async (port, reads, ca) => {

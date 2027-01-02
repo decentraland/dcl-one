@@ -62,7 +62,7 @@ try {
       const childEnv = { ...env, SHOP_LOCAL_REVISION: revision, PORT: "0", HOST: "127.0.0.1", READ_PORT: String(port ?? ""),
           ...(name === "Sites" && { FEATURE_FLAGS_URL: flagsSource }),
           ...(client && name === "Sites" && { THIRDWEB_CLIENT_ID: client }),
-          ...(client && gate && { LOCAL_PICTURE: "1" }),
+          ...(name === "Shop" && (id === "UC-01h" || buying || journey) && { LOCAL_PICTURE: "1" }),
           ...(gate && { WRITE_PORT: String(extra[0]), SPLIT_PORT: String(extra[1]), ...((buying || trade) && { PURCHASE: "1" }),
             ...(trade && { TRADES: "1", GATEWAY_PORT: String(gatewayPort) }) }) };
       if (name === "Sites") requireFlags(childEnv);
@@ -103,15 +103,16 @@ try {
       /^\[sites\] http:\/\/127\.0\.0\.1:(\d+)$/, undefined, cwd + "apps/sites");
     stage = "gateway";
     if (client) await serverLock(web);
-    const local = client ? { store, signedIn: false, pictures: 0, refused: 0 } : undefined;
+    const local = { store, signedIn: false, pictures: 0, refused: 0 };
     if (reserved) await new Promise<void>(resolve => reserved.close(() => resolve()));
     const port = await gateway(life, store.root, reads, api, web, revision, store.gate, local, gatewayPort);
     stage = id;
-    const login = client && local ? emailSession(local, port, client) : undefined;
+    const login = client ? emailSession(local, port, client) : undefined;
     try {
       await visit(life, store, port, step => { stage = id + " step " + step; }, login, journey && { id: journey, api, revision });
     } finally {
-      if (local) console.log("mainnet balance refused ×" + local.refused, "local thumbnail stand-in ×" + local.pictures);
+      if (client) console.log("mainnet balance refused ×" + local.refused);
+      console.log("local thumbnail stand-in ×" + local.pictures);
     }
     await store.verify();
   });
