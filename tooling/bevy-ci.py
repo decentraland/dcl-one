@@ -165,9 +165,10 @@ RELAY_WAKE_INPUTS = (*RELAY_WAKE_CRATE_DIRS, 'library/protocol/proto/',
                      PATCHES + '/bevy/', SOURCE + 'Cargo.toml', SOURCE + 'Cargo.lock', SOURCE + '.cargo/',
                      '.cargo/', 'apps/bevy-explorer/install-web-tools.py', 'apps/bevy-explorer/install-tools.sh',
                      'tooling/bevy-target-cache.py', 'tooling/bevy-mtimes.py', WORKFLOW, *TOOLS_INPUTS)
-# What the movement scene's checks (job "Movement scene": its type check and unit tests) read: the scene's directory
-# and the workflow. It is not a lane: on main it follows the web lane's baseline.
-MOVEMENT_SCENE_INPUTS = (SOURCE + 'movement-scene/', WORKFLOW)
+# What the movement scene's checks (job "Movement scene": its type check and unit tests) read: the scene's directory,
+# the Git LFS check that a test and a script of the scene import, and the workflow. It is not a lane: on main it
+# follows the web lane's baseline.
+MOVEMENT_SCENE_INPUTS = (SOURCE + 'movement-scene/', SOURCE + 'scripts/lfs-pointer.mjs', WORKFLOW)
 # Unknown app inputs remain conservative. Only named integration boundaries narrow work.
 APP_INPUTS = {
     'README.md': (),
@@ -439,7 +440,7 @@ def select(base, head):
             # These are runtime web assets, not inputs to Cargo's native tests
             # or headless engine. The web producer builds/tests the HUD and bridge.
             affected = ('web',)
-        elif path.startswith(SOURCE + 'movement-scene/') or path == SOURCE + 'scripts/scene-export.mjs':
+        elif path.startswith(SOURCE + 'movement-scene/') or path in (SOURCE + 'scripts/scene-export.mjs', SOURCE + 'scripts/lfs-pointer.mjs'):
             # The web app exports the movement scene beside the engine, which compiles none of it,
             # with the script that exports the bridge scene; the scene's own checks are the
             # "Movement scene" job.

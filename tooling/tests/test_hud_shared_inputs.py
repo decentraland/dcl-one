@@ -18,7 +18,7 @@ from hud_manifest_fixture import seal, SHARED, WEB, MANIFEST, corpus_files, inde
 MOVEMENT_SCENE_FILES = tuple('movement-scene/' + name for name in (
     'src/index.ts', 'assets/clip.glb', 'scene.json', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
     'tsconfig.json'))
-MOVEMENT_SCENE_INPUTS = (*MOVEMENT_SCENE_FILES, 'scripts/scene-export.mjs')
+MOVEMENT_SCENE_INPUTS = (*MOVEMENT_SCENE_FILES, 'scripts/scene-export.mjs', 'scripts/lfs-pointer.mjs')
 
 SPEC = importlib.util.spec_from_file_location('hud_inputs', Path(__file__).parents[1] / 'hud_shared_inputs.py')
 reader = importlib.util.module_from_spec(SPEC)
@@ -230,7 +230,8 @@ class CheckedGraphTests(unittest.TestCase):
         # A pointer fails the scene's export and with it the bundle, as the shared UI's pointers do.
         source, calls, tools, recipe, env = self.native_recipe()
         tree = Path(__file__).parents[2] / 'rendering/bevy-explorer/source'
-        shutil.copy(tree / 'scripts/scene-export.mjs', source / 'scripts/scene-export.mjs')
+        for script in ('scene-export.mjs', 'lfs-pointer.mjs'):
+            shutil.copy(tree / 'scripts' / script, source / 'scripts' / script)
         scripts = json.loads((tree / 'movement-scene/package.json').read_text())['scripts']
         (source / 'movement-scene/package.json').write_text(json.dumps({'scripts': {'export-native': scripts['export-native']}}))
         sdk = source / 'movement-scene/node_modules/@dcl/sdk-commands'
@@ -888,7 +889,8 @@ class SceneExportTests(unittest.TestCase):
         self.source = Path(temporary.name).resolve()
         self.script = self.source / 'scripts/scene-export.mjs'
         self.script.parent.mkdir(parents=True)
-        shutil.copy(Path(__file__).parents[2] / 'rendering/bevy-explorer/source/scripts/scene-export.mjs', self.script)
+        for script in ('scene-export.mjs', 'lfs-pointer.mjs'):
+            shutil.copy(Path(__file__).parents[2] / 'rendering/bevy-explorer/source/scripts' / script, self.script.parent)
         self.calls = self.source / 'sdk-calls'
         for scene in ('movement-scene', 'react-web/bridge-scene'):
             sdk = self.source / scene / 'node_modules/@dcl/sdk-commands'

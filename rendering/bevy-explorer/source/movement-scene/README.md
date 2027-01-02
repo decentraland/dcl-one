@@ -25,6 +25,10 @@ The SDK in `library/js-sdk-toolchain` does not export `AvatarMovement` or
 `AvatarMovementInfo`, and its `raycastSystem` has no `shape` or `includeWorld` option
 ([decision](../../../../docs/adr/2026-10-26-sdk-in-dcl-one.md)); the scene uses all of them.
 
+Its `@dcl/sdk-commands` is a preview of the one in `library/js-sdk-toolchain`. The export gives each
+file that a glTF loads a second name, its content hash. A player who gets a glide clip from another
+player loads it by hash, and finds the wing's textures by that name.
+
 ## Tests
 
 ```sh

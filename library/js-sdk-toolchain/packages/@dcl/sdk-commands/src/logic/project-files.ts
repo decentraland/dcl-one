@@ -66,6 +66,21 @@ export function projectFilesToContentMappings(projectRoot: string, files: Projec
   })
 }
 
+/** Throws when two files have the same path in the case-insensitive Decentraland file system. */
+export function assertUniqueFilenames(projectRoot: string, files: string[]): void {
+  const usedFilenames = new Set<string>()
+  for (const file of files) {
+    const normalizedFile = normalizeDecentralandFilename(projectRoot, file)
+
+    /* istanbul ignore if */
+    if (usedFilenames.has(normalizedFile)) {
+      throw new CliError('PROJECT_FILES_DUPLICATE_FILE', i18next.t('errors.project_files.duplicate_file', { file }))
+    }
+
+    usedFilenames.add(normalizedFile)
+  }
+}
+
 /**
  * Returns the content mappings for a specific project folder.
  * NOTE: the result of this function IS NOT NORMALIZED. Paths sould be normalized
@@ -86,17 +101,10 @@ export async function getProjectPublishableFilesWithHashes(
     })
   ).filter((file): file is { file: string; absolutePath: string } => file !== null)
 
-  const usedFilenames = new Set<string>()
-  for (const { file } of existingFiles) {
-    const normalizedFile = normalizeDecentralandFilename(projectRoot, file)
-
-    /* istanbul ignore if */
-    if (usedFilenames.has(normalizedFile)) {
-      throw new CliError('PROJECT_FILES_DUPLICATE_FILE', i18next.t('errors.project_files.duplicate_file', { file }))
-    }
-
-    usedFilenames.add(normalizedFile)
-  }
+  assertUniqueFilenames(
+    projectRoot,
+    existingFiles.map(({ file }) => file)
+  )
 
   return concurrentMap(existingFiles, async ({ absolutePath }) => {
     return {

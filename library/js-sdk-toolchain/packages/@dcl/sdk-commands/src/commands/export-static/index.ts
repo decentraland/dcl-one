@@ -5,11 +5,9 @@ import { declareArgs } from '../../logic/args'
 import { hashV1 } from '@dcl/hashing'
 import type { CliComponents } from '../../components'
 import type { SceneProject } from '../../logic/project-validations'
-import {
-  getProjectPublishableFilesWithHashes,
-  b64HashingFunction,
-  projectFilesToContentMappings
-} from '../../logic/project-files'
+import { assertUniqueFilenames, b64HashingFunction, projectFilesToContentMappings } from '../../logic/project-files'
+import { nameGltfResourcesByHash } from '../../logic/gltf-resources'
+import { concurrentMap } from '../../logic/promise-utils'
 import { CliError } from '../../logic/error'
 import type { Entity } from '@dcl/schemas'
 import { EntityType } from '@dcl/schemas'
@@ -23,7 +21,7 @@ import {
   printWarning
 } from '../../logic/beautiful-logs'
 import { createStaticRealm } from '../../logic/realm'
-import { getBaseCoords } from '../../logic/scene-validations'
+import { getBaseCoords, getFiles } from '../../logic/scene-validations'
 import { getValidWorkspace } from '../../logic/workspace-validations'
 import type { Result } from 'arg'
 
@@ -146,17 +144,20 @@ export async function main(options: Options) {
 export async function prepareSceneFiles(options: Options, project: SceneProject, outputDirectory: string) {
   const { fs, logger } = options.components
 
-  const filesToExport = await getProjectPublishableFilesWithHashes(
-    options.components,
+  const files = await getFiles(options.components, project.workingDirectory)
+  assertUniqueFilenames(
     project.workingDirectory,
-    async (file) => {
-      return await hashV1(fs.createReadStream(path.resolve(project.workingDirectory, file)))
-    }
+    files.map((file) => file.path)
   )
+  const filesToExport = await concurrentMap(await nameGltfResourcesByHash(files), async (file) => ({
+    absolutePath: path.resolve(project.workingDirectory, file.path),
+    content: file.content,
+    hash: await hashV1(file.content)
+  }))
 
   printStep(logger, 'Exporting static project')
 
-  for (const { absolutePath, hash } of filesToExport) {
+  for (const { absolutePath, content, hash } of filesToExport) {
     const dst = path.resolve(outputDirectory, hash)
 
     /* istanbul ignore if */
@@ -171,7 +172,6 @@ export async function prepareSceneFiles(options: Options, project: SceneProject,
     printProgressInfo(logger, `> ${hash} ← ${colors.reset(absolutePath)}`)
 
     if (!(await fs.fileExists(dst))) {
-      const content = await fs.readFile(absolutePath)
       await fs.writeFile(dst, content)
     }
   }
