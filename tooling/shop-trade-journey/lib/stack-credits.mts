@@ -124,6 +124,12 @@ export async function creditCall(order: Terms, asked: unknown, credit: Issued, c
     cap, packed: true, check: async (input: Hex) => { requireTrade(input === data); } };
 }
 
+/** The fixed reasons that the local Shop gives when its pass over spent Credits isn't the one a case needs. The launcher shows only these. */
+export const creditStops: ReadonlySet<string> = new Set([
+  "stopped: the pass over spent Credits failed", "stopped: the pass over spent Credits was paused",
+  "stopped: the pass over spent Credits did not publish", "stopped: the pass found another number of spent Credits",
+]);
+
 const used = toEventSelector("CreditUsed(address,bytes32,(uint256,uint256,bytes32),uint256)");
 const closed = toEventSelector("CreditsUsed(address,uint256,uint256)");
 const words = (...values: bigint[]) => "0x" + values.map(v => toHex(v, { size: 32 }).slice(2)).join("");

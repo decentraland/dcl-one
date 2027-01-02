@@ -357,6 +357,19 @@ const CREDIT_WRITES: [&str; 3] = [
     "/shop-api/v1/credit-authorizations/submitted",
 ];
 
+/// Why a pass isn't the whole one that the case needs. One that ran out of its request budget, or didn't publish, still answers `Ok`.
+fn pass_problem(pass: &credits::usage::PassOutcome, spent: usize) -> Option<&'static str> {
+    if pass.paused {
+        Some("the pass over spent Credits was paused")
+    } else if !pass.published {
+        Some("the pass over spent Credits did not publish")
+    } else if (pass.consumed, pass.failed, pass.deferred) != (spent, 0, 0) {
+        Some("the pass found another number of spent Credits")
+    } else {
+        None
+    }
+}
+
 /// A state with the signer's key, which is wiped when this is dropped.
 struct Desk(Arc<credits::State>);
 
@@ -432,9 +445,20 @@ impl Till {
 
     /// Reads the fork's spent credits, and takes exactly `spent` of them from the balance.
     async fn settle(&self, spent: usize) -> anyhow::Result<()> {
-        let pass = self.state.usage.run_pass_for_tests().await?;
-        ensure!(pass.published && !pass.paused);
-        ensure!((pass.consumed, pass.failed, pass.deferred) == (spent, 0, 0));
+        let problem = match self.state.usage.run_pass_for_tests().await {
+            Ok(pass) => pass_problem(&pass, spent),
+            Err(_) => Some("the pass over spent Credits failed"),
+        };
+        if let Some(problem) = problem {
+            #[expect(
+                clippy::print_stdout,
+                reason = "The launcher shows these fixed reasons, and nothing else that this server says"
+            )]
+            {
+                println!("stopped: {problem}");
+            }
+            anyhow::bail!(problem);
+        }
         Ok(())
     }
 
@@ -903,6 +927,33 @@ async fn main() -> anyhow::Result<()> {
     }
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+#[test]
+fn only_a_whole_pass_with_the_exact_count_goes_on() {
+    use credits::usage::PassOutcome;
+    let whole = PassOutcome {
+        consumed: 1,
+        published: true,
+        ..Default::default()
+    };
+    assert_eq!(pass_problem(&whole, 1), None);
+    assert!(pass_problem(&whole, 0).is_some_and(|p| p.contains("another number")));
+    for (change, reason) in [
+        ((|p| p.paused = true) as fn(&mut PassOutcome), "was paused"),
+        (|p| p.published = false, "did not publish"),
+        (|p| p.consumed = 2, "another number"),
+        (|p| p.failed = 1, "another number"),
+        (|p| p.deferred = 1, "another number"),
+    ] {
+        let mut pass = PassOutcome {
+            consumed: 1,
+            published: true,
+            ..Default::default()
+        };
+        change(&mut pass);
+        assert!(pass_problem(&pass, 1).is_some_and(|p| p.contains(reason)));
+    }
 }
 
 #[test]

@@ -1044,11 +1044,14 @@ enclosing `shop-trades-*` folder after review.
 
 The same command takes the cases below, and `--prove-13a` and the like run each
 one without a browser. Every step has one fixed call, signer and nonce. The relay
-sends three times in UC-21a and once in every other case.
+sends three times in UC-21a and once in every other case. UC-02a and UC-07e have no `--prove` run: the page signs with the
+credit that the server gives it.
 
 | Case | Steps | Trades stored | At the end |
 | --- | --- | ---: | --- |
+| UC-02a | A buys one copy of an item with Credits | 0 | the copy belongs to A |
 | UC-07b | A buys one copy of each of two items in one payment | 0 | both copies belong to A |
+| UC-07e | A buys one copy of each of two items with Credits in one payment | 0 | both copies belong to A |
 | UC-11b | A lists, B buys | 1 | sold |
 | UC-13a | B allows the marketplace on its items, then lists | 1 | open |
 | UC-14a | A lists, cancels that listing, then lists at 1.5 MANA | 2 | first cancelled, second open |
@@ -1079,6 +1082,15 @@ Settings also asks Sepolia about LAND, Estates and NAMEs. The `uc-01h-reads.mts 
 first does, the answers stay in `refused-settings.json`, which no run loads. While that file is there, `--settings` stops at
 `earlier refused answers` and asks for nothing, because the reads are made only once. Move it out of the cache directory only after
 reading it and deciding that the reads may be made again.
+
+UC-02a and UC-07e store no trade and publish the indexes once, after the payment. A has no MANA: it tops up 10 Credits with
+the mock card, and the Credits contract pays the Store 1 MANA for each item. The page shows 3 Credits for each item, rounded up.
+The run makes its own signer key, gives it the signer role on the fork only, and wipes it after the one credit it signs. The guard
+takes that credit once, and checks that the payment spent exactly the price from it and none of A's MANA.
+The Shop then reads the spent Credits itself. If that pass stops early, doesn't publish or finds another number, the run ends with
+a `stopped:` line that says which.
+
+When the guard refuses something, the run prints `Refused while`, its phase, and the files and lines of the check. It never prints a value.
 
 The transfer page asks a public Ethereum node whether the recipient is a contract there. The
 browser sends that one address to the local Sepolia fork, and the report counts those requests.
@@ -1121,6 +1133,8 @@ runs with and without a browser, and each call has its own limit.
 | `cancelSignature` on MarketplaceV5 | UC-14a, UC-15a, UC-17a | 106,487 | 106,598 | 120,000 |
 | `safeTransferFrom` on the collection | UC-20a | 161,530 | 181,152 | 200,000 |
 | `buy` on the Store, for two items | UC-07b | 550,438 | 563,836 | 600,000 |
+| `useCredits` on the Credits contract, for one item | UC-02a | 469,583 | 500,752 | 530,000 |
+| `useCredits` on the Credits contract, for two items | UC-07e | 658,919 | 693,001 | 730,000 |
 | `approve` on MANA, 0 for the Store | UC-21a | 67,440 | 89,250 | 100,000 |
 | `approve` on MANA, 0 for the marketplace | UC-21a | 50,340 | 72,150 | 80,000 |
 | `setApprovalForAll` on the collection, off | UC-21a | 73,753 | 79,220 | 90,000 |

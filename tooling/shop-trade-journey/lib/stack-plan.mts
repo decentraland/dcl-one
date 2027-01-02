@@ -14,8 +14,7 @@ const reprice = Object.freeze([step("a", "listing", 0n), step("a", "remove", can
 const removal = Object.freeze([step("a", "listing", 0n), step("a", "remove", cancelCap, true)]);
 const handover = Object.freeze([step("a", "transfer", transferCap)]);
 const cart = Object.freeze([step("a", "buy", cartCap)]);
-// Not measured yet: no run has paid with Credits on the fork.
-const creditItem = Object.freeze([step("a", "credits", 700_000n, true)]), creditCart = Object.freeze([step("a", "credits", 900_000n, true)]);
+const creditItem = Object.freeze([step("a", "credits", 530_000n, true)]), creditCart = Object.freeze([step("a", "credits", 730_000n, true)]);
 const revocation = Object.freeze([step("a", "revoke-store", storeOffCap), step("a", "revoke-market", marketOffCap), step("a", "revoke-items", itemsOffCap)]);
 const withdrawal = Object.freeze([step("b", "offer", 0n), step("b", "withdraw", cancelCap, true)]);
 

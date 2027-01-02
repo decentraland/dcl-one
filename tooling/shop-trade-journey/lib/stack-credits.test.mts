@@ -12,7 +12,7 @@ import { AMOY } from "./places.mts";
 import { terms } from "./stack-send.mts";
 import { store } from "./stack-store.mts";
 import { digest, header, hex, pins, type Read } from "./stack-cache.mts";
-import { creditCall, creditHash, creditMoves, creditSlotReads, creditSlots, creditSlotsProblem, creditsReads, creditState, oneCredit, refusedCredits, signerSlot } from "./stack-credits.mts";
+import { creditStops, creditCall, creditHash, creditMoves, creditSlotReads, creditSlots, creditSlotsProblem, creditsReads, creditState, oneCredit, refusedCredits, signerSlot } from "./stack-credits.mts";
 import { settingsEndpoint, settingsReads } from "./stack-settings.mts";
 import { DEFAULT_RPC } from "./wallet.mts";
 
@@ -350,4 +350,10 @@ test("only the run's own slots of the manager are answered locally, and the cred
   slots.bind(credit);
   for (const key of [...own, ...once]) assert.equal(slots.target(key), manager);
   assert.throws(() => slots.bind(credit));
+});
+
+test("the launcher knows every reason that the local Shop gives, and no other", () => {
+  const source = readFileSync(new URL("../../../services/catalyst/examples/shop_local.rs", import.meta.url), "utf8");
+  const given = [...source.matchAll(/Some\("(the pass [^"]+)"\)/g)].map(m => "stopped: " + m[1]);
+  assert.deepEqual(given.sort(), [...creditStops].sort());
 });

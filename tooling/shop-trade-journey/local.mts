@@ -13,6 +13,7 @@ import { isTrade, saleFor, tradeCases } from "./lib/stack-plan.mts";
 import { storedNotices } from "./lib/stack-bells.mts";
 import { visit } from "./lib/stack-browser.mts";
 import { AMOY_CREDITS_MANAGER } from "./lib/contracts.mts";
+import { creditStops } from "./lib/stack-credits.mts";
 import { pins } from "./lib/stack-cache.mts";
 
 export type LocalSession = ReturnType<typeof emailSession>;
@@ -88,6 +89,7 @@ try {
         const timer = setTimeout(() => reject(Error("startup timed out after 90 seconds")), 90_000).unref();
         for (const input of [child.stdout, child.stderr])
           createInterface({ input }).on("line", line => {
+            if (name === "Shop" && creditStops.has(line)) console.error(line);
             const match = ready.exec(line);
             if (match) { clearTimeout(timer); resolve(Number(match[1])); }
           });

@@ -30,9 +30,9 @@ test("the relay sends one call in every case but UC-21a, which sends three", () 
 test("each trade case declares its exact steps, trades and publications", () => {
   const items = 110_000n, mana = 120_000n, cancel = 120_000n;
   const plans = {
-    "UC-02a": [["a", "credits", 700_000n, true]],
+    "UC-02a": [["a", "credits", 530_000n, true]],
     "UC-07b": [["a", "buy", 600_000n, false]],
-    "UC-07e": [["a", "credits", 900_000n, true]],
+    "UC-07e": [["a", "credits", 730_000n, true]],
     "UC-11b": [["a", "listing", 0n, false], ["b", "resale", 450_000n, true]],
     "UC-13a": [["b", "permit-items", items, false], ["b", "listing", 0n, false]],
     "UC-14a": [["a", "listing", 0n, false], ["a", "remove", cancel, true], ["a", "reprice", 0n, false]],
