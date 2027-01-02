@@ -19,8 +19,8 @@ use super::http::{CommError, get_pagination_params, handler_error as err_json};
 use super::profiles::enrich_posts_with_authors;
 use super::standing::load_standing_from_database as load_standing;
 use super::write_support::{
-    ClientCommunityWriteAuthority, load_client_standing, map_db, parse_community_id,
-    validate_like_unlike_access,
+    ClientCommunityWriteAuthority, finish_in_task, load_client_standing, map_db,
+    parse_community_id, validate_like_unlike_access,
 };
 use super::{SharedState, queries, signed_path};
 use crate::notifications::community::Audience;
@@ -288,6 +288,17 @@ pub async fn create_post(
         Ok(post_id) => post_id,
         Err(response) => return response,
     };
+    finish_in_task(store_post(state, uuid, signer, post_id, content)).await
+}
+
+/// Stores a post and tells the members of it.
+async fn store_post(
+    state: SharedState,
+    uuid: CommunityId,
+    signer: Address,
+    post_id: Uuid,
+    content: String,
+) -> Response {
     let inserted = try_resp!(map_db(
         sqlx::query_as::<_, (Uuid, chrono::NaiveDateTime)>(
             "INSERT INTO social.community_posts (id, community_id, author_address, content) \
