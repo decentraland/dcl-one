@@ -35,7 +35,7 @@ use common::{
 };
 use comms::profile::UserProfile;
 use console::DoAddConsoleCommand;
-use ipfs::{ContentMap, IpfsAssetServer, IpfsModifier, SceneIpfsLocation};
+use ipfs::{ContentMap, IpfsAssetServer, IpfsIo, IpfsModifier, IpfsResource, SceneIpfsLocation};
 use reqwest::StatusCode;
 use scene_runner::initialize_scene::{PortableKind, PortableScenes, PortableSource};
 use serde::Deserialize;
@@ -59,6 +59,7 @@ impl Plugin for SmartWearablesPlugin {
                 observe_equipped,
                 preview_wearables,
                 resolve_entries,
+                release_collections,
                 reconcile,
             )
                 .chain()
@@ -435,6 +436,20 @@ pub fn parse_preview_wearables(body: &[u8]) -> Result<Vec<PreviewWearable>, Stri
 pub struct SmartWearables {
     pub model: Model,
     preview_task: Option<Task<Result<Vec<PreviewWearable>, String>>>,
+    /// The collections of the ready entries, held with the ipfs layer (`IpfsIo::hold_entity`)
+    /// while an entry names them. A scene is loaded from its wearable's collection every time it
+    /// starts (a restart, a load that failed), which can be long after the wearable's own
+    /// resolution was dropped and with it the wearable table's hold.
+    held_collections: HashSet<String>,
+}
+
+impl SmartWearables {
+    /// Holds `collection` for the entry that is ready to load its scene from it.
+    fn hold_collection(&mut self, ipfs: &IpfsIo, collection: &str) {
+        if self.held_collections.insert(collection.to_owned()) {
+            ipfs.hold_entity(collection);
+        }
+    }
 }
 
 fn equipped_set(profile: &UserProfile) -> EquippedSet {
@@ -548,6 +563,7 @@ fn resolve_entries(
                     Some(scene_json_hash) => {
                         // the preview's content, registered as a wearable's collection would be
                         let collection = format!("{scene_json_hash}-preview");
+                        sw.hold_collection(ipfas.ipfs(), &collection);
                         ipfas.ipfs().add_collection(
                             collection.clone(),
                             with_scene_aliases(preview.content),
@@ -585,7 +601,11 @@ fn resolve_entries(
                     // the pointer's hash, not `CollectibleData::hash`: the data loader reads the
                     // entity through a content-file path and leaves that field empty
                     match wearables.get_hash(&wearable_urn) {
-                        Ok(collection) => Phase::Ready { collection },
+                        Ok(collection) => {
+                            // registered by the wearable table, which holds it as well for now
+                            sw.hold_collection(ipfas.ipfs(), &collection);
+                            Phase::Ready { collection }
+                        }
                         Err(_) => Phase::Failed("wearable hash unavailable".to_owned()),
                     }
                 }
@@ -598,6 +618,25 @@ fn resolve_entries(
             );
         }
         sw.model.set_phase(&urn, phase);
+    }
+}
+
+/// Releases the collections no ready entry names any more: the wearable was taken off, the
+/// preview ended, or the body shape changed and the entry is resolved again.
+fn release_collections(mut sw: ResMut<SmartWearables>, ipfs: Res<IpfsResource>) {
+    let gone: Vec<String> = sw
+        .held_collections
+        .iter()
+        .filter(|held| {
+            !sw.model.entries.values().any(
+                |entry| matches!(&entry.phase, Phase::Ready { collection } if collection == *held),
+            )
+        })
+        .cloned()
+        .collect();
+    for collection in gone {
+        ipfs.release_entity(&collection);
+        sw.held_collections.remove(&collection);
     }
 }
 

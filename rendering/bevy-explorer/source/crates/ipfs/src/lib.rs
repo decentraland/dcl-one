@@ -6,11 +6,14 @@ pub mod cache_heal;
 pub mod content_hash;
 mod debug_panel;
 mod download;
+mod entity_holds;
 mod failed_remotes;
 use common::sync::MutexExt;
 #[cfg(not(target_arch = "wasm32"))]
 use common::sync::RwLockExt;
 use download::{InFlightDownloads, RequestMetrics};
+use entity_holds::EntityHolds;
+pub use entity_holds::{EntityHoldCounts, ENTITY_RELEASE_GRACE};
 pub use failed_remotes::{may_pass_on_retry, DownloadFailed, RETRY_AFTER as DOWNLOAD_RETRY_AFTER};
 use failed_remotes::{FailedRemotes, Repeat};
 mod priority_gate;
@@ -738,6 +741,7 @@ impl Plugin for IpfsIoPlugin {
         app.register_diagnostic(Diagnostic::new(IPFS_NON_IPFS_DIAGNOSTIC_PATH));
         app.add_systems(PostUpdate, ipfs_diagnostics);
         app.add_systems(Update, apply_max_downloads);
+        app.add_systems(Last, release_idle_entities);
 
         // the overlay needs a window: without one nothing keeps a log for it
         #[cfg(feature = "ipfs_debug")]
@@ -1235,6 +1239,20 @@ pub struct IpfsEntity {
     pub metadata: Option<String>,
 }
 
+/// The rows kept per content entity, by table: the content context's (`entities`, `modifiers`)
+/// and the variant layer's (`manifests`, `entity_kinds` by entity, `counted_loads` and `served`
+/// by file), with the entities in use ([`IpfsIo::hold_entity`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EntityRows {
+    pub entities: usize,
+    pub modifiers: usize,
+    pub manifests: usize,
+    pub entity_kinds: usize,
+    pub counted_loads: usize,
+    pub served: usize,
+    pub holds: EntityHoldCounts,
+}
+
 #[derive(Default)]
 pub struct IpfsContext {
     require_content_map: bool,
@@ -1286,6 +1304,18 @@ impl IpfsContext {
                     .and_then(ServerAbout::content_url)
                     .map(|url| format!("{url}/contents/"))
             })
+    }
+}
+
+/// Drops the rows of the entities whose owners and reads have been gone for the grace
+/// ([`IpfsIo::release_idle_entities`]). It checks one entry on a frame with none due.
+fn release_idle_entities(ipfs: Res<IpfsResource>) {
+    let released = ipfs.release_idle_entities(Instant::now());
+    if released > 0 {
+        debug!(
+            "released {released} content entities: {:?}",
+            ipfs.entity_rows()
+        );
     }
 }
 
@@ -1373,6 +1403,8 @@ pub struct IpfsIo {
     pub(crate) bevy_variants: bevy_variants::BevyVariants,
     // cached entries checked after a failed load (`cache_heal`)
     pub(crate) cache_heals: cache_heal::CacheHeals,
+    // the entities in use: their owners and the reads under way (`entity_holds`)
+    entity_holds: EntityHolds,
     #[cfg(feature = "ipfs_debug")]
     debug_overlay_sender: tokio::sync::mpsc::UnboundedSender<IpfsDebug>,
 }
@@ -1419,6 +1451,7 @@ impl IpfsIo {
             failed_remotes: Default::default(),
             bevy_variants: Default::default(),
             cache_heals: Default::default(),
+            entity_holds: Default::default(),
             #[cfg(feature = "ipfs_debug")]
             debug_overlay_sender,
         }
@@ -1732,6 +1765,7 @@ impl IpfsIo {
         modifier: Option<IpfsModifier>,
         metadata: Option<String>,
     ) {
+        self.entity_holds.registering(&hash);
         Self::insert_collection(
             &mut self.context.blocking_write(),
             hash,
@@ -1749,6 +1783,7 @@ impl IpfsIo {
         modifier: Option<IpfsModifier>,
         metadata: Option<String>,
     ) {
+        self.entity_holds.registering(&hash);
         Self::insert_collection(
             &mut *self.context.write().await,
             hash,
@@ -1793,6 +1828,65 @@ impl IpfsIo {
                     },
                 );
             }
+        }
+    }
+
+    /// An owner of the entity `hash` has appeared: a scene root, its stand-in, a collectible
+    /// table that resolves a urn to it. What is registered under the hash (its collection, its
+    /// content server, its variant manifest and the record of its reads) stays until every
+    /// owner has called [`Self::release_entity`], no read under the hash is under way, and
+    /// [`ENTITY_RELEASE_GRACE`] has passed since. Owners are counted: a scene and its stand-in
+    /// hold the same hash at once. Hold before registering anything under the hash: a
+    /// collection added while nobody holds its entity ([`Self::add_collection`]) is its host's
+    /// and stays for the session, whoever holds the entity later.
+    pub fn hold_entity(&self, hash: &str) {
+        self.entity_holds.hold(hash);
+    }
+
+    /// An owner of `hash` has gone. An owner that comes back registers the entity again: its
+    /// rows may be gone by then.
+    pub fn release_entity(&self, hash: &str) {
+        self.entity_holds.release(hash, Instant::now());
+    }
+
+    /// Drops what is registered for the entities nothing has used for [`ENTITY_RELEASE_GRACE`]
+    /// at `now`, and returns how many went. Natively it never waits for the content context:
+    /// while a read holds it nothing goes, and the next call drops them. On web the context is
+    /// a spin lock, taken as [`Self::add_collection`] takes it.
+    pub fn release_idle_entities(&self, now: Instant) -> usize {
+        if !self.entity_holds.has_expired(now) {
+            return 0;
+        }
+        // the context first: an owner that holds one of these again from here on registers it
+        // after this lock is freed, so its rows are never the ones dropped
+        let Ok(mut context) = self.context.try_write() else {
+            return 0;
+        };
+        let gone = self
+            .entity_holds
+            .take_expired(now, |gone| self.bevy_variants.forget_entities(gone));
+        for hash in &gone {
+            context.entities.remove(hash);
+            context.modifiers.remove(hash);
+        }
+        gone.len()
+    }
+
+    /// How many rows are kept for content entities, and how many entities are in use.
+    pub fn entity_rows(&self) -> EntityRows {
+        let (entities, modifiers) = {
+            let context = self.context.blocking_read();
+            (context.entities.len(), context.modifiers.len())
+        };
+        let (manifests, entity_kinds, counted_loads, served) = self.bevy_variants.entity_rows();
+        EntityRows {
+            entities,
+            modifiers,
+            manifests,
+            entity_kinds,
+            counted_loads,
+            served,
+            holds: self.entity_holds.counts(),
         }
     }
 
@@ -2505,6 +2599,12 @@ impl IpfsIo {
                     return Ok(data);
                 }
             };
+
+            // the entity the path reads under is in use until this read ends, so an owner that
+            // goes meanwhile does not take its rows from under it
+            let _reading = ipfs_path
+                .scene_hash()
+                .and_then(|hash| self.entity_holds.reading(hash));
 
             // an image a colliders-part glTF references is never sampled: no request
             if ipfs_path.is_collider_texture() {

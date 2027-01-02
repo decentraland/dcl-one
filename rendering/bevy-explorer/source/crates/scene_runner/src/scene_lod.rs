@@ -601,7 +601,9 @@ fn level_counts([waiting, loading, shown, none, _]: [u32; 5]) -> serde_json::Val
 /// entity definition is loaded, a far LOD's as the realm listed it). While it exists the scene's
 /// hash ranks its downloads in the LOD tier (the hooks), below every live scene's; once the scene
 /// spawns, its own registration takes the hash to the scene tier. A scene may have a near and a
-/// far one at once; the priority registrations are counted.
+/// far one at once; the priority registrations are counted. The hooks hold the scene's content
+/// entity the same way, so what a near LOD registers under the hash lasts until the stand-ins and
+/// the live scene have all gone.
 #[derive(Component)]
 #[component(on_insert = register_lod_hash, on_replace = release_lod_hash)]
 pub struct SceneLod {
@@ -769,6 +771,9 @@ fn register_lod_hash(world: DeferredWorld, context: HookContext) {
             partition.0.load_priority(Tier::Lod)
         });
     ipfs.register_download_priority(&lod.hash, key);
+    // held from here, as the live scene's root holds it: a near LOD registers the scene's
+    // collection and manifest under the hash, and the live scene may come and go meanwhile
+    ipfs.hold_entity(&lod.hash);
 }
 
 fn release_lod_hash(world: DeferredWorld, context: HookContext) {
@@ -779,6 +784,7 @@ fn release_lod_hash(world: DeferredWorld, context: HookContext) {
         return;
     };
     ipfs.release_download_priority(&lod.hash);
+    ipfs.release_entity(&lod.hash);
 }
 
 /// A live scene whose content has been on screen. Its stand-in is not wanted again even if the
@@ -1380,7 +1386,8 @@ fn start_scene_lods(
                 };
                 // the scene's files resolve through its content collection. A live scene has
                 // registered it already (`load_scene_json`) and may have added files to it while
-                // running, which registering it again would drop
+                // running, which registering it again would drop. Its root holds the entity as
+                // this one does, so the collection outlasts whichever of the two goes first
                 let live = live_scenes
                     .scenes
                     .get(&lod.hash)
@@ -4508,5 +4515,122 @@ mod tests {
             LodState::Pending
         ));
         assert!(untouched(&mut app, waiting));
+    }
+
+    /// A world whose ipfs client asks for variant manifests (their base never settles, so none
+    /// is fetched): what a scene registers has a row in the variant tables too.
+    fn world_with_ipfs() -> (World, IpfsResource) {
+        bevy::tasks::IoTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let ipfs = ipfs_resource();
+        ipfs.route_bevy_variants_by_flag(None, "test");
+        let mut world = World::new();
+        world.insert_resource(IpfsResource {
+            inner: ipfs.inner.clone(),
+        });
+        (world, ipfs)
+    }
+
+    /// What a near LOD registers under its scene's hash once the entity definition is loaded,
+    /// as `start_scene_lods` does: the collection, with the urn's content server, and the
+    /// variants manifest.
+    fn register_content(ipfs: &IpfsResource, hash: &str) {
+        ipfs.add_collection(
+            hash.to_owned(),
+            ipfs::ContentMap::new_single("model.glb".to_owned(), format!("{hash}-glb")),
+            Some(ipfs::IpfsModifier {
+                base_url: Some("https://content.example/contents/".to_owned()),
+            }),
+            Some("{}".to_owned()),
+        );
+        ipfs.inner
+            .request_bevy_variants(hash, VariantEntityKind::Scene);
+    }
+
+    fn near_lod_of(hash: &str) -> SceneLod {
+        SceneLod {
+            hash: hash.to_owned(),
+            ..lod(LodState::Pending, Visuals::Off)
+        }
+    }
+
+    fn after_grace() -> web_time::Instant {
+        web_time::Instant::now() + ipfs::ENTITY_RELEASE_GRACE
+    }
+
+    /// Stand-ins that registered their scenes' content leave no row of it once they are gone.
+    #[test]
+    fn despawned_stand_ins_release_their_scenes_content() {
+        const COUNT: usize = 5;
+        let (mut world, ipfs) = world_with_ipfs();
+        assert_eq!(ipfs.entity_rows(), ipfs::EntityRows::default());
+        let roots: Vec<Entity> = (0..COUNT)
+            .map(|i| {
+                let hash = format!("bafyscene{i}");
+                let root = world.spawn(near_lod_of(&hash)).id();
+                register_content(&ipfs, &hash);
+                root
+            })
+            .collect();
+        let rows = ipfs.entity_rows();
+        assert_eq!(
+            (
+                rows.entities,
+                rows.modifiers,
+                rows.manifests,
+                rows.entity_kinds,
+                rows.holds.in_use
+            ),
+            (COUNT, COUNT, COUNT, COUNT, COUNT)
+        );
+
+        for root in roots {
+            world.despawn(root);
+        }
+        assert_eq!(ipfs.entity_rows().holds.idle, COUNT);
+        assert_eq!(ipfs.release_idle_entities(after_grace()), COUNT);
+        let rows = ipfs.entity_rows();
+        assert_eq!(rows.holds.released, COUNT as u64);
+        assert_eq!(
+            ipfs::EntityRows {
+                holds: Default::default(),
+                ..rows
+            },
+            ipfs::EntityRows::default()
+        );
+    }
+
+    /// A live scene and its stand-in hold the same hash: whichever goes first leaves the
+    /// collection to the other, with the files the live scene added to it while running.
+    #[test]
+    fn a_scenes_content_lasts_until_its_root_and_its_stand_in_are_both_gone() {
+        use crate::initialize_scene::SceneHash;
+
+        for live_goes_first in [true, false] {
+            let (mut world, ipfs) = world_with_ipfs();
+            let stand_in = world.spawn(near_lod_of("bafyscene")).id();
+            register_content(&ipfs, "bafyscene");
+            // the live scene spawns later, and adds a file to the collection while it runs
+            let live = world.spawn(SceneHash("bafyscene".to_owned())).id();
+            futures_lite::future::block_on(ipfs.merge_collection(
+                "bafyscene",
+                ipfs::ContentMap::new_single("added.png".to_owned(), "bafyadded".to_owned()),
+            ));
+
+            let (first, second) = if live_goes_first {
+                (live, stand_in)
+            } else {
+                (stand_in, live)
+            };
+            world.despawn(first);
+            assert_eq!(ipfs.release_idle_entities(after_grace()), 0);
+            assert_eq!(ipfs.entity_rows().entities, 1);
+            assert!(ipfs.content_url("model.glb", "bafyscene").is_some());
+            assert!(ipfs.content_url("added.png", "bafyscene").is_some());
+
+            world.despawn(second);
+            assert_eq!(ipfs.release_idle_entities(after_grace()), 1);
+            assert_eq!(ipfs.entity_rows().entities, 0);
+            assert_eq!(ipfs.content_url("model.glb", "bafyscene"), None);
+        }
     }
 }

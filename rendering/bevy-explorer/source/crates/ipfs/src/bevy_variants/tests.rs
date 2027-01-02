@@ -1579,3 +1579,5 @@ async fn a_flagged_base_outside_decentraland_is_never_requested() {
     assert!(elsewhere_log.lock_ignore_poison().is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+mod release;

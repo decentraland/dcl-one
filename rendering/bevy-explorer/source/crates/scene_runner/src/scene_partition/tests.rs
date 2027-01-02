@@ -746,3 +746,118 @@ fn overhead_of_publishing_at_a_busy_plaza() {
         "publisher: 20 live scenes + 50 avatars x 10 wearables: {busy:?} per frame with a download waiting (partitions, keys written in place); {idle:?} with none (partitions only)"
     );
 }
+
+/// What a live scene registers with the ipfs layer under its hash while it loads, as
+/// `load_scene_entity` and `load_scene_json` do: its variants manifest, then its collection.
+fn register_content(ipfs: &IpfsResource, hash: &str) {
+    ipfs.inner
+        .request_bevy_variants(hash, ipfs::bevy_variants::VariantEntityKind::Scene);
+    ipfs.add_collection(
+        hash.to_owned(),
+        ipfs::ContentMap::new_single("main.crdt".to_owned(), format!("{hash}-crdt")),
+        Some(ipfs::IpfsModifier {
+            base_url: Some("https://content.example/contents/".to_owned()),
+        }),
+        Some("{}".to_owned()),
+    );
+}
+
+/// A world whose ipfs client asks for variant manifests (their base never settles, so none is
+/// fetched): what a scene registers has a row in the variant tables too.
+fn world_with_manifests() -> (World, Arc<IpfsIo>) {
+    bevy::tasks::IoTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+    let mut world = World::new();
+    insert_ipfs(&mut world, 1);
+    let ipfs = world.resource::<IpfsResource>().inner.clone();
+    ipfs.route_bevy_variants_by_flag(None, "test");
+    (world, ipfs)
+}
+
+fn after_grace() -> web_time::Instant {
+    web_time::Instant::now() + ipfs::ENTITY_RELEASE_GRACE
+}
+
+/// Scenes that loaded and were despawned leave no row of their content, a grace after they went.
+#[test]
+fn despawned_scenes_release_their_content() {
+    const COUNT: usize = 5;
+    let (mut world, ipfs) = world_with_manifests();
+    assert_eq!(ipfs.entity_rows(), ipfs::EntityRows::default());
+    let roots: Vec<Entity> = (0..COUNT)
+        .map(|i| {
+            let hash = format!("bafyscene{i}");
+            let root = world.spawn(SceneHash(hash.clone())).id();
+            register_content(world.resource::<IpfsResource>(), &hash);
+            root
+        })
+        .collect();
+    let rows = ipfs.entity_rows();
+    assert_eq!(
+        (
+            rows.entities,
+            rows.modifiers,
+            rows.manifests,
+            rows.entity_kinds,
+            rows.holds.in_use
+        ),
+        (COUNT, COUNT, COUNT, COUNT, COUNT)
+    );
+
+    for root in roots {
+        world.despawn(root);
+    }
+    // within the grace a load the scene started still resolves its files
+    assert_eq!(ipfs.release_idle_entities(web_time::Instant::now()), 0);
+    assert!(ipfs.content_url("main.crdt", "bafyscene0").is_some());
+
+    assert_eq!(ipfs.release_idle_entities(after_grace()), COUNT);
+    let rows = ipfs.entity_rows();
+    assert_eq!(rows.holds.released, COUNT as u64);
+    assert_eq!(
+        ipfs::EntityRows {
+            holds: Default::default(),
+            ..rows
+        },
+        ipfs::EntityRows::default()
+    );
+}
+
+/// A scene spawned again after its content was released registers it again, and its files
+/// resolve as they did.
+#[test]
+fn a_scene_spawned_again_registers_its_content_again() {
+    let (mut world, ipfs) = world_with_manifests();
+    let root = world.spawn(SceneHash("bafyscene".to_owned())).id();
+    register_content(world.resource::<IpfsResource>(), "bafyscene");
+    let url = ipfs.content_url("main.crdt", "bafyscene");
+    assert!(url.is_some());
+
+    world.despawn(root);
+    assert_eq!(ipfs.release_idle_entities(after_grace()), 1);
+    assert_eq!(ipfs.content_url("main.crdt", "bafyscene"), None);
+
+    world.spawn(SceneHash("bafyscene".to_owned()));
+    register_content(world.resource::<IpfsResource>(), "bafyscene");
+    assert_eq!(ipfs.content_url("main.crdt", "bafyscene"), url);
+    let rows = ipfs.entity_rows();
+    assert_eq!(
+        (rows.entities, rows.manifests, rows.holds.in_use),
+        (1, 1, 1)
+    );
+}
+
+/// A scene that comes back within the grace (a reload, a failed load spawned again) finds its
+/// content as it left it: nothing is dropped in between.
+#[test]
+fn a_scene_back_within_the_grace_keeps_its_content() {
+    let (mut world, ipfs) = world_with_manifests();
+    let root = world.spawn(SceneHash("bafyscene".to_owned())).id();
+    register_content(world.resource::<IpfsResource>(), "bafyscene");
+    world.despawn(root);
+    let again = world.spawn(SceneHash("bafyscene".to_owned())).id();
+    assert_eq!(ipfs.release_idle_entities(after_grace()), 0);
+    assert!(ipfs.content_url("main.crdt", "bafyscene").is_some());
+
+    world.despawn(again);
+    assert_eq!(ipfs.release_idle_entities(after_grace()), 1);
+}

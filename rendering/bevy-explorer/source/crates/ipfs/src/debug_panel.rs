@@ -54,6 +54,18 @@ impl Plugin for WebRequestsDebugPanelPlugin {
                         "Avatar attachments per batch (min / mean / max)",
                         "attachmentBatch",
                     ),
+                    (
+                        "Content entities registered (collections / content servers)",
+                        "entityRows",
+                    ),
+                    (
+                        "Variant rows (manifests / kinds / counted files / served files)",
+                        "variantRows",
+                    ),
+                    (
+                        "Content entities in use / waiting to be released / released",
+                        "entityHolds",
+                    ),
                 ],
                 actions: &[],
                 inputs: &[],
@@ -214,6 +226,8 @@ mod request_tests {
         ipfs.record_scene_batch(0);
         ipfs.record_scene_batch(2);
         ipfs.record_attachment_batch(4);
+        ipfs.hold_entity("bafyscene");
+        ipfs.add_collection("bafyscene".into(), Default::default(), None, None);
         {
             let mut metrics = ipfs.request_metrics.downloads.lock_ignore_poison();
             metrics.download(0, Duration::from_millis(500), None);
@@ -254,6 +268,9 @@ mod request_tests {
         assert_eq!(state["fillRate"], 352_939.0);
         assert_eq!(state["sceneBatch"], json!([0, 1.0, 2]));
         assert_eq!(state["attachmentBatch"], json!([4, 4.0, 4]));
+        assert_eq!(state["entityRows"], json!([1, 0]));
+        assert_eq!(state["variantRows"], json!([0, 0, 0, 0]));
+        assert_eq!(state["entityHolds"], json!([1, 0, 0]));
     }
 }
 
@@ -270,6 +287,7 @@ fn web_state(mut input: ConsoleCommand<WebState>, ipfs: Res<IpfsResource>, confi
         #[cfg(target_arch = "wasm32")]
         let connect_failed: Option<u64> = None;
         let (cache_checks, cache_drops) = ipfs.cache_heals.counts();
+        let rows = ipfs.entity_rows();
         input.reply_ok(
             json!({
                 "inFlight": IPFS_IN_FLIGHT.load(Ordering::Relaxed),
@@ -293,6 +311,14 @@ fn web_state(mut input: ConsoleCommand<WebState>, ipfs: Res<IpfsResource>, confi
                 "fillRate": stats.bytes_per_second().map(f64::round),
                 "sceneBatch": stats.scene_batches.range(),
                 "attachmentBatch": stats.attachment_batches.range(),
+                "entityRows": [rows.entities, rows.modifiers],
+                "variantRows": [
+                    rows.manifests,
+                    rows.entity_kinds,
+                    rows.counted_loads,
+                    rows.served,
+                ],
+                "entityHolds": [rows.holds.in_use, rows.holds.idle, rows.holds.released],
                 "unavailable": {
                     "firstByteMs": "No content download has returned a body byte yet.",
                     "smallMs": "No content download of 10 KiB or less has completed.",

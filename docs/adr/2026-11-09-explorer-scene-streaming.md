@@ -122,7 +122,12 @@ the GPU.
   file is fetched once. Nothing about a scene is kept before its stand-in starts: until then
   the realm's pointers give the scene's parcels within the keep ring, which is all its
   partition needs. The definition gives the base parcel, the parcels and the content map; the
-  stand-in registers the content collection unless the live scene already has.
+  stand-in registers the content collection unless the live scene already has. A stand-in and
+  the live scene's root each hold the scene's content entity from their spawn
+  (`IpfsIo::hold_entity`), so whichever goes first leaves the collection to the other. What is
+  registered under the hash (the collection, the content server, the variants manifest) goes
+  once both are gone, no read under the hash is under way and `ENTITY_RELEASE_GRACE` has
+  passed; a scene that comes back after that registers it again.
 - **Descriptor.** Where the models go comes from the asset pipeline's initial-scene-state
   descriptor, `{base}/LOD/lods-unity/manifests/{sceneId}_InitialSceneState.json`, under the
   Bevy variants base (`IpfsIo::bevy_lod_descriptor`; by default the asset-bundle generator CDN,

@@ -8,7 +8,7 @@ pub mod spring_bones;
 pub mod urn;
 pub mod wearables;
 
-use std::{marker::PhantomData, path::PathBuf};
+use std::{marker::PhantomData, path::PathBuf, sync::Arc};
 
 use bevy::{
     diagnostic::FrameCount,
@@ -23,7 +23,8 @@ pub use emotes::*;
 use ipfs::{
     bevy_variants::VariantEntityKind,
     ipfs_path::{IpfsPath, IpfsType},
-    ActiveEntityTask, ContentMap, IpfsAssetServer, IpfsModifier, MAX_ACTIVE_ENTITY_POINTERS,
+    ActiveEntityTask, ContentMap, EntityDefinition, IpfsAssetServer, IpfsIo, IpfsModifier,
+    IpfsResource, MAX_ACTIVE_ENTITY_POINTERS,
 };
 use serde::Deserialize;
 use urn::CollectibleUrn;
@@ -91,7 +92,8 @@ pub struct UsedCollectibles<T: CollectibleType>(pub HashSet<CollectibleUrn<T>>);
 
 /// Releases the loaded collectibles no [`UsedCollectibles`] names a few frames after their last
 /// ask, and their metadata and resolutions `POINTER_RETAIN_TICKS` frames after theirs (see
-/// [`Collectibles::retain`]). Runs only when an entity's set changed or when an
+/// [`Collectibles::retain`]), then the content entities no resolution names any more
+/// ([`Collectibles::release_unnamed`]). Runs only when an entity's set changed or when an
 /// entry may have expired. [`CollectiblesTypePlugin`] schedules it.
 pub fn retain_collectibles<T: CollectibleType>(
     used: Query<&UsedCollectibles<T>>,
@@ -99,6 +101,7 @@ pub fn retain_collectibles<T: CollectibleType>(
     mut removed: RemovedComponents<UsedCollectibles<T>>,
     mut collectibles: ResMut<Collectibles<T>>,
     frame: Res<FrameCount>,
+    ipfs: Res<IpfsResource>,
 ) {
     let used_changed = removed.read().count() > 0 || !changed.is_empty();
     if !used_changed && frame.0 < collectibles.next_sweep {
@@ -108,7 +111,11 @@ pub fn retain_collectibles<T: CollectibleType>(
         .iter()
         .flat_map(|used| used.0.iter())
         .collect::<HashSet<_>>();
+    let resolutions = collectibles.pointers.len();
     collectibles.retain(frame.0, |urn| urns.contains(urn));
+    if collectibles.pointers.len() != resolutions {
+        collectibles.release_unnamed(&ipfs);
+    }
 }
 
 pub enum PointerResult<T: CollectibleType> {
@@ -196,6 +203,10 @@ pub struct Collectibles<T: CollectibleType> {
     aliases: HashMap<CollectibleUrn<T>, CollectibleUrn<T>>,
     cache: HashMap<CollectibleUrn<T>, (u32, Handle<Collectible<T>>)>,
     data_cache: HashMap<CollectibleUrn<T>, (u32, Handle<CollectibleData<T>>)>,
+    /// The content entities this table registered with the ipfs layer and holds there
+    /// (`IpfsIo::hold_entity`): a resolution's hash reads its files through that registration,
+    /// so an entity is held while a urn resolves to it ([`Self::release_unnamed`]).
+    held: HashSet<String>,
     /// The first frame an entry not kept at the last sweep may have expired: no sweep runs
     /// before it unless what entities use changes.
     next_sweep: u32,
@@ -221,6 +232,61 @@ impl<T: CollectibleType> Collectibles<T> {
         self.pointer_request.remove(&urn);
         self.pointers
             .insert(urn, Pointer::pinned(PointerResult::Hash(hash)));
+    }
+
+    /// Registers a wearable or emote entity the content server answered with: its collection
+    /// with the ipfs layer, held first so that it lasts while a urn resolves to it
+    /// ([`Self::release_unnamed`]), and each of its pointers as a resolution to it. Returns the
+    /// pointers it resolved.
+    fn register(
+        &mut self,
+        ipfs: &Arc<IpfsIo>,
+        entity: EntityDefinition,
+        frame: u32,
+    ) -> Vec<CollectibleUrn<T>> {
+        if self.held.insert(entity.id.clone()) {
+            ipfs.hold_entity(&entity.id);
+        }
+        let collection = T::with_content_aliases(entity.content)
+            .with(format!("collectible.{}", T::extension()), entity.id.clone())
+            .with(
+                format!("collectible.{}", T::data_extension()),
+                entity.id.clone(),
+            );
+
+        ipfs.add_collection(
+            entity.id.clone(),
+            collection,
+            Some(IpfsModifier {
+                base_url: Some(base_wearables::content_url()),
+            }),
+            entity.metadata.as_ref().map(ToString::to_string),
+        );
+        // abgen's variants of the wearable's or emote's files, as for a scene: its
+        // models, textures and sounds read as their variants once the manifest is in
+        ipfs.request_bevy_variants(&entity.id, T::variant_entity_kind());
+
+        let Some(metadata) = entity.metadata else {
+            warn!("no metadata on wearable");
+            return Vec::new();
+        };
+        debug!("loaded collectible {:?} -> {:?}", entity.pointers, metadata);
+        let mut resolved = Vec::new();
+        for pointer in entity.pointers.into_iter() {
+            let Ok(pointer) = CollectibleUrn::<T>::try_from(pointer.as_str()) else {
+                warn!("bad pointer: {}", pointer);
+                continue;
+            };
+
+            debug!("{} -> {}", pointer, entity.id);
+            self.resolve(
+                pointer.clone(),
+                PointerResult::Hash(entity.id.clone()),
+                frame,
+            );
+            resolved.push(pointer);
+        }
+        resolved
     }
 
     /// Records the content server's answer for `urn`. A collectible the engine supplied (built-in,
@@ -318,6 +384,30 @@ impl<T: CollectibleType> Collectibles<T> {
             );
         }
     }
+
+    /// Releases the held entities no resolution names any more: the urns that resolved to one
+    /// were dropped ([`Self::retain`]) or resolved again to another hash. A urn asked for after
+    /// that is resolved by the content server again, which registers its entity again.
+    fn release_unnamed(&mut self, ipfs: &IpfsIo) {
+        if self.held.is_empty() {
+            return;
+        }
+        let named: HashSet<&str> = self
+            .pointers
+            .values()
+            .filter_map(|pointer| match &pointer.result {
+                PointerResult::Hash(hash) => Some(hash.as_str()),
+                PointerResult::Builtin(_) | PointerResult::Missing => None,
+            })
+            .collect();
+        self.held.retain(|hash| {
+            let named = named.contains(hash.as_str());
+            if !named {
+                ipfs.release_entity(hash);
+            }
+            named
+        });
+    }
 }
 
 impl<T: CollectibleType> Default for Collectibles<T> {
@@ -328,6 +418,7 @@ impl<T: CollectibleType> Default for Collectibles<T> {
             aliases: Default::default(),
             cache: Default::default(),
             data_cache: Default::default(),
+            held: Default::default(),
             next_sweep: 0,
         }
     }
@@ -574,45 +665,8 @@ pub fn request_collectibles<T: CollectibleType>(
                 debug!("got results: {:?}", entities.len());
 
                 for entity in entities {
-                    let collection = T::with_content_aliases(entity.content)
-                        .with(format!("collectible.{}", T::extension()), entity.id.clone())
-                        .with(
-                            format!("collectible.{}", T::data_extension()),
-                            entity.id.clone(),
-                        );
-
-                    ipfas.ipfs().add_collection(
-                        entity.id.clone(),
-                        collection,
-                        Some(IpfsModifier {
-                            base_url: Some(base_wearables::content_url()),
-                        }),
-                        entity.metadata.as_ref().map(ToString::to_string),
-                    );
-                    // abgen's variants of the wearable's or emote's files, as for a scene: its
-                    // models, textures and sounds read as their variants once the manifest is in
-                    ipfas
-                        .ipfs()
-                        .request_bevy_variants(&entity.id, T::variant_entity_kind());
-
-                    let Some(metadata) = entity.metadata else {
-                        warn!("no metadata on wearable");
-                        continue;
-                    };
-                    debug!("loaded collectible {:?} -> {:?}", entity.pointers, metadata);
-                    for pointer in entity.pointers.into_iter() {
-                        let Ok(pointer) = CollectibleUrn::<T>::try_from(pointer.as_str()) else {
-                            warn!("bad pointer: {}", pointer);
-                            continue;
-                        };
-
-                        debug!("{} -> {}", pointer, entity.id);
+                    for pointer in collectibles.register(ipfas.ipfs(), entity, frame.0) {
                         requested_entities.remove(&pointer);
-                        collectibles.resolve(
-                            pointer,
-                            PointerResult::Hash(entity.id.clone()),
-                            frame.0,
-                        );
                     }
                 }
 
@@ -641,6 +695,9 @@ pub fn request_collectibles<T: CollectibleType>(
                         collectibles.aliases.insert(urn, source);
                     }
                 }
+                // an entity none of its pointers resolved to, or one this round's answers
+                // replaced, is not needed
+                collectibles.release_unnamed(ipfas.ipfs());
             }
             Some(Err(e)) => {
                 analytics.write(RuntimeAnalytics::AvatarAttachmentRetrieved {
@@ -763,8 +820,7 @@ mod retain_tests {
         asset::io::memory::{Dir, MemoryAssetReader},
         ecs::system::RunSystemOnce,
     };
-    use ipfs::{IpfsIo, IpfsResource};
-    use std::sync::Arc;
+    use ipfs::{EntityRows, ENTITY_RELEASE_GRACE};
 
     const DANCE: &str = "urn:decentraland:matic:collections-v2:0xabc:0";
     const HASH: &str = "bafydance";
@@ -1031,6 +1087,163 @@ mod retain_tests {
             "a scene emote is never requested"
         );
         assert!(Emote::resolves_by_pointer(&urn(DANCE)));
+    }
+
+    const CLAP: &str = "urn:decentraland:matic:collections-v2:0xabc:1";
+
+    /// An emote entity as the content server answers with it, under `pointers`.
+    fn entity(hash: &str, pointers: &[&str]) -> EntityDefinition {
+        EntityDefinition {
+            id: hash.to_owned(),
+            pointers: pointers.iter().map(|urn| (*urn).to_owned()).collect(),
+            content: ContentMap::from_content([("dance.glb".to_owned(), format!("{hash}-glb"))]),
+            metadata: Some(serde_json::json!({})),
+        }
+    }
+
+    /// The round's answers, as `request_collectibles` takes them.
+    fn answer(app: &mut App, entities: impl IntoIterator<Item = EntityDefinition>) {
+        let frame = frame(app);
+        let ipfs = app.world().resource::<IpfsResource>().inner.clone();
+        let mut emotes = app.world_mut().resource_mut::<Collectibles<Emote>>();
+        for entity in entities {
+            emotes.register(&ipfs, entity, frame);
+        }
+        emotes.release_unnamed(&ipfs);
+    }
+
+    fn rows(app: &App) -> EntityRows {
+        app.world().resource::<IpfsResource>().entity_rows()
+    }
+
+    /// Drops the rows of the entities released more than the grace ago, as the ipfs plugin's
+    /// system does, and returns how many went.
+    fn release_idle(app: &App) -> usize {
+        app.world()
+            .resource::<IpfsResource>()
+            .release_idle_entities(std::time::Instant::now() + ENTITY_RELEASE_GRACE)
+    }
+
+    /// The app, with variant manifests asked for (their base is never settled, so none is
+    /// fetched): an entity then has a row in the variant tables too.
+    fn app_with_manifests() -> App {
+        let app = app();
+        app.world()
+            .resource::<IpfsResource>()
+            .route_bevy_variants_by_flag(None, "test");
+        app
+    }
+
+    /// The entities the content server answered with are registered while a urn resolves to
+    /// them, and leave no row once the sweep has dropped their resolutions.
+    #[test]
+    fn the_entities_of_dropped_resolutions_are_released() {
+        const COUNT: usize = 4;
+        let mut app = app_with_manifests();
+        assert_eq!(rows(&app), EntityRows::default());
+        let urns: Vec<String> = (0..COUNT)
+            .map(|i| format!("urn:decentraland:matic:collections-v2:0xabc:{i}"))
+            .collect();
+        answer(
+            &mut app,
+            urns.iter()
+                .enumerate()
+                .map(|(i, urn)| entity(&format!("bafyemote{i}"), &[urn.as_str()])),
+        );
+        let registered = rows(&app);
+        assert_eq!(
+            (
+                registered.entities,
+                registered.modifiers,
+                registered.manifests,
+                registered.entity_kinds,
+                registered.holds.in_use,
+            ),
+            (COUNT, COUNT, COUNT, COUNT, COUNT)
+        );
+
+        // nothing asks for the urns: the sweep drops their resolutions a horizon later
+        let resolved = frame(&app);
+        jump_to(&mut app, resolved + POINTER_RETAIN_TICKS + 1);
+        app.update();
+        assert_eq!(hash_of(&mut app, DANCE), (None, true));
+        assert_eq!(rows(&app).holds.idle, COUNT);
+        assert_eq!(release_idle(&app), COUNT);
+        let released = rows(&app);
+        assert_eq!(released.holds.released, COUNT as u64);
+        assert_eq!(
+            EntityRows {
+                holds: Default::default(),
+                ..released
+            },
+            EntityRows::default()
+        );
+    }
+
+    /// An entity two urns resolve to stays registered while either resolution is kept.
+    #[test]
+    fn an_entity_a_kept_urn_resolves_to_stays_registered() {
+        let mut app = app_with_manifests();
+        answer(&mut app, [entity(HASH, &[DANCE, CLAP])]);
+        let owner = app
+            .world_mut()
+            .spawn(UsedCollectibles::<Emote>(HashSet::from_iter([urn(CLAP)])))
+            .id();
+        let resolved = frame(&app);
+        jump_to(&mut app, resolved + POINTER_RETAIN_TICKS + 1);
+        app.update();
+        assert_eq!(hash_of(&mut app, DANCE), (None, true));
+        assert_eq!(release_idle(&app), 0);
+        assert_eq!(rows(&app).entities, 1);
+        let ipfs = app.world().resource::<IpfsResource>().inner.clone();
+        assert!(ipfs.content_url("dance.glb", HASH).is_some());
+
+        app.world_mut().despawn(owner);
+        app.update();
+        let unowned = frame(&app);
+        jump_to(&mut app, unowned + POINTER_RETAIN_TICKS + 1);
+        app.update();
+        assert_eq!(release_idle(&app), 1);
+        assert_eq!(rows(&app).entities, 0);
+        assert_eq!(ipfs.content_url("dance.glb", HASH), None);
+    }
+
+    /// A urn asked for after its entity was released is resolved by the content server again,
+    /// and its answer registers the entity again: its files resolve as before.
+    #[test]
+    fn a_urn_resolved_again_registers_its_entity_again() {
+        let mut app = app_with_manifests();
+        answer(&mut app, [entity(HASH, &[DANCE])]);
+        let ipfs = app.world().resource::<IpfsResource>().inner.clone();
+        let url = ipfs.content_url("dance.glb", HASH);
+        assert!(url.is_some());
+
+        let resolved = frame(&app);
+        jump_to(&mut app, resolved + POINTER_RETAIN_TICKS + 1);
+        app.update();
+        assert_eq!(release_idle(&app), 1);
+        assert_eq!(ipfs.content_url("dance.glb", HASH), None);
+
+        // the lookup finds no resolution and asks the content server, which answers
+        assert_eq!(hash_of(&mut app, DANCE), (None, true));
+        answer(&mut app, [entity(HASH, &[DANCE])]);
+        assert_eq!(hash_of(&mut app, DANCE), (Some(HASH.to_owned()), false));
+        assert_eq!(ipfs.content_url("dance.glb", HASH), url);
+        let again = rows(&app);
+        assert_eq!(
+            (again.entities, again.manifests, again.holds.in_use),
+            (1, 1, 1)
+        );
+    }
+
+    /// An entity whose pointers resolve nothing (none parses as a urn of the type) is not kept.
+    #[test]
+    fn an_entity_no_urn_resolves_to_is_released_with_its_round() {
+        let mut app = app_with_manifests();
+        answer(&mut app, [entity(HASH, &["not a urn"])]);
+        assert_eq!(rows(&app).holds.idle, 1);
+        assert_eq!(release_idle(&app), 1);
+        assert_eq!(rows(&app).entities, 0);
     }
 }
 
