@@ -210,22 +210,77 @@ def ensure_commit(sha):
                        cwd=ROOT, check=True, timeout=60)
 
 
-def frontend_backend_references(head):
+def frontend_patterns(head):
+    for root in FRONTEND_ROOTS:
+        kind = subprocess.check_output(['git', 'cat-file', '-t', f'{head}:{root}'],
+                                       cwd=ROOT, text=True, timeout=60).strip()
+        if kind != 'tree':
+            raise ValueError(f'Frontend source root unavailable: {root}')
+    return [f':(glob){root}/**/*.{extension}'
+            for root in FRONTEND_ROOTS for extension in SOURCE_EXTENSIONS]
+
+
+# These three files only run or check the Rust test harness. A mixed diff keeps
+# full Web, even if the other file would qualify for a different shortcut.
+RUST_RUNNER = {'tooling/catalyst-test.sh', 'tooling/dev-regressions.py',
+               'tooling/tests/test_dev_regressions.py'}
+
+
+def frontend_reads_rust_runner(head):
+    # Keep Web on file names, directory reads and computed paths into tooling.
+    # Only a successful search with no matches (exit 1) can narrow the plan.
+    pattern = r"""catalyst-test|dev-regressions|test_dev_regressions|(^|[/"'`])tooling(["'`]|$)|tooling/(tests|[^a-zA-Z0-9]|$)"""
+    return subprocess.run(
+        ['git', 'grep', '-a', '-q', '-E', pattern, head, '--', *frontend_patterns(head)],
+        cwd=ROOT, timeout=60,
+    ).returncode != 1
+
+
+INDEX_SOURCES = 'tooling/index-proof/sources.sha256'
+
+
+def market_digest_refresh(base, head, sources):
+    """Only paired hash replacements for existing Shop market sources. Index CI checks the values."""
+    if not sources or not all(p.startswith('services/catalyst/shop/src/market/') and backend_source(p)
+                              for p in sources):
+        return False
+
+    def rows(commit):
+        entry = subprocess.check_output(['git', 'ls-tree', commit, '--', INDEX_SOURCES],
+                                        cwd=ROOT, timeout=60)
+        if not entry.startswith(b'100644 blob '):
+            raise ValueError('Missing or non-regular index digest')
+        return subprocess.check_output(['git', 'show', f'{commit}:{INDEX_SOURCES}'],
+                                       cwd=ROOT, timeout=60).splitlines(keepends=True)
+
+    before, after = rows(base), rows(head)
+    if len(before) != len(after):
+        return False
+    remaining = sources.copy()
+    for old, new in zip(before, after):
+        if old == new:
+            continue
+        first, last = (re.fullmatch(rb'[0-9a-f]{64}  (.+)\n', row) for row in (old, new))
+        if not first or not last or first[1] != last[1]:
+            return False
+        name = first[1].decode()
+        if name not in remaining:
+            return False
+        remaining.remove(name)
+    return not remaining
+
+
+def frontend_backend_references(head, *, check_index=False):
     """Inspect committed frontend sources and helpers, including source-reading tests.
 
     This deliberately is not an import/JavaScript parser. Literal paths (even in
     comments) count, directory references cover their subtree, and recognizable
     computed/split paths refuse the optimization rather than guessing a target.
     """
-    for root in FRONTEND_ROOTS:
-        kind = subprocess.check_output(['git', 'cat-file', '-t', f'{head}:{root}'],
-                                       cwd=ROOT, text=True, timeout=60).strip()
-        if kind != 'tree':
-            raise ValueError(f'Frontend source root unavailable: {root}')
-    patterns = [f':(glob){root}/**/*.{extension}'
-                for root in FRONTEND_ROOTS for extension in SOURCE_EXTENSIONS]
+    patterns = frontend_patterns(head)
+    index_patterns = ['-e', 'index-proof', '-e', 'sources.sha256'] if check_index else []
     matches = subprocess.run(
-        ['git', 'grep', '-a', '-l', '-z', '-F', '-e', 'services', head, '--', *patterns],
+        ['git', 'grep', '-a', '-l', '-z', '-F', '-e', 'services', *index_patterns, head, '--', *patterns],
         cwd=ROOT, capture_output=True, text=True, timeout=60,
     )
     if matches.returncode not in (0, 1):
@@ -233,6 +288,8 @@ def frontend_backend_references(head):
     references = set()
     for blob in filter(None, matches.stdout.split('\0')):
         text = subprocess.check_output(['git', 'show', blob], cwd=ROOT, text=True, timeout=60)
+        if check_index and ('index-proof' in text or 'sources.sha256' in text):
+            raise ValueError('Frontend references index proof inputs')
         # join(root, "services", "catalyst", ...) and string concatenation do
         # not give us a complete literal path. Keep the full frontend suites.
         if (re.search(r'''services/?["'`]''', text)
@@ -280,9 +337,13 @@ def web_plan(event, base, head, pr_head=None):
         if not paths:
             return {'run-web-unit-tests': False,
                     'reason': 'Documentation-only changes' if changed else 'No changed files'}
-        backend_only = all(backend_source(path) for path in paths)
+        if paths <= RUST_RUNNER and not frontend_reads_rust_runner(head):
+            return {'run-web-unit-tests': False,
+                    'reason': 'Only the Rust test runner changed. Web contracts and smoke still run.'}
+        refresh = INDEX_SOURCES in paths and market_digest_refresh(base, head, paths - {INDEX_SOURCES})
+        backend_only = refresh or all(backend_source(path) for path in paths)
         if backend_only:
-            references = frontend_backend_references(head)
+            references = frontend_backend_references(head, check_index=refresh)
             if any(path == reference or path.startswith(reference + '/')
                    for path in paths for reference in references):
                 return {'run-web-unit-tests': True,

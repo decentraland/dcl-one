@@ -4,7 +4,8 @@ import { createServer as secure } from "node:https";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pins, hex, type Network } from "./stack-cache.mts";
-import { readOnly, type startStore } from "./stack-forks.mts";
+import { relayPath } from "./stack-send.mts";
+import { CallReverted, readOnly, type startStore } from "./stack-forks.mts";
 import type { Lifetime } from "./stack-life.mts";
 export type Store = Awaited<ReturnType<typeof startStore>>;
 
@@ -55,34 +56,73 @@ export function endpoint(life: Lifetime, store: Pick<Store, Network>) {
           if (Number(params[0].toBlock) <= pin) return { id, jsonrpc, result: [] };
           if (Number(params[0].fromBlock) <= pin) params[0].fromBlock = hex(pin + 1);
         }
-        return { id, jsonrpc, result: await read(method, params) };
+        try {
+          return { id, jsonrpc, result: await read(method, params) };
+        } catch (error) {
+          // A missing domainSeparator() reverts. The relay can then try getDomainSeperator().
+          if ((method === "eth_call" || method === "eth_estimateGas") && error instanceof CallReverted)
+            return { id, jsonrpc, error: { code: 3, message: "execution reverted" } };
+          throw error;
+        }
       }));
       res.end(JSON.stringify(Array.isArray(data) ? replies : replies[0]));
     } catch { res.writeHead(403).end(); }
   }));
 }
 
-function proxy(req: IncomingMessage, res: ServerResponse, port: number, path: string) {
+function proxy(req: IncomingMessage, res: ServerResponse, port: number, path: string, post?: { ticket: string; data: unknown; browser?: Store["gate"] }) {
   const host = "127.0.0.1";
+  const identity = (path.split("?")[0] === "/notifications/notifications" || path === "/shop-api/v1/purchase-offers") ?
+    Object.fromEntries(Object.entries(req.headers).filter(([k]) => /^x-identity-(timestamp|metadata|auth-chain-[0-2])$/.test(k))) : {};
   const call = request({ host, port, path, method: req.method, headers: {
+    ...identity,
     "content-type": req.headers["content-type"] ?? "application/json",
+    ...(post && { "x-local-proof": post.ticket }),
     "x-forwarded-host": req.headers.host!, "x-forwarded-proto": "https",
   } }, reply => {
     const headers = reply.headers;
-    if (headers.location && !/^\/[^/\\]/.test(headers.location)) return void res.writeHead(403).end();
+    const gate = post?.browser;
+    if (gate) {
+      void (async () => {
+        if (headers.location || reply.statusCode !== 200) throw Error();
+        const value = await body(reply);
+        gate.reply(value);
+        res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
+      })().catch(() => { gate.refuse(); res.writeHead(403).end(); });
+      return;
+    }
+    if (headers.location && (post || !/^\/[^/\\]/.test(headers.location))) return void res.writeHead(403).end();
     res.writeHead(reply.statusCode!, headers);
     reply.pipe(res);
   });
-  call.on("error", () => res.destroy());
-  req.pipe(call);
+  call.on("error", () => { post?.browser?.refuse(); res.destroy(); });
+  if (post) call.end(JSON.stringify(post.data));
+  else req.pipe(call);
 }
 
-export async function gateway(life: Lifetime, root: string, reads: number, api: number, web: number, revision: string) {
+export async function gateway(life: Lifetime, root: string, reads: number, api: number, web: number | undefined, revision: string, gate?: Store["gate"]) {
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-    "-subj", "/CN=127.0.0.1", "-keyout", "tls", "-out", "cert"], { cwd: root, stdio: "ignore" });
-  const server = secure({ key: readFileSync(root + "/tls"), cert: readFileSync(root + "/cert") }, (req, res) => {
+    "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", "tls", "-out", "cert"], { cwd: root, stdio: "ignore" });
+  const server = secure({ key: readFileSync(root + "/tls"), cert: readFileSync(root + "/cert") }, async (req, res) => {
     const origin = "https://" + req.headers.host;
     const url = req.url!, path = url.split("?")[0];
+    if (gate && path === relayPath) {
+      try {
+        if (!local(req) || req.headers.origin !== (web ? origin : undefined) ||
+            req.method !== "POST" || url !== relayPath) throw Error();
+        const data = await body(req);
+        return proxy(req, res, api, relayPath, { data, ticket: gate.admit(data), browser: web ? gate : undefined });
+      } catch {
+        gate.refuse();
+        return void res.writeHead(403).end();
+      }
+    }
+    if (web && gate && path.startsWith("/notifications")) {
+      if (!local(req) || req.method !== "GET" || path !== "/notifications/notifications" ||
+          (req.headers.origin && req.headers.origin !== origin) || !req.headers["x-identity-auth-chain-0"])
+        return void res.writeHead(403).end();
+      return proxy(req, res, api, url);
+    }
     const rpc = /^\/rpc\/(sepolia|amoy)$/.test(url);
     const post = rpc || ["/shop-api/v1/purchase-offers", "/shop-api/v1/profiles/faces", "/content/entities/active"].includes(path);
     if (!local(req) || (req.headers.origin && req.headers.origin !== origin) || !/^\/[^/\\]/.test(url) ||
@@ -95,7 +135,8 @@ export async function gateway(life: Lifetime, root: string, reads: number, api: 
     if (path === "/lambdas/status") return void json({ currentTime: Date.now() });
     if (path.startsWith("/feature-flags/")) return void json({ flags: { "dapps-shop-marketplace-features": true }, variants: {} });
     const target = /^\/(shop-api|marketplace-api|lambdas|v1|contracts|content|price|profile-images)\//.test(path) ? api : web;
-    proxy(req, res, rpc ? reads : target, rpc ? url.slice(4) : url);
+    if (!target && !rpc) return void res.writeHead(403).end();
+    proxy(req, res, rpc ? reads : target!, rpc ? url.slice(4) : url);
   });
   return listen(life, server as unknown as Server);
 }

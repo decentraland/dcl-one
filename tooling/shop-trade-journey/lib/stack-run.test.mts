@@ -10,6 +10,7 @@ import { concat, keccak256, toHex } from "viem";
 import { buildEnvironment, cleanRevision, fingerprint, verifyBuilds } from "../build-local.mts";
 import { anchors, checked, hex } from "./stack-cache.mts";
 import { loginOnly } from "./stack-browser.mts";
+import { CallReverted } from "./stack-forks.mts";
 import { endpoint } from "./stack-gateway.mts";
 import { Lifetime, profile } from "./stack-life.mts";
 import { SEPOLIA_MANA } from "./contracts.mts";
@@ -134,7 +135,10 @@ test("the local wallet connects only for login and signs that login once", async
 test("the wire endpoint withholds node details, setup and sends on both networks", async () => {
   const life = new Lifetime();
   let calls = 0;
-  const read = async () => ++calls;
+  const read = async (method: string) => {
+    if (method === "eth_call" || method === "eth_estimateGas") throw new CallReverted();
+    return ++calls;
+  };
   await life.run(async () => {
     const port = await endpoint(life, { amoy: read, sepolia: read });
     for (const path of ["/amoy", "/sepolia"]) {
@@ -143,6 +147,11 @@ test("the wire endpoint withholds node details, setup and sends on both networks
       for (const m of ["anvil_nodeInfo", "anvil_impersonateAccount", "anvil_setBalance", "eth_sendRawTransaction", "eth_sendTransaction"])
         assert.equal((await rpc(m)).status, 403);
       assert.equal((await rpc("eth_chainId")).status, 200);
+      for (const method of ["eth_call", "eth_estimateGas"]) {
+        const response = await rpc(method);
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.json(), { id: 1, jsonrpc: "2.0", error: { code: 3, message: "execution reverted" } });
+      }
     }
     assert.equal(calls, 2);
   });
