@@ -38,6 +38,7 @@ class DevCiTest(unittest.TestCase):
     def test_linux_covered_inputs_skip_macos(self):
         for changed in (['apps/sites/src/shop/Hud.tsx'], ['apps/sites/src/app.ts', 'apps/bevy-explorer/src/play/package.json'],
                         ['tooling/tests/test_dev.py'], ['tooling/bevy-ci.py'],
+                        ['rendering/bevy-explorer/source/local-harness/replication/self-replica-table.py'],
                         ['docs/development.md', 'rendering/bevy-explorer/source/react-web/src/App.tsx',
                          'apps/sites/src/a.ts'],
                         ['services/catalyst/db/src/lib.rs'], ['library/protocol/proto/a.proto'],
@@ -46,6 +47,15 @@ class DevCiTest(unittest.TestCase):
                         ['.github/workflows/bevy-explorer-benchmark-dispatch.yml']):
             with self.subTest(changed=changed):
                 self.assertFalse(self.macos(*changed))
+
+    def test_the_replication_tables_run_their_tests_on_linux_only(self):
+        for name in ('self-replica-table.py', 'rig-table.py'):
+            table = f'rendering/bevy-explorer/source/local-harness/replication/{name}'
+            with self.subTest(table=table):
+                self.assertEqual(dev.watched_changes([table], self.dev), [table])
+                self.assertEqual(dev.needs_macos([table], self.dev), (False, 'Only Linux-covered inputs changed'))
+        self.assertEqual(dev.watched_changes(['rendering/bevy-explorer/source/local-harness/replication/self-replica.mjs'],
+                                             self.dev), [])
 
     def test_the_play_web_host_runs_the_jobs_on_linux_only(self):
         host = 'apps/bevy-explorer/src/play/App.tsx'

@@ -8,7 +8,7 @@ web client) and two live sessions through a deployed Pulse server.
 | --- | --- |
 | `rig-table.py` | Sums the rig's `cell` lines into its summary table, or sets two runs' perception measures side by side |
 | `self-replica.mjs` | Plays scripted movements under `/net_impair` conditions in the web client, recording each with `/self_replica` |
-| `self-replica-table.py` | Turns those recordings into the self-replica table |
+| `self-replica-table.py` | Turns those recordings, or a live pair's, into the self-replica table, its events and the perception metrics |
 
 Both Python scripts run with [uv](https://docs.astral.sh/uv/) (`uv run <script>`), which installs
 numpy for the table on first use. The recorder needs Node 24 and Chrome; it drives the page through
@@ -139,6 +139,17 @@ The table gives, per condition, the median over the scenarios of:
 `self-replica-table.py --help` gives the exact definitions and the frames left out around
 teleports; `--cells` adds one row per recording.
 
+`--events` adds the movement's events: stops, turns and jumps, found on the player's path and measured on
+the ghost at its playhead. It prints a summary row per recording (with `--before`, `before → after`) and
+one row per event.
+
+`--perception` adds the perception metrics M1–M13 with their bars, which [Sources](#sources) traces to
+their studies. Each column is one edges mode (`/remote_playback edges`, from the recording's `playback`),
+so `shared` and `two-piece` stand side by side, whether one run switches mode or `--before` holds the
+other mode's run. A value past its bar is marked ✗ at the network levels the bar holds at.
+
+`--help` defines each event's numbers and each metric, with its bar and the frames it reads.
+
 To judge a change, record the same matrix on the build before it and print both with
 `--before`. The profiles with loss vary from run to run, so compare their rows over several runs.
 
@@ -166,6 +177,25 @@ Two players through the deployed Pulse server, one watching the other. This is d
 
 Live latency includes the uplink, the server and the downlink, and varies by session more than by
 run.
+
+When each client records its own player and the other player as it draws it, in the self replica's
+format (`self-replica-table.py --help` lists the fields a live recording needs), the table measures A
+as B draws it:
+
+```sh
+uv run local-harness/replication/self-replica-table.py --live a.jsonl b.jsonl --events --merged-out live-after.jsonl
+```
+
+It prints the self replica's four numbers with B's receiver delay and the playhead's fitted offset from
+A's clock (`Live offset`), and warns when that fit sits at a bound of its range or had too few moving
+frames. The merged file reads as one recording later: compare two runs with
+`--before live-before.jsonl`, or read B as A draws it with `--live b.jsonl a.jsonl`.
+
+The fitted offset also takes up a ghost drawn a constant time late, so a live pair's E P95 does not
+compare with a self replica's; compare live pairs with live pairs.
+
+Run both clients on one machine, so both recordings read one wall clock. Between machines, any skew
+of their clocks adds to L, and to E P95 once the offset's fit reaches a bound.
 
 ## Sources
 
@@ -198,4 +228,8 @@ node local-harness/replication/self-replica.mjs --dry-run
 ```
 
 The self-test checks the four metrics on synthetic recordings (a ghost that plays the player
-exactly reads L at its delay and no error); the dry run checks the options and the timelines.
+exactly reads L at its delay and no error), finds the events of a recording with one stop, turn and
+jump, and merges back a live pair split from one recording; the dry run checks the options and the
+timelines. `tooling/tests/test_bevy_self_replica_table.py` runs the self-test, measures each event
+and perception metric on recordings with known errors, and holds the table of a fixed self-replica
+matrix to the same bytes, so the other options cannot move the self replica's numbers.
