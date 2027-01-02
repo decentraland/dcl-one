@@ -36,7 +36,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::chain_index::runtime::walker::BlockEvidence;
 use crate::chain_index::runtime::{Budget, ScanRange};
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
@@ -48,6 +48,9 @@ use super::events::{
 use super::{KIND_ADD_LAND, KIND_REMOVE_LAND, KIND_TRANSFER, LandAuthzState, Settings};
 use crate::jobs::JobContext;
 
+use crate::chain_index::logs::{LogSource, RpcSource};
+use crate::chain_index::observation::Recorder;
+use crate::chain_index::portal::dataset_chain;
 use crate::chain_index::rpc::{BlockHeader, HEADER_BATCH, RpcLog, hex_to_i64};
 use crate::chain_index::rpc::{Rpc, RpcCost, RpcError};
 use crate::shared::casts::{RowCount, len_i64, saturating_i64};
@@ -2064,7 +2067,9 @@ pub async fn sync_range(
         let reached_header = if reached == upper {
             None
         } else {
-            Some(rpc.block_header(reached).await?)
+            let header = rpc.block_header(reached).await?;
+            read_hash_again(rpc, &header).await?;
+            Some(header)
         };
         let after = rpc.block_header(upper).await?;
         if !before.same_block(&after) {
@@ -2139,6 +2144,20 @@ pub async fn sync_range(
     Ok(())
 }
 
+/// Fails when a second read of `first`'s block answers another hash: one of
+/// the two came from a node on another branch. For a hash that nothing else
+/// confirms, and that later passes judge a reorg by.
+async fn read_hash_again(rpc: &Rpc<'_>, first: &BlockHeader) -> Result<(), IndexError> {
+    let again = rpc.block_header(first.number).await?;
+    if !again.hash.eq_ignore_ascii_case(&first.hash) {
+        return Err(IndexError::Rpc(format!(
+            "block {} answered two hashes, {} and {}; nothing was written",
+            first.number, first.hash, again.hash
+        )));
+    }
+    Ok(())
+}
+
 /// Compares the cursor block's recorded hash with the chain's. A cursor
 /// without one (a row from before the hash was kept, or just rewound to
 /// the start block) records the chain's. On a match, a missing or stale
@@ -2150,6 +2169,8 @@ pub async fn sync_range(
 /// to the checkpoint when the chain still has the checkpoint's hash there,
 /// and to the block before the start block otherwise (no checkpoint yet,
 /// or a reorg deeper than it), and answers the block it now stands on.
+/// Every hash stored here, and every mismatch, takes two equal reads
+/// ([`read_hash_again`]).
 async fn check_cursor_block(
     state: &LandAuthzState,
     rpc: &Rpc<'_>,
@@ -2180,6 +2201,12 @@ async fn check_cursor_block(
         return Ok(None);
     };
     let header = rpc.block_header(last_height).await?;
+    if stored
+        .as_ref()
+        .is_none_or(|stored| !stored.eq_ignore_ascii_case(&header.hash))
+    {
+        read_hash_again(rpc, &header).await?;
+    }
     match stored {
         None => {
             sqlx::query(
@@ -2203,6 +2230,7 @@ async fn check_cursor_block(
             if stale && candidate >= row_block(settings.start_block) {
                 // At or past the start block, so non-negative.
                 let checkpoint = rpc.block_header(candidate.unsigned_abs()).await?;
+                read_hash_again(rpc, &checkpoint).await?;
                 let again = rpc.block_header(last_height).await?;
                 if !again.same_block(&header) {
                     return Err(IndexError::Rpc(format!(
@@ -2231,13 +2259,13 @@ async fn check_cursor_block(
             if let (Some(block), Some(hash)) = (checkpoint_block, checkpoint_hash)
                 && block < last_block
                 && block >= row_block(settings.start_block)
-                && rpc
-                    .block_header(block.unsigned_abs())
-                    .await?
-                    .hash
-                    .eq_ignore_ascii_case(&hash)
             {
-                to = (block, Some(hash));
+                let header = rpc.block_header(block.unsigned_abs()).await?;
+                if header.hash.eq_ignore_ascii_case(&hash) {
+                    to = (block, Some(hash));
+                } else {
+                    read_hash_again(rpc, &header).await?;
+                }
             }
             let (to, to_hash) = to;
             if !rewind_reorg(&state.pool, settings, last_block, to, to_hash.as_deref()).await? {
@@ -2367,9 +2395,22 @@ fn replay_begun(state: &LandAuthzState, started: ReplayStart) -> anyhow::Result<
     }
 }
 
-type HeadSender = tokio::sync::oneshot::Sender<(u64, DateTime<Utc>)>;
+/// An endpoint on another chain answers every height with an unknown hash,
+/// which reads as a deep reorg: events deleted and rights withdrawn. Refuse
+/// it, or one that cannot name its chain, before anything is written.
+async fn check_chain(source: &RpcSource<'_>, network: &str) -> anyhow::Result<()> {
+    let expected = dataset_chain(network)
+        .with_context(|| format!("no chain id is known for LAND network {network:?}"))?;
+    let served = source.chain_id().await.context("eth_chainId")?.value;
+    ensure!(
+        served == expected,
+        "the endpoint serves chain {served}, not {expected}: refusing to index LAND from it"
+    );
+    Ok(())
+}
 
-/// One periodic pass: replay if requested, check the cursor block's hash
+/// One periodic pass: verify the endpoint's chain ([`check_chain`]), replay
+/// if requested, check the cursor block's hash
 /// ([`check_cursor_block`]), catch up to the confirmed head under the request
 /// budget, and when caught up fold and (within [`HEAD_LAG_BLOCKS`] of the
 /// confirmed head, with no `stop_block` holding the index short) publish.
@@ -2377,7 +2418,7 @@ async fn run_pass_to_publication(
     state: &LandAuthzState,
     ctx: &JobContext,
     deadline: Option<tokio::time::Instant>,
-    observation: Option<HeadSender>,
+    recorder: Option<&Recorder<'_>>,
     sent: &AtomicUsize,
 ) -> anyhow::Result<(PassOutcome, bool)> {
     let settings = &state.settings;
@@ -2385,6 +2426,15 @@ async fn run_pass_to_publication(
         bail!("ETH_RPC_URL is unset: the land-authz indexer has no log source");
     };
     let pool = &state.pool;
+    let cost = land_rpc_cost(&settings.network, "walk");
+    let rpc = Rpc::at(&state.http, rpc_url)
+        .with_cost(&cost)
+        .counting(sent);
+    let mut source = RpcSource::new(rpc);
+    if let Some(recorder) = recorder {
+        source = source.recording(recorder);
+    }
+    check_chain(&source, &settings.network).await?;
     // The replay counts as done only once its rewind is durable: a failed
     // write leaves it requested, and the next pass tries again.
     let replay = settings
@@ -2430,10 +2480,6 @@ async fn run_pass_to_publication(
             .context("cursor row after the replay rewind")?;
         tracing::warn!(network = %settings.network, from, "land-authz: replay started; LAND rights are unavailable until it is folded at head. Unset LAND_AUTHZ_REPLAY_FROM_BLOCK once it has published: while it is set, every restart replays again");
     }
-    let cost = land_rpc_cost(&settings.network, "walk");
-    let rpc = Rpc::at(&state.http, rpc_url)
-        .with_cost(&cost)
-        .counting(sent);
     if let Some(to) = check_cursor_block(state, &rpc, row.last_block)
         .await
         .context("checking the cursor block's hash")?
@@ -2447,14 +2493,10 @@ async fn run_pass_to_publication(
             false,
         ));
     }
-    let observed_at = Utc::now();
-    let head = rpc.head_block().await.context("eth_blockNumber")?;
+    let head = source.head().await.context("eth_blockNumber")?.value;
     // Every height the pass handles is at most the head ([`row_block`]).
     if i64::try_from(head).is_err() {
         bail!("eth_blockNumber {head} is past the bigint range");
-    }
-    if let Some(sender) = observation {
-        let _ = sender.send((head, observed_at));
     }
     let confirmed = head.saturating_sub(settings.confirmations);
     let target = settings.stop_block.map_or(confirmed, |s| s.min(confirmed));
@@ -2559,51 +2601,22 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
     run_pass_with_budget(state, ctx, crate::LIVE_PASS_TIME_LIMIT).await
 }
 
-/// Only the scheduled job identifies the provider for metrics. Use the
-/// walk's own head even on an empty range or if a later step fails. The
-/// observation shares no request budget or result with publication.
+/// Only the scheduled job records the verified head for metrics, even when
+/// the range is empty or a later step fails.
 pub(crate) async fn run_job_pass(
     state: &LandAuthzState,
     ctx: &JobContext,
 ) -> anyhow::Result<PassOutcome> {
-    use crate::chain_index::logs::{LogSource, RpcSource};
-
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let budget = crate::LIVE_PASS_TIME_LIMIT;
-    let deadline = tokio::time::Instant::now() + budget + LEGACY_REPAIR_TIME_LIMIT;
     let sent = AtomicUsize::new(0);
-    let pass = run_pass_inner(state, ctx, budget, Some(tx), &sent);
-    let observe = async {
-        let Ok((head, at)) = rx.await else { return };
-        let Some(url) = state.settings.rpc_url.as_deref() else {
-            return;
-        };
-        // LAND reads block hashes and height, neither of which verifies the
-        // chain. A previous pass (even at this URL) may predate a failover.
-        let cost = land_rpc_cost(&state.settings.network, "observation");
-        let source = RpcSource::new(Rpc::at(&state.http, url).with_cost(&cost).counting(&sent));
-        let verify = async {
-            let Ok(chain) = source.chain_id().await else {
-                return;
-            };
-            if crate::chain_index::portal::dataset_chain(&state.settings.network)
-                == Some(chain.value)
-            {
-                crate::chain_index::observation::record(&state.pool, url, chain.value, head, at)
-                    .await;
-            }
-        };
-        // Never extend the live publication + repair allowance or hold up
-        // shutdown for an endpoint that ignores the identity request.
-        let until = deadline.min(tokio::time::Instant::now() + std::time::Duration::from_secs(2));
-        tokio::select! {
-            biased;
-            _ = ctx.cancel.cancelled() => {}
-            _ = tokio::time::sleep_until(until) => {}
-            _ = verify => {}
-        }
-    };
-    let (result, ()) = tokio::join!(pass, observe);
+    let recorder = Recorder::new(&state.pool);
+    let result = run_pass_inner(
+        state,
+        ctx,
+        crate::LIVE_PASS_TIME_LIMIT,
+        Some(&recorder),
+        &sent,
+    )
+    .await;
     let rpc_sends = sent.into_inner();
     // A failed pass has spent its requests too.
     tracing::info!(
@@ -2633,20 +2646,14 @@ async fn run_pass_inner(
     state: &LandAuthzState,
     ctx: &JobContext,
     budget: std::time::Duration,
-    observation: Option<HeadSender>,
+    recorder: Option<&Recorder<'_>>,
     sent: &AtomicUsize,
 ) -> anyhow::Result<PassOutcome> {
     let deadline = tokio::time::Instant::now() + budget;
     let refreshing = cursor(&state.pool, &state.settings.network)
         .await?
         .is_some_and(|cursor| cursor.folded_block.is_some());
-    let pass = run_pass_to_publication(
-        state,
-        ctx,
-        refreshing.then_some(deadline),
-        observation,
-        sent,
-    );
+    let pass = run_pass_to_publication(state, ctx, refreshing.then_some(deadline), recorder, sent);
     // A first full replay can need the existing long fold budget. It cannot
     // supply financial evidence until it publishes. Live refreshes are bounded
     // so their publication gap has a finite freshness allowance.
