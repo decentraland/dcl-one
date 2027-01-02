@@ -285,7 +285,7 @@ pub(crate) fn session_payment_settled(session: &JsonValue) -> bool {
 /// settled event lands first flips it; any later one finds it paid. One
 /// charged another amount or currency is marked processing too: its buyer
 /// paid, so it is not one to go back to, and `stale_processing_orders`
-/// reports it.
+/// reports it, unless the whole charge has already gone back, which ends it.
 async fn settle_session(
     state: &SharedState,
     tx: &mut Tx<'_>,
@@ -340,6 +340,12 @@ async fn settle_session(
         && let Some(payment_intent) = payment_intent
     {
         Credits::mark_order_processing_by_session_in_tx(tx, session_id, payment_intent).await?;
+        if Credits::end_order_refunded_before_in_tx(tx, payment_intent).await? {
+            let ended = ReversalOutcome::OrderEnded;
+            log_reversal(&ended, event_id, payment_intent, "charge.refunded", facts);
+            facts.alert_queued |=
+                alerts::record_reversal(tx, &ended, event_id, payment_intent, "refund").await?;
+        }
     }
     let settled = Settled {
         event_id,

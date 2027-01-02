@@ -8957,6 +8957,12 @@ with the greatest cumulative refund and the latest dispute identity.
 A won fact suppresses only that exact dispute; a missing legacy identity
 remains disputed until reconciled by an operator.
 
+A Checkout order that was charged another amount or currency credits nothing
+and stays `pending` until its whole charge goes back, which ends it as
+`failed`. When the refund arrives first, the session's event ends the order:
+it looks for a `charge.refunded` of the whole charge in
+`credits.stripe_events`, by the reversal index on the event's PaymentIntent.
+
 A reversal of a paid purchase records its previous refund counters and the
 amount actually removed from each wallet bucket in
 `credits.dispute_revocations`, keyed by purchase. The snapshot includes the
