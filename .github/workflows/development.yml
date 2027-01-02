@@ -1,727 +1,34 @@
-name: Development environment
-on:
-  workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'flake.*'
-      - 'infra/dev/**'
-      - 'infra/gateway/**'
-      - 'infra/packages/**'
-      # the workers' images, which the flake evaluates beside the packages
-      - 'infra/containers/profile-images.nix'
-      - 'infra/containers/wearable-validator.nix'
-      - 'infra/containers/layered.nix'
-      - 'tooling/dev*'
-      - 'tooling/catalyst-test*'
-      - 'tooling/enet-provenance.py'
-      - 'tooling/*.py'
-      - 'tooling/docker-hub-pull.sh'
-      - 'tooling/tests/**'
-      - 'tooling/migration/**'
-      - 'tooling/index-proof/**'
-      - '.github/workflows/index-verification.yml'
-      - 'services/catalyst/**'
-      # the node never links the scene CLI, but the workspace reads its manifest; sdk.yml lints its sources
-      - 'apps/dcl-scene-cli/Cargo.toml'
-      - 'library/**'
-      # the SDK is TypeScript nothing here builds; sdk.yml tests it
-      - '!library/js-sdk-toolchain/**'
-      - '.cargo/**'
-      - 'apps/sites/**'
-      # the Sites /play web host, which Sites compiles
-      - 'apps/bevy-explorer/src/play/**'
-      - 'schemas/**'
-      - 'Makefile'
-      - '.github/workflows/development.yml'
-      - '.github/workflows/bevy-explorer-benchmark-dispatch.yml'
-      # tooling/tests/test_dev_workflow.py reads its label logic
-      - '.github/workflows/creator-hub-ci.yml'
-      # tooling/tests/test_dev_workflow.py and test_image_cache.py run its sweep script
-      - '.github/workflows/closed-pr-cache.yml'
-      - '.github/actions/install-nix/**'
-      - '!**/*.md'
-      - '!docs/**'
-      - '!services/catalyst/docs/**'
-      - '!rendering/bevy-explorer/docs/**'
-      - 'apps/sites/content/**'
-      - 'services/catalyst/**/tests/fixtures/**'
-      - 'library/**/tests/fixtures/**'
-  # Every pull request, so "CI gate" always reports and can be a required check; the `changes` plan skips the
-  # heavy jobs when nothing under push.paths changed (a skipped job counts as passing for a required check).
-  # ready_for_review: the Explorer CI gate fails a draft's held run, so the smoke job reads the ready run.
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+name: Compare Sites sites-joined-cache
+on: workflow_dispatch
 permissions:
   contents: read
   actions: read
-concurrency:
-  # Keep every main push, including those queued behind an earlier run.
-  group: development-${{ github.event_name == 'push' && github.run_id || github.ref }}
-  # Main runs finish: they are the macOS check for source that PRs test on Linux only.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-env:
-  ERROR_PAGE_LFS: library/ui/apps/sites/assets/errors/**,library/ui/assets/**,library/ui/foundations/typography/fonts/**
 jobs:
-  changes:
-    name: Changes
-    if: github.event_name != 'workflow_dispatch'
+  compare:
+    name: Sites sites-joined-cache
+    if: github.ref == 'refs/heads/ci/check-sites-joined-cache-20270102'
+    timeout-minutes: 95
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
-    timeout-minutes: 10
-    outputs:
-      run: ${{ steps.plan.outputs.run }}
-      split-web: ${{ steps.plan.outputs.rust == 'false' && steps.web-coverage.outputs.run-web-unit-tests == 'true' && steps.web-queue.outputs.quick == 'true' }}
-      web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}
-      rust: ${{ steps.plan.outputs.rust }}
-      index: ${{ steps.index.outputs.run }}
-      draft-web: ${{ steps.draft-web.outputs.run }}
-      draft-rust: ${{ steps.draft-web.outputs.rust }}
-      draft-clippy: ${{ steps.draft-web.outputs.clippy }}
     steps:
-      # A slow start is a reason to keep two Web jobs. Read only this attempt, before checkout.
-      - name: Check the initial runner wait
-        if: github.event_name == 'pull_request'
-        id: web-queue
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 - <<'PY'
-          from datetime import datetime
-          import json, os, subprocess
-
-          run = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
-          path = f"{run}/attempts/{os.environ['GITHUB_RUN_ATTEMPT']}/jobs"
-          quick = False
-          try:
-              data = subprocess.check_output(['gh', 'api', path], timeout=5, stderr=subprocess.DEVNULL)
-              job, = [j for j in json.loads(data)['jobs'] if j['name'] == 'Changes']
-              start, created = (datetime.strptime(job[k], '%Y-%m-%dT%H:%M:%SZ') for k in ('started_at', 'created_at'))
-              wait = (start - created).total_seconds()
-              quick = 0 <= wait <= 30
-              print(f"Changes waited {wait:.0f} s for a runner.")
-          except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
-              print("Runner wait unavailable. Keep the standard Web plan.")
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              print(f'quick={str(quick).lower()}', file=output)
-          PY
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
           persist-credentials: false
-      - name: Select index verification
-        id: index
-        env:
-          BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
-        run: python3 tooling/index-proof/inputs.py "$BASE" HEAD >> "$GITHUB_OUTPUT"
-      - name: Select the jobs
-        if: github.event_name == 'pull_request'
-        id: plan
-        env:
-          CI_MACOS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:macos') }}
-        run: python3 tooling/dev-ci.py plan
-      # GitHub records the merge SHA here. The Actions runs API reports only the branch head.
-      - name: Select web unit coverage for PR ${{ github.event.pull_request.number }} at ${{ github.sha }} (${{ github.event.pull_request.draft && 'draft' || 'ready' }})
-        if: github.event_name == 'pull_request'
-        id: web-coverage
-        env:
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 tooling/dev-ci.py
-      - name: Check Web and backend coverage from the draft
-        id: draft-web
-        if: >-
-          github.event_name == 'pull_request' && github.event.action == 'ready_for_review'
-          && github.run_attempt == '1' && steps.plan.outputs.run == 'true'
-          && github.event.pull_request.head.repo.full_name == github.repository
-          && !contains(github.event.pull_request.labels.*.name, 'ci:macos')
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          WEB_UNITS: ${{ steps.web-coverage.outputs.run-web-unit-tests }}
-          RUST_PLAN: ${{ steps.plan.outputs.rust }}
-        run: python3 tooling/ci-draft-web.py
-      # These suites read files outside push.paths, so every pull request runs them.
-      - name: Run the workflow tests
-        if: github.event_name == 'pull_request'
-        run: python3 -m unittest tooling.tests.test_dev_workflow tooling.tests.test_ci_local tooling.tests.test_ui_gallery_receipt.WorkflowTest tooling.tests.test_image_cache.CompileWorkflowTest
-  rust:
-    name: Rust tests
-    needs: changes
-    # Runs whatever the plan's outcome unless it found nothing to test or no input of the Rust tests; without a
-    # plan (other events, a failed plan step) it runs. PRs run on Linux; main and the ci:macos label add macOS.
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.rust != 'false' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:macos') && '["ubuntu-26.04"]' || '["ubuntu-26.04", "macos-15"]') }}
-        # Each shard builds its assigned integration tests and runs the binaries selected by recorded times.
-        # One shard also runs the provisioned Archipelago tests (CATALYST_TEST_PROVISIONED_SHARD).
-        shard: [1, 2, 3]
-    runs-on: ${{ matrix.os == 'ubuntu-26.04' && (vars.RUNNER_LINUX_X86 || 'ubuntu-26.04')
-      || matrix.os == 'macos-15' && (vars.RUNNER_MACOS || 'macos-15')
-      || matrix.os }}
-    timeout-minutes: 100
-    env:
-      CATALYST_TEST_SHARD: ${{ matrix.shard }}/3
-      CATALYST_TEST_PROVISIONED_SHARD: '1'
-      # The doc-tests run in one shard (tooling/catalyst-test.sh).
-      CATALYST_TEST_DOC_SHARD: '2'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_INCREMENTAL: '0'
-      FOUNDATION_DEV_STARTUP_TIMEOUT: '120'
-      # The cluster holds only scratch databases; see tooling/dev.py DISPOSABLE_POSTGRES_SETTINGS.
-      FOUNDATION_DEV_DISPOSABLE_POSTGRES: '1'
-      CATALYST_TEST_BINARY_TIMEOUT: ${{ matrix.os == 'macos-15' && '1800' || '900' }}
-    steps:
-      - name: Reserve disk space for the Rust test build
-        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
-        run: |
-          # The catalyst test build, the Nix store and the pnpm store can fill the disk of a hosted runner.
-          # The delete takes time, so it runs only when 25 GB or less is free.
-          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc 0-9)
-          if [ "${avail:-0}" -le 25 ]; then
-            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc /usr/local/.ghcup
-          fi
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
           fetch-depth: 2
+          ref: cb641a66be7cd1bfb27f02d03858d46cd50cb0a6
+      - name: Fetch the static page assets
+        run: git lfs pull --include="apps/sites/content/docs/creator/images/wearables-and-emotes/creating-wearables/19_skin_uv.webp,library/ui/apps/sites/assets/errors/**,library/ui/assets/**,library/ui/foundations/typography/fonts/**" --exclude=''
       - uses: ./.github/actions/install-nix
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
-          primary-key: nix-store-${{ runner.os }}-${{ runner.arch }}-ci-${{ hashFiles('flake.nix', 'flake.lock', 'services/catalyst/rust-toolchain.toml', 'infra/dev/**', 'infra/packages/**') }}
-          restore-prefixes-first-match: nix-store-${{ runner.os }}-${{ runner.arch }}-ci-
-          save: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && matrix.shard == 1 }}
-          gc-max-store-size: 0
-      - name: Root the shell and the flake inputs
-        run: |
-          mkdir -p .cache/nix-roots
-          nix develop .#ci --profile .cache/nix-roots/env --command true
-          nix-store --add-root .cache/nix-roots/input -r $(nix flake archive --json | jq -r '.inputs | .. | .path? // empty') > /dev/null
-      - name: Verify the exact public ENet source pin
-        run: nix develop .#ci --command python3 tooling/enet-provenance.py
-      - name: Put the Nix Rust toolchain on PATH for the cache action
-        run: |
-          toolchain=$(dirname "$(nix develop .#ci --command bash -c 'command -v cargo')")
-          test -x "$toolchain/rustc"
-          echo "$toolchain" >> "$GITHUB_PATH"
-      - name: Restore the Rust dependency cache
-        id: deps
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        env:
-          # The key hashes every toolchain rustup lists, so the runner image's own would
-          # miss the cache on each image update. An unusable home makes rustup fail, and
-          # only the Nix rustc counts.
-          RUSTUP_HOME: /dev/null
-        with:
-          # Dependencies only: before saving, the action removes the output of the crates
-          # under services/catalyst (every test binary of theirs) and the extracted registry
-          # sources, so the entry stays near one gigabyte instead of accumulating a full
-          # artifact set per Cargo.lock change. The library members outside that directory
-          # stay in the entry; their output is tens of megabytes.
-          # flake.lock joins the key because the action cannot see the Nix-provided libraries.
-          # First attempts only: a re-run of an older main run would save a superseded
-          # entry as the newest one, and the sweep keeps the newest.
-          workspaces: services/catalyst
-          shared-key: dev-tests-${{ hashFiles('flake.lock') }}
-          save-if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && matrix.shard == 1 }}
-          cache-on-failure: true
-      # cache-hit is false for a partial match too, which is every PR whose manifests differ
-      # from main's last save; the restored target directory tells it apart from a miss.
-      - name: Check whether the dependency cache restored an entry
-        id: deps-restored
-        run: |
-          if [ -d services/catalyst/target/debug/deps ]; then restored=true; else restored=false; fi
-          echo "restored=$restored" >> "$GITHUB_OUTPUT"
-          # The v8 build script copies the prebuilt library to target/debug/gn_out, which the
-          # dependency cache does not keep, while it keeps the script's fingerprint. When a
-          # changed Cargo.lock makes v8 itself recompile, the script counts as fresh and the
-          # link finds no rusty_v8; dropping its fingerprint makes it copy the library again.
-          # An exact cache hit has nothing to recompile, so it keeps the fingerprint.
-          if [ "$restored" = true ] && [ "${{ steps.deps.outputs.cache-hit }}" != true ] && ! compgen -G 'services/catalyst/target/debug/gn_out/obj/*rusty_v8*' > /dev/null; then
-            rm -rf services/catalyst/target/debug/build/v8-* services/catalyst/target/debug/.fingerprint/v8-*
-          fi
-      - name: Select a Linux Rust test snapshot
-        id: test-key
-        if: >-
-          runner.os == 'Linux' && runner.arch == 'X64' && runner.environment == 'github-hosted'
-          && ((github.event_name == 'pull_request' && github.event.action != 'ready_for_review'
-          && github.event.pull_request.head.repo.full_name == github.repository)
-          || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1'))
-        continue-on-error: true
-        env:
-          SHARD: ${{ matrix.shard }}
-        shell: bash
-        run: |
-          # These inputs invalidate large parts of the workspace. Within one four-hour window
-          # Cargo can rebuild individual crates from the remaining source changes.
-          hash=$({
-            printf '%s\n' "$GITHUB_WORKSPACE" "$(command -v rustc)"
-            git ls-tree HEAD -- .cargo flake.nix flake.lock schemas library/dcl-auth library/dcl-http \
-              services/catalyst/Cargo.lock services/catalyst/Cargo.toml services/catalyst/db \
-              services/catalyst/shared tooling/cargo-mtimes.py
-          } | sha256sum | cut -d' ' -f1)
-          slot=$(( $(date +%s) / 14400 ))
-          echo "key=catalyst-tests-v1-$GITHUB_REPOSITORY-Linux-X64-$SHARD-$slot-$hash" >> "$GITHUB_OUTPUT"
-      - name: Look up the Rust test snapshot
-        id: test-cache
-        if: steps.test-key.outputs.key != ''
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/catalyst-tests
-          key: ${{ steps.test-key.outputs.key }}
-          lookup-only: ${{ github.event_name == 'push' }}
-      - name: Install the exact Rust test snapshot
-        if: github.event_name == 'pull_request' && steps.test-cache.outputs.cache-hit == 'true'
-        shell: bash
-        run: |
-          # A partial download never overlays the dependency cache. Only unchanged tracked
-          # sources recover their build-time timestamps. All test binaries still run.
-          snapshot="$RUNNER_TEMP/catalyst-tests"
-          target=services/catalyst/target
-          test -d "$snapshot/debug/deps" && test -s "$snapshot/cargo-mtimes.json" || exit 0
-          if ! python3 tooling/cargo-mtimes.py restore "$snapshot"; then
-            echo "::warning::Skipping Rust test snapshot with unreadable file times"
-            exit 0
-          fi
-          mkdir -p "$target"
-          if [ -d "$target/debug" ]; then mv "$target/debug" "$RUNNER_TEMP/catalyst-deps"; fi
-          mv "$snapshot/debug" "$target/debug"
-      # Optional: without the tool, or without its server, the tests compile as before.
-      - name: Install the optional compiler cache
-        id: compiler-cache
-        continue-on-error: true
-        uses: Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: v0.19.0
-          disable_annotations: true
-      - name: Render the pull request base for rolling schema tests
-        if: github.event_name == 'pull_request'
-        run: |
-          base=$(git rev-parse HEAD^1)
-          if ! git diff --quiet "$base" HEAD -- schemas services/catalyst/db services/catalyst/tests/schema_rollout.rs tooling/catalyst-test-rollout-base.sh; then
-            bash tooling/catalyst-test-rollout-base.sh "$base" "$RUNNER_TEMP/rollout-base"
-            echo "CATALYST_TEST_ROLLOUT_REQUIRED=1" >> "$GITHUB_ENV"
-            echo "CATALYST_TEST_ROLLOUT_BASE=$RUNNER_TEMP/rollout-base" >> "$GITHUB_ENV"
-          fi
-      - name: Prepare memory storage for disposable PostgreSQL
-        if: github.event_name == 'pull_request' && runner.os == 'Linux' && runner.environment == 'github-hosted'
-        run: |
-          # Cloning and dropping the scratch databases touches thousands of files per test.
-          # Leave existing clusters alone, including a link left by a repeated setup.
-          data=.cache/dev/postgres
-          if [[ "$FOUNDATION_DEV_DISPOSABLE_POSTGRES" == 1 && ! -e "$data" && ! -L "$data" &&
-                -d /dev/shm && -w /dev/shm && "$(stat -f -c %T /dev/shm)" == tmpfs ]] &&
-             df -Pk /dev/shm | awk 'NR == 2 { ok = $4 >= 6*1024*1024 } END { exit !ok }' &&
-             awk '$1 == "MemAvailable:" { ok = $2 >= 10*1024*1024 } END { exit !ok }' /proc/meminfo &&
-             mkdir -p .cache/dev && scratch=$(mktemp -d /dev/shm/dcl-postgres.XXXXXXXX); then
-            if ln -sT "$scratch" "$data"; then
-              # A third process can keep another batch of scratch databases until it exits.
-              jobs=2
-              if [[ "$(nproc)" == 4 && -z "${RUST_TEST_THREADS:-}" ]] &&
-                 df -Pk /dev/shm | awk 'NR == 2 { ok = $4 >= 7*1024*1024 } END { exit !ok }' &&
-                 awk '$1 == "MemAvailable:" { ok = $2 >= 11*1024*1024 } END { exit !ok }' /proc/meminfo; then
-                jobs=3
-              fi
-              printf '%s\n' CATALYST_TEST_BATCHES=1 "CATALYST_TEST_JOBS=$jobs" >> "$GITHUB_ENV"
-              echo "Disposable PostgreSQL storage is on tmpfs"
-              exit 0
-            fi
-            rmdir "$scratch"
-          fi
-          echo "Using the default PostgreSQL storage"
-      - name: Run backend tests with PostgreSQL and isolated NATS
-        # ENet verification and auth stress still run. Reuse only the earlier backend step.
-        if: github.run_attempt != '1' || needs.changes.result != 'success' || needs.changes.outputs.draft-rust == ''
-        timeout-minutes: ${{ matrix.os == 'macos-15' && 85 || 40 }}
-        env:
-          SCCACHE_GHA_ENABLED: 'true'
-          SCCACHE_GHA_VERSION: dcl-dev-rust-tests-v1
-          # The server stays until the job ends, so the statistics after the tests are complete.
-          SCCACHE_IDLE_TIMEOUT: '0'
-          # Only with the dependencies restored, from an exact or a partial key: the compiler cache
-          # then holds what that entry does not, the workspace crates, the separate rusty_enet
-          # workspace (about 40 results) and usually only the few changed dependencies.
-          USE_COMPILER_CACHE: ${{ steps.deps-restored.outputs.restored == 'true' && steps.compiler-cache.outcome == 'success' }}
-        run: |
-          # The wrapper is set here, not in the job environment, so the dependency cache key stays
-          # unchanged, and only after the server starts against the GitHub cache.
-          if [ "$USE_COMPILER_CACHE" = true ] && sccache --start-server; then
-            export RUSTC_WRAPPER=sccache
-          else
-            echo "Compiler cache off: the tests compile without it."
-          fi
-          status=0
-          nix develop .#ci --command bash tooling/dev-test.sh rust || status=$?
-          [ -z "${RUSTC_WRAPPER:-}" ] || sccache --show-stats || true
-          exit "$status"
-      - name: Run provisioned auth stress
-        if: matrix.shard == 2
-        run: |
-          source tooling/catalyst-test-resources.sh
-          if [ "$RUNNER_OS:$RUNNER_ENVIRONMENT" = macOS:github-hosted ]; then provision_hosted_macos_test_resources; fi
-          nix develop .#ci --command bash -euo pipefail -c '
-          source tooling/catalyst-test-resources.sh
-          prepare_catalyst_test_resources
-          python3 tooling/dev-regressions.py --auth-stress
-          '
-      - name: Stage the successful Rust test build
-        id: test-stage
-        if: >-
-          github.event_name == 'push' && github.ref == 'refs/heads/main'
-          && steps.test-key.outputs.key != '' && steps.test-cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        shell: bash
-        run: |
-          # Hard links keep the dependency cache's post step intact without a second disk copy.
-          snapshot="$RUNNER_TEMP/catalyst-tests"
-          mkdir "$snapshot"
-          cp -al services/catalyst/target/debug "$snapshot/debug"
-          python3 tooling/cargo-mtimes.py record "$snapshot"
-      - name: Save the Rust test snapshot
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.test-stage.outcome == 'success'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/catalyst-tests
-          key: ${{ steps.test-key.outputs.key }}
-      - name: Preserve database logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: development-rust-logs-${{ runner.os }}-${{ runner.arch }}-${{ matrix.shard }}
-          path: .cache/dev/*.log
-          retention-days: 7
-  clippy:
-    name: Rust clippy
-    needs: changes
-    # Same selection as the Rust tests; Linux only, the lints do not depend on the platform.
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.rust != 'false' }}
-    runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
-    timeout-minutes: 60
-    env:
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_INCREMENTAL: '0'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/install-nix
-      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
-        with:
-          primary-key: nix-store-${{ runner.os }}-${{ runner.arch }}-ci-${{ hashFiles('flake.nix', 'flake.lock', 'services/catalyst/rust-toolchain.toml', 'infra/dev/**', 'infra/packages/**') }}
-          restore-prefixes-first-match: nix-store-${{ runner.os }}-${{ runner.arch }}-ci-
-          save: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' }}
-          gc-max-store-size: 0
-      - name: Root the shell and the flake inputs
-        run: |
-          mkdir -p .cache/nix-roots
-          nix develop .#ci --profile .cache/nix-roots/env --command true
-          nix-store --add-root .cache/nix-roots/input -r $(nix flake archive --json | jq -r '.inputs | .. | .path? // empty') > /dev/null
-      - name: Put the Nix Rust toolchain on PATH
-        run: |
-          toolchain=$(dirname "$(nix develop .#ci --command bash -c 'command -v cargo')")
-          test -x "$toolchain/rustc"
-          echo "$toolchain" >> "$GITHUB_PATH"
-      - name: Rustfmt over the workspace
-        # Needs no build, so it runs before the cache restore and a difference fails the job at once.
-        # A pull request that changes only the scene CLI sources skips this job; sdk.yml checks those.
-        run: bash tooling/dev-fmt.sh --check
-      - name: Restore the Rust dependency cache
-        if: github.run_attempt != '1' || needs.changes.result != 'success' || needs.changes.outputs.draft-clippy == ''
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        env:
-          # Only the Nix rustc enters the key; see the Rust tests job.
-          RUSTUP_HOME: /dev/null
-        with:
-          # Clippy keeps check metadata, not the test build's artifacts, so it has its own entry.
-          workspaces: services/catalyst -> target-clippy
-          shared-key: dev-clippy-${{ hashFiles('flake.lock') }}
-          save-if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' }}
-          cache-on-failure: true
-      - name: Select a Linux Clippy snapshot
-        id: lint-key
-        if: >-
-          runner.os == 'Linux' && runner.arch == 'X64' && runner.environment == 'github-hosted'
-          && github.run_attempt == '1'
-          && ((github.event_name == 'pull_request' && github.event.action != 'ready_for_review'
-          && github.event.pull_request.head.repo.full_name == github.repository)
-          || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
-        continue-on-error: true
-        run: python3 tooling/dev-clippy-cache.py >> "$GITHUB_OUTPUT"
-      - name: Look up the Clippy snapshot
-        id: lint-cache
-        if: steps.lint-key.outputs.key != ''
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/catalyst-clippy
-          key: ${{ steps.lint-key.outputs.key }}
-          lookup-only: ${{ github.event_name == 'push' }}
-      - name: Install the exact Clippy snapshot
-        if: github.event_name == 'pull_request' && steps.lint-cache.outputs.cache-hit == 'true'
-        shell: bash
-        run: |
-          snapshot="$RUNNER_TEMP/catalyst-clippy"
-          target=services/catalyst/target-clippy
-          test -d "$snapshot/debug/deps" && test -s "$snapshot/cargo-mtimes.json" || exit 0
-          if ! python3 tooling/dev-clippy-cache.py "$snapshot/cargo-mtimes.json" ||
-             ! python3 tooling/cargo-mtimes.py restore "$snapshot"; then
-            echo "::warning::Keeping the dependency cache because source times cannot prove freshness"
-            exit 0
-          fi
-          mkdir -p "$target"
-          if [ -d "$target/debug" ]; then mv "$target/debug" "$RUNNER_TEMP/clippy-dependencies"; fi
-          mv "$snapshot/debug" "$target/debug"
-      - name: Clippy over every workspace target
-        if: github.run_attempt != '1' || needs.changes.result != 'success' || needs.changes.outputs.draft-clippy == ''
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy
-        run: |
-          nix develop .#ci --command bash -c \
-            '[ -z "${CATALYST_RUSTY_V8_ARCHIVE:-}" ] || export RUSTY_V8_ARCHIVE="$CATALYST_RUSTY_V8_ARCHIVE"; exec "$@"' \
-            bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets -- -D warnings
-      - name: Clippy with the TypeScript export types
-        if: github.run_attempt != '1' || needs.changes.result != 'success' || needs.changes.outputs.draft-clippy == ''
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy
-        # catalyst/ts turns on every crate's ts feature, which gates the export shapes and their tests.
-        run: |
-          nix develop .#ci --command bash -c \
-            '[ -z "${CATALYST_RUSTY_V8_ARCHIVE:-}" ] || export RUSTY_V8_ARCHIVE="$CATALYST_RUSTY_V8_ARCHIVE"; exec "$@"' \
-            bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets --features catalyst/ts -- -D warnings
-      - name: No unused dependencies
-        # Reads sources only; services/catalyst covers cast-bot, and its gitignored target dirs are skipped.
-        run: |
-          nix build --inputs-from . nixpkgs#cargo-machete -o .cache/cargo-machete
-          .cache/cargo-machete/bin/cargo-machete services/catalyst library/dcl-* apps/dcl-scene-cli
-      - name: Stage successful Clippy output
-        id: lint-stage
-        if: >-
-          github.event_name == 'push' && github.ref == 'refs/heads/main'
-          && steps.lint-key.outputs.key != '' && steps.lint-cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        shell: bash
-        run: |
-          snapshot="$RUNNER_TEMP/catalyst-clippy"
-          mkdir "$snapshot"
-          cp -al services/catalyst/target-clippy/debug "$snapshot/debug"
-          python3 tooling/cargo-mtimes.py record "$snapshot"
-      - name: Save the Clippy snapshot
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.lint-stage.outcome == 'success'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/catalyst-clippy
-          key: ${{ steps.lint-key.outputs.key }}
-  smoke:
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:macos') && '["ubuntu-26.04"]' || '["ubuntu-26.04", "macos-15"]') }}
-    runs-on: ${{ matrix.os == 'ubuntu-26.04' && (vars.RUNNER_LINUX_X86 || 'ubuntu-26.04')
-      || matrix.os == 'macos-15' && (vars.RUNNER_MACOS || 'macos-15')
-      || matrix.os }}
-    timeout-minutes: 100
-    env:
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_INCREMENTAL: '0'
-      FOUNDATION_DEV_STARTUP_TIMEOUT: '5400'
-      FOUNDATION_PLAY_WAIT_SECONDS: '5400'
-      # PRs with unchanged engine inputs reuse main and have no dedicated build to wait for.
-      FOUNDATION_PLAY_REUSE_WAIT_SECONDS: '1200'
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: Reserve disk space for the Rust test build
-        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
-        run: |
-          # The catalyst test build, the Nix store and the pnpm store can fill the disk of a hosted runner.
-          # The delete takes time, so it runs only when 25 GB or less is free.
-          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc 0-9)
-          if [ "${avail:-0}" -le 25 ]; then
-            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc /usr/local/.ghcup
-          fi
-          df -h /
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # foundation-dev's web-install task reads the HUD's input graph, which lists every Sites asset the
-      # shared UI entry reaches.
-      - name: Fetch the embedded error-page images and fonts, and the shared UI's assets
-        run: git lfs pull --include="$ERROR_PAGE_LFS,library/ui/apps/sites/assets/**" --exclude=''
-      - uses: ./.github/actions/install-nix
-      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
-        with:
-          primary-key: nix-store-${{ runner.os }}-${{ runner.arch }}-default-${{ hashFiles('flake.nix', 'flake.lock', 'services/catalyst/rust-toolchain.toml', 'infra/dev/**', 'infra/packages/**') }}
-          restore-prefixes-first-match: nix-store-${{ runner.os }}-${{ runner.arch }}-default-
-          save: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' }}
-          gc-max-store-size: 0
-      - name: Root the shell and the flake inputs
-        run: |
-          mkdir -p .cache/nix-roots
-          nix develop --profile .cache/nix-roots/env --command true
-          nix-store --add-root .cache/nix-roots/input -r $(nix flake archive --json | jq -r '.inputs | .. | .path? // empty') > /dev/null
-      - name: Evaluate supported systems
-        run: nix flake show --all-systems
-      - name: Build the development shell and locate the pnpm store
-        run: echo "PNPM_STORE=$(nix develop --command pnpm store path)" >> "$GITHUB_ENV"
-      - name: Identify Rust build inputs
-        id: rust-inputs
-        shell: bash
-        run: |
-          # Hash tracked inputs, not the commit: unrelated documentation edits
-          # reuse a snapshot, while schema, protocol and vendored SDK edits do not.
-          source=$(git ls-tree -r HEAD -- services/catalyst library schemas .cargo apps/dcl-scene-cli flake.nix Makefile tooling infra/dev infra/packages .github/workflows/development.yml | git hash-object --stdin)
-          echo "source=$source" >> "$GITHUB_OUTPUT"
-      - name: Restore Rust build cache
-        id: rust-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            services/catalyst/target
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: foundation-dev-v2-smoke-${{ github.repository }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'services/catalyst/rust-toolchain.toml') }}-${{ hashFiles('services/catalyst/Cargo.lock') }}-${{ steps.rust-inputs.outputs.source }}
-          restore-keys: |
-            foundation-dev-v2-smoke-${{ github.repository }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'services/catalyst/rust-toolchain.toml') }}-${{ hashFiles('services/catalyst/Cargo.lock') }}-
-            foundation-dev-v2-smoke-${{ github.repository }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'services/catalyst/rust-toolchain.toml') }}-
-      - name: Give unchanged sources the file times of the snapshot
-        # Cargo compares file times, and a checkout gives every file the current time. Without this
-        # step Cargo compiles every workspace crate again although the snapshot holds them.
-        run: |
-          if [ -d services/catalyst/target ]; then du -k -d 2 services/catalyst/target | sort -nr; fi
-          python3 tooling/cargo-mtimes.py restore services/catalyst/target
-      - name: Restore the pnpm store
-        id: pnpm-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.PNPM_STORE }}
-          key: foundation-dev-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/*/pnpm-lock.yaml', 'apps/bevy-explorer/src/play/pnpm-lock.yaml') }}
-          restore-keys: |
-            foundation-dev-pnpm-${{ runner.os }}-${{ runner.arch }}-
-      - name: Start the API and web app without upstream data
-        run: nix develop --command bash tooling/dev-smoke.sh
-      - name: Measure Rust build directories after smoke
-        if: always()
-        run: |
-          if [ -d services/catalyst/target ]; then du -k -d 2 services/catalyst/target | sort -nr; fi
-      - name: Run Sites end-to-end tests against the development stack
-        timeout-minutes: 75
-        run: nix develop --command bash tooling/dev-test.sh e2e
-      - name: Show the service logs
-        if: failure()
-        run: |
-          for log in .cache/dev/*.log; do
-            [ -f "$log" ] || continue
-            echo "::group::$log"
-            tail -n 150 "$log"
-            echo "::endgroup::"
-          done
-      - name: Preserve startup logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: development-logs-${{ runner.os }}-${{ runner.arch }}
-          path: .cache/dev/*.log
-          retention-days: 7
-      - name: Save the pnpm store from main
-        if: github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.PNPM_STORE }}
-          key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
-      - name: Prune superseded Rust build artifacts from the smoke snapshot
-        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
-        run: |
-          echo "Before pruning (KiB)"
-          du -k -d 2 services/catalyst/target | sort -nr
-          nix develop --command python3 tooling/catalyst-smoke-cache.py
-          echo "After pruning (KiB)"
-          du -k -d 2 services/catalyst/target | sort -nr
-      - name: Record the source file times in the snapshot
-        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
-        run: python3 tooling/cargo-mtimes.py record services/catalyst/target
-      - name: Save successful smoke build snapshot
-        # PR smoke jobs restore main's snapshots without creating multi-GB copies.
-        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            services/catalyst/target
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
-
-  # The tooling unit tests read only the source and the dev shell, whose binaries start the PostgreSQL
-  # clusters they test, so they run beside smoke.
-  tooling:
-    name: Tooling tests
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:macos') && '["ubuntu-26.04"]' || '["ubuntu-26.04", "macos-15"]') }}
-    runs-on: ${{ matrix.os == 'ubuntu-26.04' && (vars.RUNNER_LINUX_X86 || 'ubuntu-26.04')
-      || matrix.os == 'macos-15' && (vars.RUNNER_MACOS || 'macos-15')
-      || matrix.os }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/install-nix
-      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
-        with:
-          primary-key: nix-store-${{ runner.os }}-${{ runner.arch }}-default-${{ hashFiles('flake.nix', 'flake.lock', 'services/catalyst/rust-toolchain.toml', 'infra/dev/**', 'infra/packages/**') }}
-          restore-prefixes-first-match: nix-store-${{ runner.os }}-${{ runner.arch }}-default-
-          save: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' }}
-          gc-max-store-size: 0
-      - name: Root the shell and the flake inputs
-        run: |
-          mkdir -p .cache/nix-roots
-          nix develop --profile .cache/nix-roots/env --command true
-          nix-store --add-root .cache/nix-roots/input -r $(nix flake archive --json | jq -r '.inputs | .. | .path? // empty') > /dev/null
-      - name: Check configuration and PostgreSQL lifecycle
-        timeout-minutes: 20
-        run: nix develop --command python3 tooling/run-unittest-parallel.py -s tooling/tests -p 'test_*.py' -v
-
-  web:
-    name: Web tests and contracts (${{ matrix.app }})
-    strategy:
-      fail-fast: false
-      matrix:
-        # Only split units when this PR explicitly skips Rust. Missing outputs keep two jobs.
-        app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || needs.changes.outputs.split-web == 'true' && '["sites","sites-unit-2","play","play-unit"]' || '["sites","play"]') }}
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && (github.run_attempt != '1' || needs.changes.outputs.draft-web == '') }}
-    runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
-    timeout-minutes: ${{ matrix.app == 'contracts' && 45 || 30 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Fetch the pinned docs integration-test diagram and the error-page art, background and Inter files the static pages embed
-        run: git lfs pull --include="apps/sites/content/docs/creator/images/wearables-and-emotes/creating-wearables/19_skin_uv.webp,${ERROR_PAGE_LFS}" --exclude=''
-      - uses: ./.github/actions/install-nix
-      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
-        with:
-          primary-key: nix-store-${{ runner.os }}-${{ runner.arch }}-web-inputs-${{ hashFiles('flake.nix', 'flake.lock', 'services/catalyst/rust-toolchain.toml', 'infra/dev/**', 'infra/packages/**') }}
+          primary-key: nix-store-${{ runner.os }}-${{ runner.arch }}-web-${{ hashFiles('flake.nix', 'flake.lock', 'services/catalyst/rust-toolchain.toml', 'infra/dev/**', 'infra/packages/**') }}
           restore-prefixes-first-match: nix-store-${{ runner.os }}-${{ runner.arch }}-web-
-          save: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && matrix.app == 'sites' }}
+          save: false
           gc-max-store-size: 0
       - name: Root the shell and the flake inputs
-        env:
-          SAVE_WEB_SNAPSHOT: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && matrix.app == 'sites' }}
         run: |
           mkdir -p .cache/nix-roots
           nix develop .#web --profile .cache/nix-roots/env --command true
-          if [[ "$SAVE_WEB_SNAPSHOT" == true ]]; then
-            # LFS materializes assets after checkout. Archive only the pinned inputs
-            # so a hash mismatch on the working tree cannot discard all source roots.
-            inputs=$(mktemp -d)
-            cp flake.nix flake.lock "$inputs/"
-            archive=$(nix flake archive --json --no-write-lock-file "path:$inputs")
-            paths=$(jq -er '[.inputs | .. | objects | .path? // empty] | unique[]' <<< "$archive")
-            while IFS= read -r path; do
-              nix-store --add-root ".cache/nix-roots/${path##*/}" -r "$path" > /dev/null
-            done <<< "$paths"
-          fi
+          nix-store --add-root .cache/nix-roots/input -r $(nix flake archive --json | jq -r '.inputs | .. | .path? // empty') > /dev/null
       - name: Build the development shell and locate the pnpm store
         run: echo "PNPM_STORE=$(nix develop .#web --command pnpm store path)" >> "$GITHUB_ENV"
       - name: Restore the pnpm store
@@ -737,108 +44,87 @@ jobs:
         run: |
           nix develop .#web --command pnpm --dir apps/bevy-explorer/src/play install --frozen-lockfile
           nix develop .#web --command pnpm --dir apps/sites install --frozen-lockfile
-      # Also library/shop's and library/web-core's tests (its shop-core and web-core projects).
-      - name: Run the /play web host unit tests
-        if: matrix.app == 'play-unit' || (matrix.app == 'play' && needs.changes.outputs.split-web != 'true')
-        timeout-minutes: 20
-        run: nix develop .#web --command pnpm --dir apps/bevy-explorer/src/play test
-      - name: Run the /play web host browser tests
-        if: matrix.app == 'play'
-        timeout-minutes: 10
-        run: nix develop .#web --command pnpm --dir apps/bevy-explorer/src/play test:browser
-      - name: Run Sites unit tests
-        id: sites-tests
-        env:
-          # Share compiled Node modules across isolated test workers in this job.
-          NODE_COMPILE_CACHE: ${{ runner.temp }}/sites-node-compile
-        if: matrix.app == 'sites' || matrix.app == 'sites-unit-2'
-        timeout-minutes: 20
-        run: nix develop .#web --command pnpm --dir apps/sites test ${{ needs.changes.outputs.split-web == 'true' && format('--maxWorkers=3 --shard={0}/2', matrix.app == 'sites' && 1 || 2) || '' }}
-      - name: Diagnose isolated header geometry startup
-        if: ${{ failure() && steps.sites-tests.outcome == 'failure' && steps.sites-tests.outputs.capture-missing-port == 'true' }}
-        timeout-minutes: 4
-        run: nix develop .#web --command pnpm --dir apps/sites test src/features/components/chrome/header-geometry.test.ts
-      # Run Sites browser tests alongside its unit tests on separate runners.
-      - name: Run Sites browser tests
-        if: matrix.app == 'play'
-        timeout-minutes: 10
-        run: nix develop .#web --command pnpm --dir apps/sites test:browser
-      - name: Check the /play web host types
-        id: play-types
-        if: matrix.app == 'play' || matrix.app == 'contracts'
-        timeout-minutes: 15
-        run: nix develop .#web --command pnpm --dir apps/bevy-explorer/src/play typecheck
-      # Keep both Sites shards free of the serial type and generator checks.
-      - name: Check Sites types and generated artifacts
-        if: ${{ !cancelled() && (matrix.app == 'contracts' || matrix.app == 'play-unit' || (matrix.app == 'sites' && needs.changes.outputs.split-web != 'true')) && (success() || steps.play-types.outcome == 'failure') }}
-        timeout-minutes: 15
+
+
+
+      - name: Compare both checkout fixtures with the same cold Node compilation cache
         run: |
-          nix develop .#web --command bash -euo pipefail <<'SITES'
-          # Type generation must finish before either reader starts.
-          pnpm --dir apps/sites typecheck
-          pnpm --dir apps/sites telemetry:check &
-          telemetry=$!
-          status=0
-          for check in typecheck:scripts gen:schemas:check schemas:honesty:check schemas:dupes:check check:flowmap; do
-            pnpm --dir apps/sites "$check" || { status=$?; break; }
-          done
-          wait "$telemetry" || status=$?
-          exit "$status"
-          SITES
-      # The single contracts job reuses the Sites and Play cache.
-      - name: Save the pnpm store from main
-        if: matrix.app == 'sites' && github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.PNPM_STORE }}
-          key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
-  index-verification:
-    needs: changes
-    if: needs.changes.outputs.index == 'true'
-    uses: ./.github/workflows/index-verification.yml
-  # Required on main. Index verification must succeed for selected PRs and main pushes.
-  # Other dependencies may pass or be skipped by the job plan.
-  gate:
-    name: CI gate
-    needs: [changes, rust, clippy, smoke, tooling, web, index-verification]
-    if: ${{ (!cancelled() || github.event_name != 'pull_request') }}
-    # This shell-only check runs after the PR's x86 jobs. Changes stays on x86 to measure the Web queue.
-    runs-on: ${{ github.event_name == 'pull_request' && (vars.RUNNER_LINUX_ARM || 'ubuntu-26.04-arm') || (vars.RUNNER_LINUX_X86 || 'ubuntu-26.04') }}
-    timeout-minutes: 5
-    steps:
-      - name: Require the Changes, Rust, clippy, smoke, tooling and web jobs to pass or be skipped
-        env:
-          CHANGES: ${{ needs.changes.result }}
-          RUST: ${{ needs.rust.result }}
-          CLIPPY: ${{ needs.clippy.result }}
-          SMOKE: ${{ needs.smoke.result }}
-          TOOLING: ${{ needs.tooling.result }}
-          WEB: ${{ needs.web.result }}
-          DRAFT_WEB: ${{ needs.changes.outputs.draft-web }}
-          DRAFT_RUST: ${{ needs.changes.outputs.draft-rust }}
-          DRAFT_CLIPPY: ${{ needs.changes.outputs.draft-clippy }}
-          INDEX_REQUIRED: ${{ needs.changes.outputs.index }}
-          INDEX_RESULT: ${{ needs.index-verification.result }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
-            case "$INDEX_REQUIRED:$INDEX_RESULT" in
-              true:success|false:skipped) ;;
-              *) echo "::error::Index verification required=$INDEX_REQUIRED result=$INDEX_RESULT"; exit 1 ;;
-            esac
-          fi
-          if [[ "$WEB" == skipped && "$DRAFT_WEB" =~ ^[0-9]+$ ]]; then
-            echo "Web passed on this merge in [draft run $DRAFT_WEB]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$DRAFT_WEB)." >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$RUST" == success && "$DRAFT_RUST" =~ ^[0-9]+$ ]]; then
-            echo "All three backend shards passed on this merge in [draft run $DRAFT_RUST]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$DRAFT_RUST)." >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$CLIPPY" == success && "$DRAFT_CLIPPY" =~ ^[0-9]+$ ]]; then
-            echo "Both Clippy passes ran on this merge in [draft run $DRAFT_CLIPPY]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$DRAFT_CLIPPY)." >> "$GITHUB_STEP_SUMMARY"
-          fi
-          echo "changes=$CHANGES rust=$RUST clippy=$CLIPPY smoke=$SMOKE tooling=$TOOLING web=$WEB"
-          for result in "$CHANGES" "$RUST" "$CLIPPY" "$SMOKE" "$TOOLING" "$WEB"; do
-            case "$result" in
-              success|skipped) ;;
-              *) echo "::error::A required job ended as '$result'"; exit 1 ;;
-            esac
-          done
+          nix develop .#web --command python3 - <<'PYTHON'
+          from pathlib import Path
+          import os,subprocess as sp,json,re,hashlib,time,threading
+          tmp=Path(os.environ['RUNNER_TEMP'])
+          root=Path('apps/sites')
+          def host():
+           v=Path('/proc/stat').read_text().splitlines()[0].split()[1:]
+           return sum(int(v[i])for i in [0,1,2,5,6])/os.sysconf('SC_CLK_TCK')
+          def memory():
+           while not done.is_set():
+            available.append(int(re.search(r'MemAvailable: +([0-9]+)',Path('/proc/meminfo').read_text())[1]))
+            pss.append(resident())
+            done.wait(2)
+          def resident():
+           total=0
+           for child in Path('/proc').glob('[0-9]*/smaps_rollup'):
+            try:
+             if child.parent.joinpath('comm').read_text().strip() not in ['node','pnpm','vitest','esbuild','MainThread'] and not child.parent.joinpath('comm').read_text().strip().startswith(('node','vitest')):continue
+             total+=int(re.search(r'^Pss: +([0-9]+)',child.read_text(),re.M)[1])
+            except (OSError,TypeError):pass
+           return total
+          assert sp.check_output(['node','-v'],text=True).startswith('v26.')
+          file=Path('library/ui/apps/shop/checkout/attempts-setup.ts')
+          a=file.read_bytes()
+          sp.run(['git','apply','-'],input=b'diff --git a/library/ui/apps/shop/checkout/attempts-setup.ts b/library/ui/apps/shop/checkout/attempts-setup.ts\nindex 93560b84ca..ebdbd10286 100644\n--- a/library/ui/apps/shop/checkout/attempts-setup.ts\n+++ b/library/ui/apps/shop/checkout/attempts-setup.ts\n@@ -1,8 +1,15 @@\n // A page\'s storage and Web Locks, where the test\'s environment has none, and no earlier request left from another test:\n // without them nothing of the Shop is ever sent (`checkout/chain/attempts`).\n-import { beforeEach } from "vitest";\n+import { beforeEach, vi } from "vitest";\n \n-import { resetAttemptsForTests } from "./chain/attempts";\n+// Use the real module. Remember its reset when a test first loads it, so files\n+// outside checkout do not have to import the chain client just to clear an empty store.\n+let resetAttemptsForTests: (() => void) | undefined;\n+vi.mock(import("./chain/attempts"), async (load) => {\n+  const attempts = await load();\n+  resetAttemptsForTests = attempts.resetAttemptsForTests;\n+  return attempts;\n+});\n \n function memoryStorage(): Storage {\n   const kept = new Map<string, string>();\n@@ -65,5 +72,7 @@ beforeEach(() => {\n   give(navigator, "locks", locks);\n   // What a test keeps there is its own: without this one, nothing was.\n   given?.clear();\n-  resetAttemptsForTests();\n+  if (resetAttemptsForTests) return resetAttemptsForTests();\n+  // A test can seed real storage before importing checkout.\n+  if (storage()?.length !== 0) return import("./chain/attempts").then((attempts) => attempts.resetAttemptsForTests());\n });\n',check=True)
+          b=file.read_bytes()
+          assert a!=b and b'vi.mock(' in b
+          seen=None
+          results=[]
+          print('CHECK Node',sp.check_output(['node','-v'],text=True).strip(),flush=True)
+          try:
+           for i,side in enumerate('ABBA'):
+            assert "useThreads" in (root/'vitest.config.ts').read_text()
+            env=os.environ.copy()
+            assert 'NODE_COMPILE_CACHE' not in env
+            cache=tmp/('sites-node-compile-'+str(i))
+            assert not cache.exists()
+            env['NODE_COMPILE_CACHE']=str(cache)
+            file.write_bytes(b if side=='B' else a)
+            for name in ['.vitest-cache','.vite-sites','.vite-temp','.vite','.vitest']:
+             folder=root/'node_modules'/name
+             if folder.is_dir():
+              assert not folder.is_symlink()
+              folder.rename(folder.with_name('prior-'+str(i)+name))
+            report=tmp/('suite-'+str(i)+'.json')
+            log=tmp/('run-'+str(i)+'.log')
+            available=[];pss=[];done=threading.Event()
+            monitor=threading.Thread(target=memory,daemon=True);monitor.start()
+            start=time.monotonic();h=host()
+            with log.open('wb')as out:
+             p=sp.Popen(['pnpm','test','--reporter=default','--reporter=json','--outputFile.json='+str(report)],cwd=root,env=env,stdout=out,stderr=sp.STDOUT)
+             _,rc,usage=os.wait4(p.pid,0);p.returncode=os.waitstatus_to_exitcode(rc)
+            elapsed=time.monotonic()-start;h=host()-h
+            done.set();monitor.join()
+            text=re.sub(r'\x1b\[[0-9;]*m','',log.read_text(errors='replace'))
+            print('CHECK',side,text[-1050:],flush=True)
+            assert report.is_file()
+            data=json.loads(report.read_text())
+            print('CHECK file hashes',json.dumps(sorted(hashlib.sha256(r['name'].encode()).hexdigest()[:16] for r in data['testResults'])),flush=True)
+            inventory=sorted((r['name'],q['fullName'],q['status'])for r in data['testResults']for q in r['assertionResults'])
+            for r in data['testResults']:
+             if r['status']=='failed':
+              print('DETAIL',r['name'],str(r.get('message',''))[:200],flush=True)
+            digest=hashlib.sha256(json.dumps(inventory).encode()).hexdigest()
+            saved=[p.stat().st_size for p in cache.rglob('*') if p.is_file()]
+            assert len(saved)>0
+            print('CHECK saved',side,len(saved),sum(saved),flush=True)
+            print('MEASURE',json.dumps(dict(side=side,cache_bytes=sum(saved),peak_pss=max(pss),elapsed=round(elapsed,3),cpu=round(usage.ru_utime+usage.ru_stime,3),host_cpu=round(h,3),rss=usage.ru_maxrss,min_available_kib=min(available)if available else None,files=len(data['testResults']),passed=data['numPassedTests'],failed=data['numFailedTests'],ignored=data['numPendingTests'],code=p.returncode,inventory=digest)),flush=True)
+            assert p.returncode==0 and len(data['testResults'])==1022 and data['numPassedTests']==18333 and data['numPendingTests']==60 and not data['numFailedTests']
+            assert seen is None or seen==inventory
+            assert len(set(r['name'] for r in data['testResults']))==1022
+            assert 'sites-timezone' in text
+            seen=inventory
+            results.append((elapsed,h))
+            if i==1 and results[0][0]<results[1][0] and results[0][1]<results[1][1]:
+             print('CHECK slower and higher CPU, reject',flush=True)
+             break
+          finally:file.write_bytes(a)
+          PYTHON
