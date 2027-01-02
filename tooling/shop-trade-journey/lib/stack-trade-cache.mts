@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
+import { toFunctionSelector } from "viem";
 import { polygonAmoy } from "viem/chains";
 import { checked, header, hex, pins, type Read } from "./stack-cache.mts";
 
@@ -97,4 +98,30 @@ export async function tradeExtension(input: Read[], read: (query: Read, step: st
   }
   if (!isDeepStrictEqual(first, await fetchChecked(header("amoy"), "header recheck"))) throw Error("Header changed");
   return extra;
+}
+
+/** How old the marketplace lets the MANA price in dollars be. Only a sale priced in dollars needs it. */
+const toleranceSlot = "0xf";
+function toleranceRead(): Read {
+  const registry = new URL("../../../services/catalyst/shop/src/evm/addresses.json", import.meta.url);
+  const market = JSON.parse(readFileSync(registry, "utf8")).amoy.MarketplaceV5.toLowerCase();
+  return { method: "eth_getStorageAt", params: [market, toleranceSlot, hex(pins.amoy.block)] };
+}
+export const toleranceReads = () => [toleranceRead()];
+export const refusedTolerance = "refused-tolerance.json";
+
+/** `rows`: the chain, the block and the value, in that order. */
+export function toleranceProblem(rows: [Read, unknown][]) {
+  if (rows.length !== 3) return "the list is incomplete";
+  // The marketplace subtracts it from the block's time, and reverts when it is the larger.
+  if (BigInt(String(rows[2]![1])) > BigInt((rows[1]![1] as { timestamp: string }).timestamp)) return "the tolerance is above the block's time";
+}
+
+/** The slot comes from its place in the storage. The deployed code has to read the same value, or the run doesn't start. */
+export async function proveTolerance(read: (method: string, params: unknown[]) => Promise<unknown>) {
+  const { params: [market] } = toleranceRead();
+  const saved = await read("eth_getStorageAt", [market, toleranceSlot, "latest"]);
+  const told = await read("eth_call", [{ to: market, data: toFunctionSelector("manaUsdAggregatorTolerance()") }, "latest"]);
+  if (typeof told !== "string" || !/^0x[0-9a-f]{64}$/.test(told) || typeof saved !== "string" || BigInt(told) !== BigInt(saved))
+    throw Error("Unexpected price tolerance");
 }

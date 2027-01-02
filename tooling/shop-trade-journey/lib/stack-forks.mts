@@ -14,6 +14,7 @@ import { signedHeaders } from "./signed.mts";
 import { walletDeadline, clockStep, tradePath } from "./stack-intent.mts";
 import { nativeBaseline, addBeacon, word, tradeSlots, fixtureReads, settingsSlots, fundProof, item, provision, type Rpc } from "./stack-store.mts";
 import { creditSlots, oneCredit, signerSlot } from "./stack-credits.mts";
+import { proveTolerance } from "./stack-trade-cache.mts";
 import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
 import { randomBytes } from "node:crypto";
 import type { Hex } from "viem";
@@ -216,6 +217,7 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   const buyer = email ?? b;
   if (proof) await fundProof(change, holders?.buyer ?? buyer.address, relay.address, credits || sells ? 0 : items);
   if (signer) await change("anvil_setStorageAt", [AMOY_CREDITS_MANAGER, signerSlot(signer), word(1)]);
+  if (sells) await proveTolerance(amoy.read);
   setup = false;
   await verify();
   if (trade) baseline = await nativeBaseline(root, amoy.read, [lane.actors.a, b].map(({ address }) => ({ address, nonce: holders?.gives && address === holders.seller ? 3 : Number(given?.permitted || (holders?.cart && address === holders.buyer)) })));

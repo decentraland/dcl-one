@@ -1096,6 +1096,9 @@ start must be within 90 seconds of A's press, and the end within 90 seconds of 1
 Builder, so the local Shop also runs the node's Builder on the same database, with its writes off. It answers only A's two lists, of
 collections and of items, and setup copies both rows there from the Shop's index. The case's last step takes the permission away again.
 The local run leaves it out, and its report says so.
+Its price is in dollars, so it also needs how old the marketplace lets the MANA price be. `uc-01h-reads.mts amoy --trade-tolerance` and
+`prepare-cache.mts amoy "$CACHE" --trade-tolerance` save that one public value, after `--trade-pages`. It is asked once, under the same rules as
+`--settings`, and a refused answer stays in `refused-tolerance.json`. Setup stops unless the deployed code reads the same value.
 
 UC-02a and UC-07e store no trade and publish the indexes once, after the payment. A has no MANA: it tops up 10 Credits with
 the mock card, and the Credits contract pays the Store 1 MANA for each item. The page shows 3 Credits for each item, rounded up.

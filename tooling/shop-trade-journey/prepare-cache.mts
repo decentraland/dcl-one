@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { tradeEndpoint, tradeExtension, tradeReads } from "./lib/stack-trade-cache.mts";
+import { refusedTolerance, toleranceProblem, toleranceReads, tradeEndpoint, tradeExtension, tradeReads } from "./lib/stack-trade-cache.mts";
 import { creditSlotReads, creditSlotsProblem, creditsProblem, creditsReads, refusedCredits } from "./lib/stack-credits.mts";
 import { refusedSettings, settingsEndpoint, settingsProblem, settingsReads } from "./lib/stack-settings.mts";
 import { isDeepStrictEqual } from "node:util";
@@ -19,7 +19,8 @@ async function prepare() {
   // Each of these adds one fixed list to a saved cache, once.
   const once = net === "sepolia" && process.argv[4] === "--settings" ? { list: settingsReads(), problem: settingsProblem, refused: refusedSettings }
     : net === "amoy" && process.argv[4] === "--credits-code" ? { list: creditsReads(), problem: creditsProblem, refused: refusedCredits }
-    : net === "amoy" && process.argv[4] === "--credits-slots" ? { list: creditSlotReads(), problem: creditSlotsProblem, refused: refusedCredits } : undefined;
+    : net === "amoy" && process.argv[4] === "--credits-slots" ? { list: creditSlotReads(), problem: creditSlotsProblem, refused: refusedCredits }
+    : net === "amoy" && process.argv[4] === "--trade-tolerance" ? { list: toleranceReads(), problem: toleranceProblem, refused: refusedTolerance } : undefined;
   if ((net !== "amoy" && net !== "sepolia") || !path || process.argv.length !== (trades || once ? 5 : 4) || process.execArgv.length ||
       Object.keys(process.env).some(k => k !== "__CF_USER_TEXT_ENCODING") || process.stdin.isTTY) throw Error();
   const stage = (step: string) => { if (trades || once) failure = "Cache preparation failed at " + step; };
