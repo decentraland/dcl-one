@@ -910,9 +910,37 @@ The case checks the balance, copy count before and after reload, and My items.
 It checks both signed inboxes before buying, opens both bells afterwards and waits
 30 seconds before checking again for unexpected notifications. Only the signed
 in-app read is exposed. Email, push, webhook delivery and background jobs are off.
+The local check covers one sale-notices pass, completed before the relay reply.
+It cannot detect notices from the royalty, bid, transfer or rental jobs because
+those producers do not run here.
 The positive creator notice for a Store mint remains outside local coverage.
 The Shop produces that notice on Polygon mainnet only.
 
 The launcher prints a separate private folder for masked PNG captures. Files are
 numbered by capture, step and account. They remain after shutdown. Keep them out
 of version control and delete the capture folder after review. The launcher records no browser trace.
+
+### Local email purchase (UC-01i)
+
+Use the browser purchase setup and the same `--purchase` cache.
+
+```sh
+node tooling/shop-trade-journey/local.mts UC-01i "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
+```
+
+The result is labelled **local, simulated login**. A fresh sixth account has 1 local
+MANA and no POL. This case is separate from the staged 5 MANA check. The browser
+uses the email form with a disposable address and code. Its local handler answers
+the two login requests and signs one login message in memory. The Sites signing
+route must be disabled. No inbox, external signer or browser wallet is used for
+the buyer. The run cannot verify an email provider, delivery or remote signing.
+
+The local guard checks each typed request against the email purchase rules and
+the two-call relay plan. The case checks the purchase balance, the debit of
+1 MANA, the account menu without wallet balances, the copy count, My items and
+the notification checks above. The gateway counts local thumbnail pictures and
+refused mainnet balance reads. Every such read returns an error. All settlement
+reads use the local fork. Unexpected external requests stop the run.
+
+Leave wallet, inbox and signer settings unset. Use the same private capture
+precautions as for UC-01a. Neither a real login nor a remote purchase is counted.

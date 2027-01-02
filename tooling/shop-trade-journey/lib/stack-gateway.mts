@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { encodeFunctionData, erc20Abi, type Hex } from "viem";
 import { once } from "node:events";
 import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as secure } from "node:https";
@@ -100,12 +102,56 @@ function proxy(req: IncomingMessage, res: ServerResponse, port: number, path: st
   else req.pipe(call);
 }
 
-export async function gateway(life: Lifetime, root: string, reads: number, api: number, web: number | undefined, revision: string, gate?: Store["gate"]) {
+const registry = new URL("../../../services/catalyst/shop/src/evm/addresses.json", import.meta.url);
+export const polygonMana: Hex = JSON.parse(readFileSync(registry, "utf8")).matic.MANAToken;
+
+export function denyBalance(input: unknown, account: Hex) {
+  const { id, params } = input as { id: number; params: [{ to: string }] };
+  const to = params[0].to;
+  const data = encodeFunctionData({ abi: erc20Abi, functionName: "balanceOf", args: [account] });
+  if (!Number.isSafeInteger(id) || to.toLowerCase() !== polygonMana.toLowerCase() ||
+      !isDeepStrictEqual(input, { id, jsonrpc: "2.0", method: "eth_call", params: [{ to, data }, "latest"] }))
+    throw Error("Unexpected local RPC request");
+  return { id, jsonrpc: "2.0", error: { code: -32000, message: "Unavailable locally" } };
+}
+
+const issued = new WeakMap<Store, { port: number; ca: Buffer }>();
+export function laneCertificate(store: Store, port: number) {
+  const issuedTo = issued.get(store);
+  if (!issuedTo || issuedTo.port !== port || !readFileSync(store.root + "/cert").equals(issuedTo.ca))
+    throw Error("Wrong local certificate");
+  return Buffer.from(issuedTo.ca);
+}
+
+export type LocalReads = { store: Store; refused: number; pictures: number; signedIn: boolean };
+
+export async function gateway(life: Lifetime, root: string, reads: number, api: number, web: number | undefined, revision: string, gate?: Store["gate"], readsOnly?: LocalReads) {
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
     "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", "tls", "-out", "cert"], { cwd: root, stdio: "ignore" });
-  const server = secure({ key: readFileSync(root + "/tls"), cert: readFileSync(root + "/cert") }, async (req, res) => {
+  const ca = readFileSync(root + "/cert");
+  const server = secure({ key: readFileSync(root + "/tls"), cert: ca }, async (req, res) => {
     const origin = "https://" + req.headers.host;
     const url = req.url!, path = url.split("?")[0];
+    if (readsOnly && (path.startsWith("/rpc/polygon") || path.startsWith("/lambdas/collections/contents/"))) {
+      try {
+        const { store } = readsOnly;
+        if (!local(req) || (req.headers.origin && req.headers.origin !== origin)) throw Error();
+        if (url === "/rpc/polygon" && req.method === "POST" && readsOnly.signedIn) {
+          const denied = denyBalance(await body(req), store.buyer.address);
+          readsOnly.refused++;
+          return void res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(denied));
+        }
+        const thumbnail = "/lambdas/collections/contents/urn:decentraland:amoy:collections-v2:" +
+          store.collection.toLowerCase() + ":0/thumbnail";
+        if (url !== thumbnail || req.method !== "GET") throw Error();
+        readsOnly.pictures++;
+        return void res.writeHead(200, { "Content-Type": "image/gif" }).end(
+          Buffer.from("R0lGODlhAQABAIAAAOlFRf///ywAAAAAAQABAAACAUwAOw==", "base64"));
+      } catch {
+        life.abort(Error("Unexpected local read"));
+        return void res.writeHead(403).end();
+      }
+    }
     if (gate && path === relayPath) {
       try {
         if (!local(req) || req.headers.origin !== (web ? origin : undefined) ||
@@ -138,5 +184,10 @@ export async function gateway(life: Lifetime, root: string, reads: number, api: 
     if (!target && !rpc) return void res.writeHead(403).end();
     proxy(req, res, rpc ? reads : target!, rpc ? url.slice(4) : url);
   });
-  return listen(life, server as unknown as Server);
+  const port = await listen(life, server as unknown as Server);
+  if (readsOnly) {
+    issued.set(readsOnly.store, { port, ca });
+    life.own(() => issued.delete(readsOnly.store));
+  }
+  return port;
 }

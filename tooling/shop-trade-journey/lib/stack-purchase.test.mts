@@ -72,9 +72,12 @@ test("a notice at the end of the full quiet period fails the real inbox check", 
     return Response.json({ notifications: ++reads === 2 ? [{ id: "late", type: "item_sold", metadata: {} }] : [] });
   });
   const promise = nothingElse(c).run({ wait: (_: string, read: () => unknown) => read() } as unknown as StepTools);
+  const late = assert.rejects(promise, /item_sold/);
   t.mock.timers.tick(29_999);
+  // Let a premature timeout finish signing both reads before checking the count.
+  await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(reads, 0);
   t.mock.timers.tick(1);
-  await assert.rejects(promise, /item_sold/);
+  await late;
   assert.equal(reads, 2);
 });

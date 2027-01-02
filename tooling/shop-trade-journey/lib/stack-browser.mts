@@ -1,6 +1,8 @@
 import { createHash, X509Certificate } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { chromium } from "playwright-core";
+import type { LocalSession } from "../local.mts";
+import { laneCertificate } from "./stack-gateway.mts";
+import { chromium, type Request } from "playwright-core";
 import { hexToString, type Hex } from "viem";
 import { relayPath } from "./stack-send.mts";
 import { purchaseJourney } from "./stack-purchase.mts";
@@ -38,17 +40,17 @@ export function loginOnly(account: Pick<Store["lane"]["actors"]["a"], "address" 
   return { ask, wallet, signed: () => signed };
 }
 
-export async function visit(life: Lifetime, store: Store, port: number, progress: (step: number) => void) {
+export async function visit(life: Lifetime, store: Store, port: number, progress: (step: number) => void, login?: LocalSession) {
   const sites = "https://127.0.0.1:" + port;
   const root = store.root;
-  const cert = new X509Certificate(readFileSync(root + "/cert"));
+  const cert = new X509Certificate(login ? laneCertificate(store, port) : readFileSync(root + "/cert"));
   const pin = createHash("sha256").update(cert.publicKey.export({ type: "spki", format: "der" })).digest("base64");
   const executablePath = root + "/browser";
   writeFileSync(executablePath, '#!/bin/sh\nexec /usr/bin/sandbox-exec -p "$POLICY" "$CHROME" "$@"\n', { mode: 0o700 });
   const opening = chromium.launch({ executablePath, handleSIGINT: false, handleSIGTERM: false,
     env: { HOME: root, CHROME: chromium.executablePath(), POLICY: profile(port), PATH: process.env.PATH! },
     args: ["--disable-background-networking", "--disable-component-update", "--disable-extensions",
-      "--disable-sync", "--disable-quic", "--disable-domain-reliability", "--no-proxy-server",
+      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-sync", "--disable-quic", "--disable-domain-reliability", "--no-proxy-server",
       "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--ignore-certificate-errors-spki-list=" + pin] });
   life.own(async () => (await opening).close());
   const browser = await opening;
@@ -56,18 +58,42 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
   let blocked = 0, external = 0;
   async function open(who: "a" | "b") {
     const context = await browser.newContext({ serviceWorkers: "block" });
+    const answered = new WeakSet<Request>();
     context.on("response", response => {
       const url = new URL(response.url());
-      if (/^https?:$/.test(url.protocol) && url.origin !== sites) {
+      if (/^https?:$/.test(url.protocol) && url.origin !== sites && !answered.has(response.request())) {
         external++;
         life.abort(Error("Unexpected external response"));
       }
     });
     context.on("serviceworker", () => life.abort(Error("Unexpected service worker")));
-    await context.routeWebSocket("**/*", socket => { blocked++; void socket.close(); });
+    await context.routeWebSocket("**/*", socket => {
+      blocked++;
+      if (login) life.abort(Error("Unexpected socket"));
+      void socket.close();
+    });
     const page = await context.newPage();
-    await context.route("**/*", route => {
+    let purchasing = false;
+    const email = who === "b" ? login?.connect(page, () => purchasing) : undefined;
+    await context.route("**/*", async route => {
       const url = new URL(route.request().url());
+      if (login) {
+        try {
+          if (url.username || url.password) throw Error();
+          if (email && (url.origin !== sites || url.pathname === "/internal/thirdweb-sign")) {
+            answered.add(route.request());
+            if (await email.handle(route)) return;
+          }
+          if (url.origin !== sites || url.pathname === "/internal/thirdweb-sign" ||
+              (url.pathname === "/rpc/polygon" && (!email || route.request().frame() !== page.mainFrame())))
+            throw Error();
+        } catch {
+          blocked++;
+          store.gate?.refuse();
+          life.abort(Error("Unexpected local request"));
+          return route.abort().catch(() => {});
+        }
+      }
       if (store.inboxes && url.pathname === relayPath &&
           (who !== "b" || !purchasing || url.origin !== sites || route.request().frame() !== page.mainFrame())) {
         store.gate?.refuse();
@@ -79,8 +105,7 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
       return route.abort();
     });
     const signer = loginOnly(store.lane.actors[who]);
-    let purchasing = false;
-    await page.exposeBinding("__e2eWallet", async ({ frame }, { method, params }) => {
+    if (!email) await page.exposeBinding("__e2eWallet", async ({ frame }, { method, params }) => {
       try {
         const url = new URL(frame.url());
         if (frame !== page.mainFrame() || url.origin !== sites) throw Error();
@@ -90,7 +115,7 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
         return { result: await signer.ask(url.pathname === "/auth/login", method, params) };
       } catch { store.gate?.refuse(); life.abort(Error("Wallet refused a request")); throw Error("Refused"); }
     });
-    await page.addInitScript(PAGE_PROVIDER);
+    if (!email) await page.addInitScript(PAGE_PROVIDER);
     // Production bundles omit the development RPC override.
     await page.addInitScript(nodes => {
       const fetch = window.fetch.bind(window);
@@ -99,11 +124,12 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
         const path = nodes.find(([target]) => target === url)?.[1];
         return fetch(path && init?.method === "POST" ? path : input, init);
       };
-    }, [[DEFAULT_RPC[80002], "/rpc/amoy"], [DEFAULT_RPC[11155111], "/rpc/sepolia"]]);
-    return { page, context, signer, enable(value: boolean) { purchasing = value; } };
+    }, [[DEFAULT_RPC[80002], "/rpc/amoy"], [DEFAULT_RPC[11155111], "/rpc/sepolia"],
+      ...(login ? [[new URL("/polygon", DEFAULT_RPC[80002]).href, "/rpc/polygon"]] : [])]);
+    return { page, context, signer: email ?? signer, mail: email?.mail, enable(value: boolean) { purchasing = value; } };
   }
   if (store.inboxes) {
-    await purchaseJourney(store, port, await open("a"), await open("b"), progress);
+    await purchaseJourney(store, port, await open("a"), await open("b"), progress, login?.reads);
     console.log("Blocked browser requests", blocked, "external responses", external);
     return;
   }
