@@ -2067,7 +2067,9 @@ pub async fn sync_range(
         let reached_header = if reached == upper {
             None
         } else {
-            Some(rpc.block_header(reached).await?)
+            let header = rpc.block_header(reached).await?;
+            read_hash_again(rpc, &header).await?;
+            Some(header)
         };
         let after = rpc.block_header(upper).await?;
         if !before.same_block(&after) {
@@ -2142,19 +2144,33 @@ pub async fn sync_range(
     Ok(())
 }
 
+/// Fails when a second read of `first`'s block answers another hash: one of
+/// the two came from a node on another branch. For a hash that nothing else
+/// confirms, and that later passes judge a reorg by.
+async fn read_hash_again(rpc: &Rpc<'_>, first: &BlockHeader) -> Result<(), IndexError> {
+    let again = rpc.block_header(first.number).await?;
+    if !again.hash.eq_ignore_ascii_case(&first.hash) {
+        return Err(IndexError::Rpc(format!(
+            "block {} answered two hashes, {} and {}; nothing was written",
+            first.number, first.hash, again.hash
+        )));
+    }
+    Ok(())
+}
+
 /// Compares the cursor block's recorded hash with the chain's. A cursor
 /// without one (a row from before the hash was kept, or just rewound to
-/// the start block) records the chain's, once a second read repeats it: the
-/// next passes judge a reorg by it. On a match, a missing or stale
+/// the start block) records the chain's. On a match, a missing or stale
 /// checkpoint moves to [`CHECKPOINT_DEPTH_BLOCKS`] below the cursor: that
 /// block's chain hash, read between two reads of the cursor block that
 /// both still answer the recorded hash, so it is the ancestor of what was
-/// indexed. On a mismatch that a second read repeats, the blocks the log
-/// holds past the fork point came from a fork the chain abandoned (two reads
-/// that differ fail the pass instead): [`rewind_reorg`] moves the cursor
+/// indexed. On a mismatch, the blocks the log holds past the fork point
+/// came from a fork the chain abandoned: [`rewind_reorg`] moves the cursor
 /// to the checkpoint when the chain still has the checkpoint's hash there,
 /// and to the block before the start block otherwise (no checkpoint yet,
 /// or a reorg deeper than it), and answers the block it now stands on.
+/// Every hash stored here, and every mismatch, takes two equal reads
+/// ([`read_hash_again`]).
 async fn check_cursor_block(
     state: &LandAuthzState,
     rpc: &Rpc<'_>,
@@ -2189,14 +2205,7 @@ async fn check_cursor_block(
         .as_ref()
         .is_none_or(|stored| !stored.eq_ignore_ascii_case(&header.hash))
     {
-        // One read on another hash may come from another node.
-        let again = rpc.block_header(last_height).await?;
-        if !again.hash.eq_ignore_ascii_case(&header.hash) {
-            return Err(IndexError::Rpc(format!(
-                "block {last_height} answered two hashes, {} and {}; nothing was written",
-                header.hash, again.hash
-            )));
-        }
+        read_hash_again(rpc, &header).await?;
     }
     match stored {
         None => {
@@ -2221,6 +2230,7 @@ async fn check_cursor_block(
             if stale && candidate >= row_block(settings.start_block) {
                 // At or past the start block, so non-negative.
                 let checkpoint = rpc.block_header(candidate.unsigned_abs()).await?;
+                read_hash_again(rpc, &checkpoint).await?;
                 let again = rpc.block_header(last_height).await?;
                 if !again.same_block(&header) {
                     return Err(IndexError::Rpc(format!(
@@ -2249,13 +2259,13 @@ async fn check_cursor_block(
             if let (Some(block), Some(hash)) = (checkpoint_block, checkpoint_hash)
                 && block < last_block
                 && block >= row_block(settings.start_block)
-                && rpc
-                    .block_header(block.unsigned_abs())
-                    .await?
-                    .hash
-                    .eq_ignore_ascii_case(&hash)
             {
-                to = (block, Some(hash));
+                let header = rpc.block_header(block.unsigned_abs()).await?;
+                if header.hash.eq_ignore_ascii_case(&hash) {
+                    to = (block, Some(hash));
+                } else {
+                    read_hash_again(rpc, &header).await?;
+                }
             }
             let (to, to_hash) = to;
             if !rewind_reorg(&state.pool, settings, last_block, to, to_hash.as_deref()).await? {

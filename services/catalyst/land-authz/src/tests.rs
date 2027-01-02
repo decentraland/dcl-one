@@ -2757,6 +2757,100 @@ async fn one_stray_header_at_the_start_of_a_replay_deletes_nothing() {
     db.drop().await;
 }
 
+/// A range cut short stores the hash of a block that no log of it confirms.
+/// Stored from one node on another branch, it would make the chain's own hash
+/// a reorg, with no checkpoint to go back to.
+#[tokio::test]
+async fn one_stray_header_at_the_end_of_a_short_range_deletes_nothing() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (chain, _) = fixture_chain();
+    let url = serve(chain.clone()).await;
+    let state = |replay_from_block| {
+        let settings = Settings {
+            rpc_url: Some(url.clone()),
+            index_enabled: true,
+            requests_per_pass: 1_000,
+            replay_from_block,
+            ..Settings::for_tests()
+        };
+        state_over(db.pool.clone(), settings)
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let published = indexer::run_pass(&state(None), &ctx).await.unwrap();
+    assert!(published.published);
+    let events = event_count(&db.pool).await;
+    let replay = state(Some(START));
+    // The first answer fits 12 logs, and the 13th is at START + 150.
+    *chain.stray_hashes.lock() = vec![forked_hash(START + 149), chain.header_hash(START + 1_000)];
+    let first = indexer::run_pass(&replay, &ctx).await;
+    assert!(chain.stray_hashes.lock().is_empty(), "the stray was read");
+    let second = indexer::run_pass(&replay, &ctx).await.unwrap();
+    assert!(second.reorg_rewound_to.is_none(), "{second:?}");
+    assert!(second.published, "{second:?}");
+    assert_eq!(event_count(&db.pool).await, events);
+    let error = format!("{:#}", first.unwrap_err());
+    assert!(error.contains("two hashes"), "{error}");
+    db.drop().await;
+}
+
+/// The checkpoint is where a reorg rewinds to. One stray read of its block
+/// must neither be stored nor send the index back to its start.
+#[tokio::test]
+async fn one_stray_header_of_the_checkpoint_costs_no_history() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (chain, _) = fixture_chain();
+    let settings = Settings {
+        rpc_url: Some(serve(chain.clone()).await),
+        index_enabled: true,
+        requests_per_pass: 1_000,
+        ..Settings::for_tests()
+    };
+    let state = state_over(db.pool.clone(), settings);
+    let (_jobs, ctx) = job_ctx().await;
+    let (head, depth) = (START + 1_000, indexer::CHECKPOINT_DEPTH_BLOCKS);
+    let checkpoint = || async {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT checkpoint_hash FROM land_authz.index_cursor",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    };
+    assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
+
+    // The second pass reads the cursor block, then the checkpoint's.
+    *chain.stray_hashes.lock() = vec![forked_hash(head - depth), chain.header_hash(head)];
+    let storing = indexer::run_pass(&state, &ctx).await;
+    assert!(chain.stray_hashes.lock().is_empty());
+    assert_eq!(checkpoint().await, None);
+    let error = format!("{:#}", storing.unwrap_err());
+    assert!(error.contains("two hashes"), "{error}");
+    assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
+    assert_eq!(checkpoint().await, Some(chain.header_hash(head - depth)));
+
+    // A real reorg above the checkpoint: two equal reads of the cursor block,
+    // then one stray read of the checkpoint's.
+    reorg_from(&chain, START + 900, vec![]);
+    let events = event_count(&db.pool).await;
+    *chain.stray_hashes.lock() = vec![
+        forked_hash(head - depth),
+        forked_hash(head),
+        forked_hash(head),
+    ];
+    let comparing = indexer::run_pass(&state, &ctx).await;
+    assert!(chain.stray_hashes.lock().is_empty());
+    assert_eq!(event_count(&db.pool).await, events);
+    let error = format!("{:#}", comparing.unwrap_err());
+    assert!(error.contains("two hashes"), "{error}");
+    let rewound = indexer::run_pass(&state, &ctx).await.unwrap();
+    assert_eq!(rewound.reorg_rewound_to, Some((head - depth) as i64));
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn the_indexer_catches_up_under_a_budget_resumes_after_a_kill_and_publishes_within_the_head_lag()
  {
@@ -2785,8 +2879,8 @@ async fn the_indexer_catches_up_under_a_budget_resumes_after_a_kill_and_publishe
     );
     assert_eq!(out.rpc_sends, chain.requests.load(Ordering::SeqCst));
     assert_eq!(
-        out.rpc_sends, 7,
-        "chain, head, two log attempts and three headers"
+        out.rpc_sends, 8,
+        "chain, head, two log attempts and four headers"
     );
     let row = cursor(&db.pool, NETWORK_MAINNET).await.unwrap().unwrap();
     assert_eq!(row.last_block, out.indexed_to);
@@ -3144,11 +3238,11 @@ async fn the_indexer_catches_up_under_a_budget_resumes_after_a_kill_and_publishe
     let requests_before = chain.requests.load(Ordering::SeqCst);
     let out = indexer::run_pass(&s2, &ctx).await.unwrap();
     assert!(out.published && out.requests == 0, "{out:?}");
-    assert_eq!(out.rpc_sends, 6);
+    assert_eq!(out.rpc_sends, 7);
     assert_eq!(
         chain.requests.load(Ordering::SeqCst) - requests_before,
-        6,
-        "the chain id, the cursor block's header, the checkpoint's header between it and a \
+        7,
+        "the chain id, the cursor block's header, two reads of the checkpoint's between it and a \
          second read of it, and two eth_blockNumber calls; no eth_getLogs"
     );
     let requests_before = chain.requests.load(Ordering::SeqCst);
