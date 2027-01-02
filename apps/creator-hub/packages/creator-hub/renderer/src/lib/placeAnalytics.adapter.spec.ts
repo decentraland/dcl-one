@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { MetricsWindow } from '../../../shared/types/place-analytics';
 
@@ -11,8 +11,9 @@ import {
   toEngagement,
   toOverview,
   toRetention,
-  toSummary,
   toVisits,
+  toWeeklyVisitors,
+  weeklyTrend,
 } from './placeAnalytics.adapter';
 
 const locations = BATCH.locations as unknown as LocationMetrics[];
@@ -506,26 +507,77 @@ describe('hasNoData', () => {
   });
 });
 
-describe('toSummary', () => {
-  const meta = { name: 'Cozy Farm', thumbnail: 'thumb.png', placeId: 'world:cozyfarm.dcl.eth@0,0' };
+describe('toWeeklyVisitors', () => {
+  const weekly = (rows: { period: string | null; series: string | null; value: number }[]) =>
+    ({ ...EMPTY, metrics: { unique_visitors_weekly: rows } }) as unknown as LocationMetrics;
 
-  it('should show visits, not visitors, in the total visits column', () => {
-    const summary = toSummary(FULL, LAST_60_DAYS, meta);
+  it('should read the last two weeks of the whole audience, whatever order they come in', () => {
+    const metrics = weekly([
+      { period: '2026-12-07', series: 'all', value: 120 },
+      { period: '2026-11-23', series: 'all', value: 80 },
+      { period: '2026-11-30', series: 'all', value: 100 },
+      { period: '2026-12-07', series: 'desktop', value: 90 },
+    ]);
 
-    expect(summary.totalVisits).toBe(
-      FULL.metrics.unique_visits_60d.find(row => row.series === 'all')!.value,
-    );
+    expect(toWeeklyVisitors(metrics)).toEqual({
+      lastWeek: 120,
+      weekBefore: 100,
+      week: Date.parse('2026-12-07T00:00:00Z'),
+    });
   });
 
-  it('should carry the identity it was given rather than deriving one', () => {
-    const summary = toSummary(GENESIS_CITY, LAST_60_DAYS, meta);
-
-    expect(summary.placeId).toBe(meta.placeId);
-    expect(summary.name).toBe(meta.name);
+  it('should date the week by its calendar day in a zone east or west of UTC', () => {
+    const metrics = weekly([{ period: '2026-12-14', series: 'all', value: 5 }]);
+    try {
+      for (const zone of ['Europe/Madrid', 'Asia/Tokyo', 'America/Los_Angeles']) {
+        vi.stubEnv('TZ', zone);
+        expect(toWeeklyVisitors(metrics).week).toBe(Date.parse('2026-12-14T00:00:00Z'));
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
-  it('should flag a location with no metrics so the row can say so', () => {
-    expect(toSummary(EMPTY, LAST_60_DAYS, meta).hasNoData).toBe(true);
-    expect(toSummary(FULL, LAST_60_DAYS, meta).hasNoData).toBe(false);
+  it('should answer nothing for a place with no weekly visitors', () => {
+    expect(toWeeklyVisitors(EMPTY)).toEqual({ lastWeek: null, weekBefore: null, week: null });
+  });
+
+  it('should not compare weeks that are not one after the other', () => {
+    const metrics = weekly([
+      { period: '2026-11-23', series: 'all', value: 80 },
+      { period: '2026-12-07', series: 'all', value: 120 },
+    ]);
+
+    expect(toWeeklyVisitors(metrics)).toEqual({
+      lastWeek: 120,
+      weekBefore: null,
+      week: Date.parse('2026-12-07T00:00:00Z'),
+    });
+  });
+
+  it('should leave out a week that had not ended when the export was made', () => {
+    const metrics = weekly([
+      { period: '2026-11-30', series: 'all', value: 100 },
+      { period: '2026-12-07', series: 'all', value: 120 },
+      { period: '2026-12-14', series: 'all', value: 15 },
+    ]);
+
+    expect(toWeeklyVisitors(metrics, '2026-12-17T06:00:00Z')).toEqual({
+      lastWeek: 120,
+      weekBefore: 100,
+      week: Date.parse('2026-12-07T00:00:00Z'),
+    });
+  });
+});
+
+describe('weeklyTrend', () => {
+  it('should give the change from the week before in whole percent', () => {
+    expect(weeklyTrend({ lastWeek: 120, weekBefore: 100 })).toBe(20);
+    expect(weeklyTrend({ lastWeek: 5, weekBefore: 10 })).toBe(-50);
+  });
+
+  it('should give no trend when a week is missing or the week before had nobody', () => {
+    expect(weeklyTrend({ lastWeek: 120, weekBefore: null })).toBeNull();
+    expect(weeklyTrend({ lastWeek: 3, weekBefore: 0 })).toBeNull();
   });
 });

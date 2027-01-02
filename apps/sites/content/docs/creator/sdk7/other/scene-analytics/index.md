@@ -18,28 +18,28 @@ The [Creator Hub](https://decentraland.org/create) includes an **Analytics** sec
 ## View your scene's analytics
 
 1. Open the Creator Hub and sign in with your account.
-2. Select the **Analytics** tab on the top navigation bar. You'll see a list of all the published scenes you own or operate, with headline metrics for each.
-3. Click on a scene to open its detail page, with the full set of metrics organized into tabs.
+2. Select **Places** in the sidebar. You'll see a list of all the published scenes you own or operate, with last week's visitors for each.
+3. Click on a scene to open its page, then select **Analytics** under **Performance** for the full set of metrics, organized into tabs.
 
 Data is tracked per scene. If a World contains multiple scenes, each scene appears as a separate entry in the list, with its own metrics.
 
-## The scenes list
+Worlds and LAND you can publish to but that have no scene published yet are listed after the scenes, marked **nothing published**. Click one to open its World or LAND page, where you edit its settings and collaborators. They are read after the scenes, so they appear a moment later; if they can't be read, the list says so and offers **Try again**.
+
+## The places list
 
 The list shows one row per scene, with the following fields:
 
-- **Unique Visits**: Distinct users who visited your scene, counted once each.
-- **New Users**: Users who visited your scene for the first time.
-- **D7 Retention**: The percentage of new users who returned to your scene at least once over the 7 days after their first visit.
-- **Revenue**: MANA earned in your scene.
-- **Median Playtime**: Median time each user spends in your scene per day: half of the daily visits are longer, half shorter.
+- **Your role**: Owner, Collaborator (a World you may publish to), Streamer (a World you may only stream to), LAND manager, Tenant (LAND you rent), Lessor (LAND you rent out), or Admin (a scene whose owner made you one of its admins).
+- **Visitors, last full week**: Distinct users who visited your scene in the last full week (Monday to Sunday, UTC) of the daily export, and the change from the week before. The note under the list names that week. It is not a rolling 7 days: distinct visitors can't be added up day by day.
+- **Now**: People in the scene right now.
 
-You can sort the list or search by name, and pin the scenes you care about most to the top.
+Click a row to open its place page. You can filter the list to Worlds, Genesis City or your pinned scenes, sort it, search by name, and pin the scenes you care about most to the top. A row's **⋮** menu opens the World or LAND page and unpublishes the scene. Unpublish is offered to the owner, a LAND manager and a tenant; not to a World collaborator, a streamer, a scene admin, or a lessor, who can't publish there while the LAND is rented out.
 
-## The detail page
+## The place page
 
-Click on any scene in the list to open its detail page. Next to the metrics you'll find a card with general information about the scene: its like rate, whether access is public or private, the World it's published in, who last published it, and when it was last updated. You can also copy the scene's URL, jump into the scene, or create an event for it directly from this page.
+Click on any scene in the list to open its page. The buttons at the top of the page jump into the scene, copy its URL and create an event for it. Its **Overview** shows the same headline numbers, where the scene is published, when it was last published, and whether it runs a Multiplayer Server.
 
-Use the **Date Range** selector to compute the metrics over the last 7, 30, or 60 days, and the **Export Analytics** button to download the data as a .csv.
+Select **Analytics** under **Performance** for the full set of metrics, organized into tabs. Use the **Date Range** selector to compute them over the last 30 or 60 days.
 
 Week-by-week charts, such as the retention cohorts, weekly active users, and socially engaged visitors, always cover the last 16 complete weeks, whatever date range you pick.
 

@@ -3,17 +3,16 @@ import { matchPath } from 'react-router';
 // The app's routes (`renderer/src/index.tsx`), most specific first; `pages.spec.ts` checks that
 // the two lists match.
 export const PAGES = [
-  '/analytics/:placeId',
-  '/manage/land/:id/:tab?',
-  '/manage/world/:name/:tab?',
+  '/places/world/:name/:tab?',
+  '/places/land/:id/:tab?',
+  '/places/:placeId/:section?',
   '/learn/videos',
   '/learn/docs',
   '/home',
   '/scenes',
   '/templates',
   '/collections',
-  '/analytics',
-  '/manage',
+  '/places',
   '/earn',
   '/learn',
   '/more',
@@ -33,8 +32,11 @@ export function pageOf(pathname: string): { page: string; tab: string | null } |
   for (const pattern of PAGES) {
     const match = matchPath(pattern, pathname);
     if (match) {
-      const page = pattern.replace(/\/:tab\?$/, '');
-      return { page: SAME_PAGE[page] ?? page, tab: match.params.tab ?? null };
+      const page = pattern.replace(/\/:(tab|section)\?$/, '');
+      return {
+        page: SAME_PAGE[page] ?? page,
+        tab: match.params.tab ?? match.params.section ?? null,
+      };
     }
   }
   return null;

@@ -34,7 +34,7 @@ You can also let others publish on to your Decentraland World. Check the [Managi
 
 Inside a World, you're allowed to use as many parcels as you want. For Decentraland NAME holders, the size limit of your scene in MegaBytes depends on how many NAMES, MANA, and LAND parcels you own. See [Worlds size limits](/docs/creator/sdk7/projects/kinds-of-project/#size-limits) for detailed information on how storage capacity is calculated.
 
-You can check your used and remaining storage budget in the **Manage** section of the Creator Hub, or in the **Worlds** tab of the [Builder](https://decentraland.org/builder/worlds).
+You can check your used and remaining storage budget in the **Places** section of the Creator Hub, or in the **Worlds** tab of the [Builder](https://decentraland.org/builder/worlds).
 
 ## Learn more about Worlds
 

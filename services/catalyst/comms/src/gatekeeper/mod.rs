@@ -1302,6 +1302,10 @@ pub fn router(state: SharedState) -> Router {
                 .delete(erase(moderation::handlers::remove_admin)),
         )
         .route(
+            moderation::handlers::OWN_ADMIN_PLACES_PATH,
+            get(moderation::handlers::list_own_admin_places),
+        )
+        .route(
             "/scene-bans",
             get(moderation::handlers::list_bans)
                 .post(erase(moderation::handlers::ban_user))

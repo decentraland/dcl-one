@@ -1,6 +1,6 @@
-//! `/scene-stream-access` (GET/POST/PUT/DELETE, scene signed): the RTMP
-//! ingress credential of a place's stream. The signer must own or
-//! administer the place the signed metadata stands on. List, add and reset
+//! `/scene-stream-access` (GET/POST/PUT/DELETE, scene or creator-tool
+//! signed): the RTMP ingress credential of a place's stream. The signer must
+//! own or administer the place the signed metadata stands on. List, add and reset
 //! require the signed scene to be the current deployment on its parcel and
 //! authorize against that deployment: its footprint decides ownership and its
 //! place key finds the explicit admins `/scene-admin` granted. Each scene has
@@ -31,7 +31,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::admission::scene::{self, PlaceLookup, meta_str, realm_name_from_metadata};
-use super::auth::{SCENE_SIGNER, device_identifier, verify_signed_fetch};
+use super::auth::{device_identifier, verify_scene_management_fetch};
 use super::errors::{ApiError, forbidden, service_unavailable};
 use super::livekit::IngressClient;
 use super::moderation::context::{Context, check_realm_host};
@@ -226,11 +226,10 @@ pub async fn scene_stream_access(
         ));
     }
     let verb = method.as_str().to_ascii_lowercase();
-    let sf = verify_signed_fetch(
+    let sf = verify_scene_management_fetch(
         &headers,
         &verb,
         &SignedPath::at(&uri, PATH),
-        &[SCENE_SIGNER],
         state.eip1654(),
     )
     .await?;

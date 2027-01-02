@@ -2324,3 +2324,199 @@ async fn scene_screens_take_a_write_from_an_admin_while_the_grant_is_active() {
         json!({"screens": [screen("a.mp4")]})
     );
 }
+
+/// Every scene-management route a creator tool may sign, with a body each
+/// accepts: the Admin Tools routes, the stream key and the Cast routes.
+fn scene_management_routes() -> Vec<(&'static str, String, Value)> {
+    let target = address_of(OUTSIDER_KEY);
+    let presenter = format!("/cast/presenters/{target}");
+    vec![
+        ("GET", "/scene-admin".into(), Value::Null),
+        ("POST", "/scene-admin".into(), json!({"admin": target})),
+        ("DELETE", "/scene-admin".into(), json!({"admin": target})),
+        ("GET", "/scene-bans".into(), Value::Null),
+        ("GET", "/scene-bans/addresses".into(), Value::Null),
+        (
+            "POST",
+            "/scene-bans".into(),
+            json!({"banned_address": target}),
+        ),
+        (
+            "DELETE",
+            "/scene-bans".into(),
+            json!({"banned_address": target}),
+        ),
+        ("GET", "/scene-screens".into(), Value::Null),
+        (
+            "PUT",
+            "/scene-screens".into(),
+            json!({"entity": 512, "src": ""}),
+        ),
+        ("GET", "/scene-stream-access".into(), Value::Null),
+        ("POST", "/scene-stream-access".into(), Value::Null),
+        ("PUT", "/scene-stream-access".into(), Value::Null),
+        ("DELETE", "/scene-stream-access".into(), Value::Null),
+        ("GET", "/cast/generate-stream-link".into(), Value::Null),
+        ("GET", "/cast/presenters".into(), Value::Null),
+        ("PUT", presenter.clone(), Value::Null),
+        ("DELETE", presenter, Value::Null),
+    ]
+}
+
+async fn send_signed(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    headers: HeaderMap,
+    body: &Value,
+) -> (StatusCode, Value) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    request.headers_mut().extend(headers);
+    body_json(app.clone().oneshot(request).await.unwrap()).await
+}
+
+/// A router whose scene owner is `KEY` and whose store is closed: a request
+/// the authority admits reaches the store and fails there, one it refuses
+/// answers 401 or 403, and nothing else differs between the two wallets.
+async fn scene_management_app() -> axum::Router {
+    let pool = lazy_pool();
+    pool.close().await;
+    let mut state = comms_state(pool, Settings::for_tests()).with_ban_status(Arc::new(
+        super::super::moderation::test_support::StubBanStatus::default(),
+    ));
+    state.scenes = Arc::new(ToolkitScenes);
+    state.policy = Arc::new(ActorPolicy {
+        pool: None,
+        unavailable: false,
+        protected: BTreeSet::new(),
+    });
+    state.livekit.configured = true;
+    super::super::router(Arc::new(state))
+}
+
+/// A creator tool signs a scene-management request as itself, with the
+/// scene's metadata. Every route answers it exactly as it answers the scene:
+/// the same wallet passes the same authority and the same other wallet is
+/// refused, and a `sceneId` no longer deployed at the signed parcel is still
+/// 400.
+#[tokio::test]
+async fn a_creator_tool_is_answered_as_the_scene_on_every_scene_management_route() {
+    use super::super::auth::test_support::signed_delegated;
+    use super::super::auth::{CREATOR_TOOL_SIGNER, SCENE_SIGNER};
+    let app = scene_management_app().await;
+    let current = metadata("MiXeD.dcl.eth", "SceneB", "1,1");
+    // SceneA is deployed in the world, but not at 1,1.
+    let stale = metadata("MiXeD.dcl.eth", "SceneA", "1,1");
+    // The Admin Tools routes that decide on the signing wallet before any
+    // store read; the stream key and Cast routes read the store first, so
+    // `cast_tests` shows their decision against the scratch database.
+    let decided_before_store = [
+        ("POST", "/scene-admin"),
+        ("DELETE", "/scene-admin"),
+        ("GET", "/scene-bans"),
+        ("GET", "/scene-bans/addresses"),
+        ("POST", "/scene-bans"),
+        ("DELETE", "/scene-bans"),
+        ("PUT", "/scene-screens"),
+    ];
+    for (method, path, body) in scene_management_routes() {
+        let signed_path = path.split('?').next().unwrap();
+        let mut outcomes = BTreeMap::new();
+        for (scene, meta) in [("current", &current), ("stale", &stale)] {
+            for (wallet, key) in [("owner", KEY), ("outsider", OUTSIDER_KEY)] {
+                let mut answers = Vec::new();
+                for signer in [SCENE_SIGNER, CREATOR_TOOL_SIGNER] {
+                    let mut meta = meta.clone();
+                    meta["signer"] = json!(signer);
+                    let headers = signed_delegated(
+                        key,
+                        &method.to_lowercase(),
+                        signed_path,
+                        &meta.to_string(),
+                    )
+                    .await;
+                    answers.push(send_signed(&app, method, &path, headers, &body).await);
+                }
+                assert_eq!(
+                    answers[0], answers[1],
+                    "{method} {path}, {scene} scene, {wallet}: scene signer then creator tool"
+                );
+                assert_ne!(
+                    answers[1].1,
+                    json!({"ok": false, "message": "Invalid metadata content"}),
+                    "{method} {path}: the creator tool is an allowed signer"
+                );
+                outcomes.insert((scene, wallet), answers.swap_remove(1));
+            }
+        }
+        // A stale scene is refused before any authority or store read, except
+        // a revocation, which never needs the current deployment.
+        if (method, path.as_str()) != ("DELETE", "/scene-stream-access") {
+            for wallet in ["owner", "outsider"] {
+                assert_eq!(
+                    outcomes[&("stale", wallet)].0,
+                    StatusCode::BAD_REQUEST,
+                    "{method} {path}, stale scene, {wallet}: {:?}",
+                    outcomes[&("stale", wallet)]
+                );
+            }
+        }
+        if decided_before_store.contains(&(method, path.as_str())) {
+            let (owner, outsider) = (
+                &outcomes[&("current", "owner")],
+                &outcomes[&("current", "outsider")],
+            );
+            assert!(
+                matches!(outsider.0, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
+                "{method} {path}: the outsider is refused: {outsider:?}"
+            );
+            assert!(
+                !matches!(
+                    owner.0,
+                    StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+                ),
+                "{method} {path}: the owner passes the authority: {owner:?}"
+            );
+        }
+    }
+}
+
+/// A creator tool acts for a signed-in wallet: a guest session signing as
+/// one is 401 on every scene-management route, while a guest session
+/// signing as the scene is answered as before, and any other signer is
+/// still refused as an unlisted one.
+#[tokio::test]
+async fn a_guest_creator_tool_is_refused_on_every_scene_management_route() {
+    use super::super::auth::test_support::signed_delegated;
+    use super::super::auth::{CREATOR_TOOL_SIGNER, EXPLORER_SIGNER, SCENE_SIGNER};
+    let app = scene_management_app().await;
+    let refused = json!({"ok": false, "message": "A guest identity cannot sign as a creator tool"});
+    for (method, path, body) in scene_management_routes() {
+        let mut meta = metadata("MiXeD.dcl.eth", "SceneB", "1,1");
+        meta["signer"] = json!(CREATOR_TOOL_SIGNER);
+        let guest = signed(KEY, &method.to_lowercase(), &path, &meta.to_string()).await;
+        assert_eq!(
+            send_signed(&app, method, &path, guest, &body).await,
+            (StatusCode::UNAUTHORIZED, refused.clone()),
+            "{method} {path}"
+        );
+        meta["signer"] = json!(SCENE_SIGNER);
+        let guest_scene = signed(KEY, &method.to_lowercase(), &path, &meta.to_string()).await;
+        let (status, value) = send_signed(&app, method, &path, guest_scene, &body).await;
+        assert_ne!(value, refused, "{method} {path}: {status}");
+        meta["signer"] = json!(EXPLORER_SIGNER);
+        let other = signed_delegated(KEY, &method.to_lowercase(), &path, &meta.to_string()).await;
+        assert_eq!(
+            send_signed(&app, method, &path, other, &body).await,
+            (
+                StatusCode::BAD_REQUEST,
+                json!({"ok": false, "message": "Invalid metadata content"})
+            ),
+            "{method} {path}"
+        );
+    }
+}

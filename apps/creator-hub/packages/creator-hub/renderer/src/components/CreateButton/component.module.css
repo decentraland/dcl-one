@@ -45,16 +45,27 @@
   box-shadow: none;
 }
 
-/* The same width as ICON_ONLY_QUERY in breakpoints.ts. */
-@media (max-width: 1147px) {
-  .row .label.label {
+.row:not([data-icon-only]) .label.label {
+  flex: 1;
+}
+
+/* The collapsed sidebar stacks the halves and shows only the "+" glyph of the label half. */
+.row[data-icon-only] {
+  flex-direction: column;
+
+  & .toggle.toggle {
+    border-top: 1px solid var(--palette-whiteTransparent-soft);
+    border-left: 0;
+  }
+
+  & .label.label {
     width: 40px;
     min-width: 40px;
     padding: 0;
     gap: 0;
   }
 
-  .labelText {
+  & .labelText {
     position: absolute;
     width: 1px;
     height: 1px;

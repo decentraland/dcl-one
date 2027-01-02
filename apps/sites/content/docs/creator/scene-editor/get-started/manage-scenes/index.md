@@ -76,7 +76,7 @@ To navigate to a project's folder, click the three dots on its card and select *
 
 If you own a Decentraland NAME or ENS domain, you can publish scenes to your [Decentraland World](/docs/creator/sdk7/publishing/publishing-options/#decentraland-worlds). Worlds appear in the Scene Editor just like regular scenes, and you can publish to them using the same **Publish** button.
 
-A World has its own metadata (name, description, and thumbnail), separate from the metadata of each scene published to it. In Worlds with a single scene it's kept in sync with the scene's metadata automatically, in Worlds with multiple scenes it can only be edited in the **Manage** tab. See [World metadata vs scene metadata](/docs/creator/scene-editor/publish/publish-scene/#world-metadata-vs-scene-metadata).
+A World has its own metadata (name, description, and thumbnail), separate from the metadata of each scene published to it. In Worlds with a single scene it's kept in sync with the scene's metadata automatically, in Worlds with multiple scenes it can only be edited in the World's **Settings**, on its page in **Places**. See [World metadata vs scene metadata](/docs/creator/scene-editor/publish/publish-scene/#world-metadata-vs-scene-metadata).
 
 ### Visualizing storage space
 
@@ -84,7 +84,7 @@ Scenes published to Worlds count against a storage budget that is shared across 
 
 You can check your used and remaining storage budget in two places:
 
-- The **Manage** section of the Creator Hub shows how much of your total budget is used and your total storage capacity. Click **View Details** for a breakdown of how your MANA, LAND, and NAME holdings add up.
+- The **Places** section of the Creator Hub shows how much of your total budget is used and your total storage capacity. Click **View Details** for a breakdown of how your MANA, LAND, and NAME holdings add up.
 
 <img src="/docs/creator/.gitbook/assets/world-storage-budget.webp" width="300" />
 

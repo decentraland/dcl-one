@@ -108,7 +108,7 @@ Keep the following in mind:
 
 ### World metadata
 
-A World has its own name, description, and thumbnail, separate from the metadata of the scenes published to it. When you publish to an empty World, or to a World that contains a single scene, the World's metadata is updated to match the scene's metadata on every publish. If the World contains more than one scene, its metadata is independent: publishing a scene doesn't change it, and it can only be edited in the **Manage** section of the Creator Hub. See [World metadata vs scene metadata](/docs/creator/scene-editor/publish/publish-scene/#world-metadata-vs-scene-metadata).
+A World has its own name, description, and thumbnail, separate from the metadata of the scenes published to it. When you publish to an empty World, or to a World that contains a single scene, the World's metadata is updated to match the scene's metadata on every publish. If the World contains more than one scene, its metadata is independent: publishing a scene doesn't change it, and it can only be edited on the World's page in the **Places** section of the Creator Hub. See [World metadata vs scene metadata](/docs/creator/scene-editor/publish/publish-scene/#world-metadata-vs-scene-metadata).
 
 ### Worlds storage budget
 
@@ -122,7 +122,7 @@ You're free to distribute this budget between your Worlds however you like. For 
 
 You can check how much of your budget is used and how much remains in two places:
 
-- The **Manage** section of the Creator Hub. Click **View Details** for a breakdown of how your MANA, LAND, and NAME holdings add up.
+- The **Places** section of the Creator Hub. Click **View Details** for a breakdown of how your MANA, LAND, and NAME holdings add up.
 - The **Worlds** tab of the [Builder](https://decentraland.org/builder/worlds).
 
 If you exceed your budget (for example after selling or transferring assets), you have 48 hours to free up space or increase your budget before your Worlds become inaccessible. See [Worlds size limits](/docs/creator/sdk7/projects/kinds-of-project/#size-limits) for more details.

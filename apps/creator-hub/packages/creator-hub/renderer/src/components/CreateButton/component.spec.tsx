@@ -17,24 +17,10 @@ vi.mock('/@/hooks/useWorkspace', () => ({
 }));
 vi.mock('../Modals/CreateProject', () => ({ CreateProject: () => null }));
 
-function stubNarrow(matches: boolean) {
-  vi.spyOn(window, 'matchMedia').mockImplementation(
-    query =>
-      ({
-        matches: query === '(max-width: 1147px)' ? matches : false,
-        media: query,
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
-      }) as unknown as MediaQueryList,
-  );
-}
-
-const renderButton = () =>
+const renderButton = (iconOnly = false) =>
   render(
     <TestProviders>
-      <CreateButton />
+      <CreateButton iconOnly={iconOnly} />
     </TestProviders>,
   );
 
@@ -59,7 +45,6 @@ describe('CreateButton', () => {
 
   describe('when it renders', () => {
     it('should name the label half "Create" and the menu half "Create options"', () => {
-      stubNarrow(false);
       renderButton();
 
       expect(labelHalf().getAttribute('data-testid')).toBe('create-button');
@@ -71,7 +56,6 @@ describe('CreateButton', () => {
 
   describe('when the menu half is clicked twice', () => {
     it('should open the menu, then close it', () => {
-      stubNarrow(false);
       renderButton();
       const menuHalf = screen.getByRole('button', { name: 'Create options' });
 
@@ -85,9 +69,8 @@ describe('CreateButton', () => {
     });
   });
 
-  describe('when the window is wide', () => {
+  describe('when the sidebar is open', () => {
     it('should show no tooltip on the label half', async () => {
-      stubNarrow(false);
       renderButton();
 
       await hover(labelHalf());
@@ -96,10 +79,9 @@ describe('CreateButton', () => {
     });
   });
 
-  describe('when the window is narrow enough for the icon-only label', () => {
+  describe('when the sidebar is collapsed', () => {
     it('should keep the name "Create" and show it as a tooltip on hover', async () => {
-      stubNarrow(true);
-      renderButton();
+      renderButton(true);
 
       await hover(labelHalf());
 

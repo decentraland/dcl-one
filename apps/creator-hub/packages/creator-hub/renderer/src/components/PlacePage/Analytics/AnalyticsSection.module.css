@@ -1,0 +1,49 @@
+.metrics {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 40px;
+  min-width: 0;
+}
+
+.tabsBar {
+  display: flex;
+  flex-wrap: wrap-reverse;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  min-height: 40px;
+  border-bottom: 1px solid var(--palette-whiteTransparent-soft);
+}
+
+/* The bar draws the line under the tabs and the date range. */
+.tabsBar > .tabs.tabs {
+  align-self: flex-end;
+  border-bottom: 0;
+}
+
+.dateRange {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.dateRangeLabel.dateRangeLabel {
+  color: var(--dcl-silver);
+  font-size: var(--type-h6-regular-size);
+  font-weight: var(--type-h6-regular-weight);
+  line-height: normal;
+  letter-spacing: var(--type-h6-regular-letter-spacing);
+  white-space: nowrap;
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  height: 50vh;
+  text-align: center;
+}

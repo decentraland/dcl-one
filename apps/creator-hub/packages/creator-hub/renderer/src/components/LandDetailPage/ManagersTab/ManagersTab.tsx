@@ -9,8 +9,8 @@ import { getManagers, type ManagerState } from '/@/modules/store/management/util
 import type { TranslationPath } from '/@/modules/store/translation/types';
 import { t } from '/@/modules/store/translation/utils';
 
-import { EmptyState } from '../../ManagePage/EmptyState';
-import { InfoTip } from '../../ManagePage/InfoTip';
+import { EmptyState } from '../../Holdings/EmptyState';
+import { InfoTip } from '../../Holdings/InfoTip';
 import { AccessChangeModal, type AccessRequest } from '../access/AccessChangeModal';
 import { AccessRow } from '../access/AccessRow';
 import { AddRecipient } from '../access/AddRecipient';

@@ -1,0 +1,39 @@
+.trend {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  color: var(--dcl-silver);
+  font-size: var(--fs-13);
+}
+
+.trend[data-direction="up"] {
+  color: var(--success);
+}
+
+.trend[data-direction="down"] {
+  color: var(--warning);
+}
+
+.live {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.live[data-active] {
+  color: var(--success);
+}
+
+.dot.dot {
+  font-size: 10px;
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

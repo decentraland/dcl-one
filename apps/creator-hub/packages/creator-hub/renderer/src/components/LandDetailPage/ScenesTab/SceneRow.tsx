@@ -3,6 +3,7 @@ import {
   FileDownloadOutlinedIcon as DownloadIcon,
   GridViewOutlinedIcon as GridIcon,
 } from '/@/atoms/icons-material';
+import { Link } from 'react-router';
 import IconButton from '/@/atoms/IconButton';
 import { Tooltip } from '@dcl/one-ui';
 import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
@@ -28,6 +29,8 @@ type Props = {
   selected: boolean;
   download: DownloadState;
   deployer?: string;
+  /** The scene's Place page, where its admins, bans, stream and server are managed. */
+  placeHref?: string;
   onSelect: () => void;
   onDownload: () => void;
   onCancelDownload: () => void;
@@ -56,7 +59,11 @@ export function SceneRow(props: Props) {
             alt=""
             fallbackSrc={FallbackThumbnail}
           />
-          <span>{scene.title}</span>
+          {props.placeHref ? (
+            <Link to={props.placeHref}>{scene.title}</Link>
+          ) : (
+            <span>{scene.title}</span>
+          )}
         </SceneName>
       </td>
       <td>

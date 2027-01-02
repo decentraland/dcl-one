@@ -1,60 +1,167 @@
-.Navbar,
-.Header.Navbar {
-  height: 100px;
-  margin-bottom: 30px;
-  padding: 0 clamp(16px, calc(50vw - 557.6px), 32px);
-  align-items: center;
+/* Layout 2.0: a slim top bar over a left sidebar. Both are fixed, so the page under them
+   (`.Main`) makes room for them. */
+.Main:has(.Sidebar) {
+  --topbar-height: 48px;
+  --sidebar-width: 208px;
+  padding: calc(var(--topbar-height) + 32px) 0 0 var(--sidebar-width);
   box-sizing: border-box;
 }
 
-.Navbar .menu {
-  display: flex;
-  margin-left: clamp(16px, calc(100vw - 1203.2px), 26px);
-  gap: clamp(12px, calc(12.5vw - 141.65px), 40px);
+.Main:has(.Sidebar[data-collapsed]) {
+  --sidebar-width: 72px;
+}
+
+.Navbar,
+.Header.Navbar {
+  position: fixed;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 10;
+  height: var(--topbar-height, 48px);
+  padding: 0 16px;
+  align-items: center;
+  box-sizing: border-box;
+  background: var(--bg);
+  border-bottom: 1px solid var(--palette-whiteTransparent-faint);
 }
 
 .Navbar .logo {
   display: flex;
   align-items: center;
+  gap: 8px;
 }
 
-.Navbar .menu .menu-item {
-  font-size: 20px;
+.Navbar .logo .title {
+  color: var(--palette-neutral-softWhite);
+  font-size: 15px;
   font-weight: 600;
-  line-height: 24px;
-  letter-spacing: 0;
-  cursor: pointer;
-  text-transform: uppercase;
-  padding: 10px clamp(2px, calc(6.25vw - 72.2px), 4px);
-  color: var(--dcl-silver);
-  text-decoration: none;
-  box-sizing: border-box;
+  line-height: 20px;
 }
 
-.Navbar .menu .menu-item .label {
+.Header.Navbar > .user {
+  margin-left: 12px;
+}
+
+.Sidebar {
+  position: fixed;
+  top: var(--topbar-height, 48px);
+  bottom: 0;
+  left: 0;
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  width: var(--sidebar-width, 208px);
+  box-sizing: border-box;
+  border-right: 1px solid var(--palette-whiteTransparent-faint);
+  background: var(--bg);
+}
+
+.Sidebar .create {
+  padding: 16px;
+  border-bottom: 1px solid var(--palette-whiteTransparent-faint);
+}
+
+.Sidebar .menu {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  padding: 12px 0;
+  overflow-y: auto;
+}
+
+.Sidebar .menu-item,
+.Sidebar .collapse {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 46px;
+  padding: 0 20px;
+  border: 0;
+  background: none;
+  box-sizing: border-box;
+  color: var(--dcl-silver);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  letter-spacing: 0;
+  text-align: left;
+  text-decoration: none;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.Sidebar .menu-item .label {
   position: relative;
 }
 
-.Navbar .menu .menu-item:hover {
-  background: var(--palette-whiteTransparent-subtle);
+.Sidebar .menu-icon {
+  flex: none;
 }
 
-.Navbar .menu .menu-item:focus-visible {
+.Sidebar .menu-item:hover,
+.Sidebar .collapse:hover {
+  background: var(--palette-whiteTransparent-faint);
+  color: var(--palette-neutral-softWhite);
+}
+
+.Sidebar .menu-item:focus-visible,
+.Sidebar .collapse:focus-visible {
   outline: 2px solid var(--palette-info-light);
   outline-offset: -2px;
 }
 
-.Navbar .menu .menu-item.active {
+.Sidebar .menu-item.active {
   color: var(--palette-neutral-softWhite);
-  box-shadow: inset 0 -2px 0 var(--palette-neutral-softWhite);
+  background: var(--palette-whiteTransparent-faint);
 }
 
-.Navbar .actions {
+.Sidebar .menu-item.active::after {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--brand);
+  content: "";
+}
+
+.Sidebar .collapse {
+  min-height: 52px;
+  border-top: 1px solid var(--palette-whiteTransparent-faint);
+  font-size: 13px;
+  font-weight: 400;
+  text-transform: none;
+}
+
+.Sidebar[data-collapsed] .create {
   display: flex;
-  align-items: center;
-  gap: 20px;
+  justify-content: center;
 }
 
-.Header.Navbar > .user {
-  margin-left: clamp(12px, calc(100vw - 1167.2px), 20px);
+.Sidebar[data-collapsed] .menu-item,
+.Sidebar[data-collapsed] .collapse {
+  justify-content: center;
+  padding: 0;
+}
+
+.Sidebar[data-collapsed] .collapse .menu-icon {
+  transform: scaleX(-1);
+}
+
+.Sidebar[data-collapsed] .label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.Main:has(.Sidebar) .Container {
+  margin: 0 clamp(24px, 4vw, 48px);
 }

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { scenePlaceHref } from '/@/lib/places';
 import { useNavigate } from 'react-router';
 import Toggle from '/@/atoms/Toggle';
 
@@ -14,8 +15,8 @@ import type { RowMode } from '../../LandDetailPage/ScenesTab/SceneRow';
 import { ScenesView } from '../../LandDetailPage/ScenesTab/ScenesView';
 import { Meta } from '../../LandDetailPage/ScenesTab/ScenesTab.styled';
 import { Loader } from '../../Loader';
-import { EmptyState } from '../../ManagePage/EmptyState';
-import { InfoTip } from '../../ManagePage/InfoTip';
+import { EmptyState } from '../../Holdings/EmptyState';
+import { InfoTip } from '../../Holdings/InfoTip';
 import { WorldsYourStorageModal } from '../../Modals/WorldsYourStorageModal';
 import { useWorldScenes } from './useWorldScenes';
 import { usedBytes } from './worldScenes';
@@ -61,6 +62,7 @@ export function ScenesTab({ worldName, mode }: Props) {
         mode={mode}
         placeName={worldName}
         source="world"
+        placeHref={scene => scenePlaceHref(scene.base, worldName)}
         unpublishScene={unpublishScene}
         noticeFor={targets =>
           targets.length === all.length

@@ -56,7 +56,7 @@ cd packages/inspector && pnpm run test:e2e                              # Inspec
 
 **Note:** run vitest through the package scripts, from inside the package, capped with `VITEST_MAX_WORKERS=2` and one run at a time, as the commands above do (`docs/testing-standards.md` → "Run vitest capped"). From the repo root, vitest sweeps up every workspace's specs without their per-package configs and reports mass failures that are cwd artifacts. For a direct call use the launcher: `node ../../scripts/rolldown.js vitest run …` (Creator Hub: `-r <layer>`, since its vitest configs live in each layer folder).
 
-Test-run traps (type-check gaps in `.spec.ts`, mocking `os.homedir()`, the `atScale.spec.tsx` timeout, the missing `.electron-vendors.cache.json` in a fresh worktree, inspector Playwright setup, fake agent CLIs and screenshots of the built app): read `docs/testing-standards.md` → "Local run traps" before running or writing tests here.
+Test-run traps (type-check gaps in `.spec.ts`, mocking `os.homedir()`, the missing `.electron-vendors.cache.json` in a fresh worktree, inspector Playwright setup, fake agent CLIs and screenshots of the built app): read `docs/testing-standards.md` → "Local run traps" before running or writing tests here.
 
 ### Code Quality
 

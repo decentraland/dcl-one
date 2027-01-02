@@ -41,6 +41,9 @@ mod capture_replay;
 #[path = "cast_tests.rs"]
 mod cast;
 
+#[path = "own_admin_places_tests.rs"]
+mod own_admin_places;
+
 #[path = "scene_rooms_tests.rs"]
 mod scene_rooms;
 

@@ -14,7 +14,7 @@ import * as featureFlags from '../../src/modules/store/featureFlags';
 import * as settings from '../../src/modules/store/settings';
 import * as defaultEditor from '../../src/modules/store/defaultEditor';
 import * as profiles from '../../src/modules/store/profiles';
-import * as placeAnalytics from '../../src/modules/store/placeAnalytics';
+import * as places from '../../src/modules/store/places';
 import * as optimizer from '../../src/modules/store/optimizer';
 import * as creatorFund from '../../src/modules/store/creatorFund';
 
@@ -40,7 +40,7 @@ export const createTestStore = (middleware: Middleware[] = []) =>
       settings: settings.reducer,
       defaultEditor: defaultEditor.reducer,
       profiles: profiles.reducer,
-      placeAnalytics: placeAnalytics.reducer,
+      places: places.reducer,
       optimizer: optimizer.reducer,
       creatorFund: creatorFund.reducer,
     },

@@ -5,7 +5,7 @@ import { useAuth } from '/@/hooks/useAuth';
 import { t } from '/@/modules/store/translation/utils';
 
 import Button from '/@/atoms/Button';
-import { RecipientField, type Recipient } from '../../ManagePage/RecipientField';
+import { RecipientField, type Recipient } from '../../Holdings/RecipientField';
 import { AddButton, AddRow, Notice } from './access.styled';
 
 type Props = {

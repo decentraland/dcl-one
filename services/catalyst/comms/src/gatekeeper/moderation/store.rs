@@ -80,6 +80,29 @@ pub struct SceneAdminRow {
     pub active: bool,
 }
 
+/// The grants `GET /scene-admin/places` answers at most.
+pub const MAX_OWN_ADMIN_GRANTS: i64 = 1000;
+
+/// One of the signer's own active admin grants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OwnAdminGrant {
+    /// The grant's key: a Genesis scene's base parcel `x,y`, or a world
+    /// scene's place identity.
+    pub place_id: String,
+    pub added_by: String,
+    /// When the grant was made, in epoch milliseconds.
+    pub created_at: i64,
+    /// The world of an active world-scene identity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world: Option<String>,
+    /// That world scene's active deployment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entity_id: Option<String>,
+    /// That world scene's parcels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parcels: Option<Vec<String>>,
+}
+
 const SCENE_ADMIN_NS: Uuid = Uuid::from_bytes([
     0x5c, 0xe9, 0xe1, 0xd0, 0x7a, 0x4d, 0x4c, 0x5a, 0x9a, 0x2f, 0x1b, 0x6e, 0x3d, 0x2c, 0x8f, 0x01,
 ]);
@@ -157,6 +180,53 @@ impl Moderation {
                     added_by,
                     created_at: added_at.and_utc().timestamp_millis(),
                     active,
+                },
+            )
+            .collect())
+    }
+
+    /// The signer's own active grants, newest first, at most
+    /// [`MAX_OWN_ADMIN_GRANTS`] (`GET /scene-admin/places`). A grant keyed by an
+    /// active world-scene identity carries that scene's world, entity and
+    /// parcels from `explore.world_scene_place`; a Genesis grant is keyed by
+    /// its base parcel. A grant keyed by an identity with no active scene (a
+    /// retired one) is left out before the limit, so it never takes a place.
+    pub async fn own_admin_grants(&self, admin: &Address) -> Result<Vec<OwnAdminGrant>, ApiError> {
+        type Row = (
+            String,
+            String,
+            NaiveDateTime,
+            Option<String>,
+            Option<String>,
+            Option<Vec<String>>,
+        );
+        // The CASE casts only a key shaped like a UUID, so a parcel key never
+        // reaches `::uuid`.
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT a.place_id, a.added_by, a.added_at, p.world_name, p.entity_id, p.parcels \
+             FROM social.scene_admins a \
+             LEFT JOIN explore.world_scene_place p ON p.active AND p.identity = CASE \
+               WHEN a.place_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' \
+               THEN a.place_id::uuid END \
+             WHERE a.active AND a.admin_address = $1 \
+               AND (p.identity IS NOT NULL \
+                 OR a.place_id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') \
+             ORDER BY a.added_at DESC, a.place_id LIMIT $2",
+        )
+        .bind(admin.as_str())
+        .bind(MAX_OWN_ADMIN_GRANTS)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(place_id, added_by, added_at, world, entity_id, parcels)| OwnAdminGrant {
+                    added_by,
+                    created_at: added_at.and_utc().timestamp_millis(),
+                    world,
+                    entity_id,
+                    parcels,
+                    place_id,
                 },
             )
             .collect())

@@ -17,7 +17,7 @@ import {
 } from '../../LandDetailPage/access/access.styled';
 import { useDisplayName } from '../../LandDetailPage/access/useDisplayName';
 import { SelectCheckbox } from '../../LandDetailPage/SelectCheckbox';
-import { EmptyState } from '../../ManagePage/EmptyState';
+import { EmptyState } from '../../Holdings/EmptyState';
 import { DefaultModal } from '../../Modals/DefaultModal';
 import { ParcelPickerModal } from '../../ParcelPicker';
 import { FieldSelect, SelectOption } from '../FieldSelect';

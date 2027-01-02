@@ -8,6 +8,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  container-type: inline-size;
 }
 
 .entry {
@@ -31,7 +32,10 @@
   pointer-events: none;
 }
 
-@media (max-width: 1411.04px) {
+/* The list's own width, not the window's: beside the sidebar the content area is narrower than the
+   window. 1263px is where the stats stop fitting beside the name (the old 1411px window minus the
+   page's padding). */
+@container (max-width: 1263px) {
   .entry {
     flex-wrap: wrap;
     row-gap: 0;
@@ -104,7 +108,7 @@
   padding: 10px;
 }
 
-@media (max-width: 1411.04px) {
+@container (max-width: 1263px) {
   .stats {
     flex-basis: 100%;
     padding: 10px;
@@ -113,9 +117,10 @@
 
 .statsList {
   display: flex;
-  gap: 40px;
+  flex-wrap: wrap;
+  gap: 20px 40px;
   box-sizing: border-box;
-  height: 98px;
+  min-height: 98px;
   margin: 0;
   padding: 19px;
   background-color: var(--palette-blackTransparent-blurry);

@@ -20,9 +20,9 @@ use super::context::{Context, Input};
 use super::store::{BanWriteError, CreateBan, CreateWarning, LiftError, SceneAdminRow};
 use crate::gatekeeper::admission::scene::{self, PlaceLookup};
 use crate::gatekeeper::auth::{
-    ModeratorCredentials, ModeratorMode, SCENE_SIGNER, SERVER_SIGNER, SchemaValidate,
-    authorize_moderator, require_service_token, service_token_error, validate_body,
-    verify_signed_fetch,
+    CREATOR_TOOL_SIGNER, ModeratorCredentials, ModeratorMode, SCENE_SIGNER, SERVER_SIGNER,
+    SchemaValidate, authorize_moderator, require_service_token, service_token_error, validate_body,
+    verify_scene_management_fetch, verify_signed_fetch,
 };
 use crate::gatekeeper::errors::{ApiError, conflict, not_found_labeled, unauthorized};
 use crate::gatekeeper::room_metadata::{self, AdminRole};
@@ -104,10 +104,35 @@ async fn ensure_admin_target_not_privileged(
     Ok(())
 }
 
-/// GET /scene-admin (scene or server signed): the explicit admins of the
-/// signed scene's place plus the addresses the place's other permission
-/// surfaces grant, with ENS names. A `place_id` names the signed scene: its
-/// entity id, which older servers send, or its place.
+/// The route that lists the signer's own admin grants.
+pub const OWN_ADMIN_PLACES_PATH: &str = "/scene-admin/places";
+
+/// `GET /scene-admin/places`: the places the signing wallet is an explicit
+/// admin of, so a creator tool can list them. Signed by the wallet itself as
+/// a creator tool (a guest session is refused, 401; any other signer, 400),
+/// with no scene: it answers the signer's own active grants and never
+/// another wallet's. Upstream has no such route.
+pub async fn list_own_admin_places(
+    State(state): State<SharedState>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let sf = verify_signed_fetch(
+        &headers,
+        "get",
+        &SignedPath::at(&uri, OWN_ADMIN_PLACES_PATH),
+        &[CREATOR_TOOL_SIGNER],
+        state.eip1654(),
+    )
+    .await?;
+    let places = state.moderation.own_admin_grants(&sf.signer).await?;
+    Ok(Json(serde_json::json!({ "places": places })))
+}
+
+/// GET /scene-admin (scene, creator-tool or server signed): the explicit
+/// admins of the signed scene's place plus the addresses the place's other
+/// permission surfaces grant, with ENS names. A `place_id` names the signed
+/// scene: its entity id, which older servers send, or its place.
 pub async fn list_admins(
     State(state): State<SharedState>,
     OriginalUri(uri): OriginalUri,
@@ -118,7 +143,7 @@ pub async fn list_admins(
         &headers,
         "get",
         &SignedPath::at(&uri, "/scene-admin"),
-        &[SCENE_SIGNER, SERVER_SIGNER],
+        &[SCENE_SIGNER, CREATOR_TOOL_SIGNER, SERVER_SIGNER],
         state.eip1654(),
     )
     .await?;
@@ -177,8 +202,9 @@ pub async fn list_admins(
     Ok(Json(Value::Array(body)))
 }
 
-/// POST /scene-admin (scene signed): the signer must be an owner or admin of
-/// the signed scene; its canonical room gets the admin appended.
+/// POST /scene-admin (scene or creator-tool signed): the signer must be an
+/// owner or admin of the signed scene; its canonical room gets the admin
+/// appended.
 pub async fn add_admin(
     State(state): State<SharedState>,
     OriginalUri(uri): OriginalUri,
@@ -186,11 +212,10 @@ pub async fn add_admin(
     Query(query): Query<BTreeMap<String, String>>,
     body: Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
-    let sf = verify_signed_fetch(
+    let sf = verify_scene_management_fetch(
         &headers,
         "post",
         &SignedPath::at(&uri, "/scene-admin"),
-        &[SCENE_SIGNER],
         state.eip1654(),
     )
     .await?;
@@ -291,11 +316,10 @@ pub async fn remove_admin(
     Query(query): Query<BTreeMap<String, String>>,
     body: Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
-    let sf = verify_signed_fetch(
+    let sf = verify_scene_management_fetch(
         &headers,
         "delete",
         &SignedPath::at(&uri, "/scene-admin"),
-        &[SCENE_SIGNER],
         state.eip1654(),
     )
     .await?;
@@ -411,19 +435,18 @@ async fn ensure_can_list_bans(
     }
 }
 
-/// GET /scene-bans (scene signed): the banned wallets of the place with
-/// names, keyed on the resolved scene.
+/// GET /scene-bans (scene or creator-tool signed): the banned wallets of the
+/// place with names, keyed on the resolved scene.
 pub async fn list_bans(
     State(state): State<SharedState>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     Query(q): Query<BanQuery>,
 ) -> Result<Json<PaginatedResponse<Value>>, ApiError> {
-    let sf = verify_signed_fetch(
+    let sf = verify_scene_management_fetch(
         &headers,
         "get",
         &SignedPath::at(&uri, "/scene-bans"),
-        &[SCENE_SIGNER],
         state.eip1654(),
     )
     .await?;
@@ -453,18 +476,17 @@ pub async fn list_bans(
     )))
 }
 
-/// GET /scene-bans/addresses (scene signed).
+/// GET /scene-bans/addresses (scene or creator-tool signed).
 pub async fn list_ban_addresses(
     State(state): State<SharedState>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     Query(q): Query<BanQuery>,
 ) -> Result<Json<PaginatedResponse<String>>, ApiError> {
-    let sf = verify_signed_fetch(
+    let sf = verify_scene_management_fetch(
         &headers,
         "get",
         &SignedPath::at(&uri, "/scene-bans/addresses"),
-        &[SCENE_SIGNER],
         state.eip1654(),
     )
     .await?;
@@ -486,8 +508,9 @@ pub async fn list_ban_addresses(
     )))
 }
 
-/// POST /scene-bans (scene signed): owner-or-admin, the target not protected,
-/// the rooms resolved before the write, then kick + room metadata.
+/// POST /scene-bans (scene or creator-tool signed): owner-or-admin, the
+/// target not protected, the rooms resolved before the write, then kick +
+/// room metadata.
 pub async fn ban_user(
     State(state): State<SharedState>,
     OriginalUri(uri): OriginalUri,
@@ -495,11 +518,10 @@ pub async fn ban_user(
     Query(query): Query<BTreeMap<String, String>>,
     body: Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
-    let sf = verify_signed_fetch(
+    let sf = verify_scene_management_fetch(
         &headers,
         "post",
         &SignedPath::at(&uri, "/scene-bans"),
-        &[SCENE_SIGNER],
         state.eip1654(),
     )
     .await?;
@@ -539,11 +561,10 @@ pub async fn unban_user(
     Query(query): Query<BTreeMap<String, String>>,
     body: Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
-    let sf = verify_signed_fetch(
+    let sf = verify_scene_management_fetch(
         &headers,
         "delete",
         &SignedPath::at(&uri, "/scene-bans"),
-        &[SCENE_SIGNER],
         state.eip1654(),
     )
     .await?;

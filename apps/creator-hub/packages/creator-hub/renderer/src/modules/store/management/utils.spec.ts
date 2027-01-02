@@ -11,7 +11,7 @@ import { en } from '../translation/locales';
 import { setCurrentLocale } from '../translation/utils';
 import type { ParcelsPermission } from './slice';
 import {
-  fetchAllDeployedWorlds,
+  fetchDeployedWorlds,
   fetchWorldSceneCoords,
   getLandName,
   getManagers,
@@ -198,7 +198,7 @@ describe('toManagedProject', () => {
   });
 });
 
-describe('fetchAllDeployedWorlds', () => {
+describe('fetchDeployedWorlds', () => {
   let worldsApi: ReturnType<typeof createWorldsApi>;
 
   beforeEach(() => {
@@ -218,14 +218,14 @@ describe('fetchAllDeployedWorlds', () => {
     });
 
     it('should page through total rather than returning the first page', async () => {
-      const projects = await fetchAllDeployedWorlds(worldsApi, TEST_ADDRESS);
+      const projects = await fetchDeployedWorlds(worldsApi, TEST_ADDRESS);
 
       expect(projects).toHaveLength(120);
-      expect(projects[119].id).toBe('w119.dcl.eth');
+      expect(projects[119].project.id).toBe('w119.dcl.eth');
     });
 
-    it('should not carry the manage page search, sort or offset into the query', async () => {
-      await fetchAllDeployedWorlds(worldsApi, TEST_ADDRESS);
+    it('should not carry a search or sort into the query', async () => {
+      await fetchDeployedWorlds(worldsApi, TEST_ADDRESS);
 
       for (const [params] of worldsApi.fetchWorlds.mock.calls) {
         expect(params).toMatchObject({
@@ -244,7 +244,7 @@ describe('fetchAllDeployedWorlds', () => {
     });
 
     it('should throw rather than answer with a short list', async () => {
-      await expect(fetchAllDeployedWorlds(worldsApi, TEST_ADDRESS)).rejects.toThrow();
+      await expect(fetchDeployedWorlds(worldsApi, TEST_ADDRESS)).rejects.toThrow();
     });
   });
 
@@ -256,9 +256,9 @@ describe('fetchAllDeployedWorlds', () => {
     });
 
     it('should retry, since a timeout says nothing about the next call', async () => {
-      const projects = await fetchAllDeployedWorlds(worldsApi, TEST_ADDRESS);
+      const projects = await fetchDeployedWorlds(worldsApi, TEST_ADDRESS);
 
-      expect(projects.map(project => project.id)).toEqual(['recovered.dcl.eth']);
+      expect(projects.map(({ project }) => project.id)).toEqual(['recovered.dcl.eth']);
     });
   });
 
@@ -276,7 +276,7 @@ describe('fetchAllDeployedWorlds', () => {
     });
 
     it('should name it rather than answer with the worlds it could read', async () => {
-      await expect(fetchAllDeployedWorlds(worldsApi, TEST_ADDRESS)).rejects.toThrow(
+      await expect(fetchDeployedWorlds(worldsApi, TEST_ADDRESS)).rejects.toThrow(
         /broken\.dcl\.eth/,
       );
     });

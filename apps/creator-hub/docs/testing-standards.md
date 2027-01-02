@@ -490,8 +490,6 @@ editor sets once the inspector has reported ready under that renderer and nothin
 
 **Note:** in main-process tests, setting `process.env.HOME` is not a sure way to change `os.homedir()` (it has no effect in a worker thread). Mock `os` instead (`vi.mock('os', …)` returning a fake `homedir`, as in `main/tests/ai-detect.test.ts`). Any test that reaches agent detection must also set `SHELL=/usr/bin/true`: `ai.ts` asks your login shell for its PATH and would otherwise find your real CLIs.
 
-**Note:** `renderer/src/components/AnalyticsPage/atScale.spec.tsx` can time out in a full `pnpm run test:unit` run (it waits up to 15 s while every renderer suite runs in parallel). Rerun it alone before treating it as a regression.
-
 **Note:** a fresh `git worktree` lacks `packages/creator-hub/.electron-vendors.cache.json`, which is gitignored and written on install, so `make test` fails in Creator Hub's `test:main` with `Could not resolve "../.electron-vendors.cache.json"`. Copy it from the main checkout before running the gate there.
 
 **Note:** the inspector's Playwright e2e needs the browser binaries installed once (`pnpm exec playwright install chromium`) and a dev server already running at `E2E_URL` (default `http://localhost:8000`) — `pnpm run start` in `packages/inspector` with `VITE_INSPECTOR_PORT` set serves one. Without the binary the suite fails at launch with `browserType.launch: Executable doesn't exist`, which reads like a code failure.

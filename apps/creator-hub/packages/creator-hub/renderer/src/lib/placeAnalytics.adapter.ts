@@ -1,5 +1,4 @@
 import type {
-  PlaceAnalyticsSummary,
   PlaceEngagementMetrics,
   PlaceOverviewMetrics,
   PlaceRetentionMetrics,
@@ -236,21 +235,46 @@ export function toEngagement(
   };
 }
 
-/** The headline figures one row of the Places list shows. */
-export function toSummary(
-  location: LocationMetrics,
-  window: MetricsWindow,
-  { placeId, name, thumbnail }: { placeId: string; name: string; thumbnail: string },
-): PlaceAnalyticsSummary {
-  const overview = toOverview(location, window);
+/** Visitors in the last complete week of the export and in the week before it. */
+export type WeeklyVisitors = {
+  lastWeek: number | null;
+  weekBefore: number | null;
+  /** The first day of the week `lastWeek` counts (UTC midnight, ms); `null` with no week. */
+  week?: number | null;
+};
+
+const daysBetween = (from: number, to: number) => Math.round((to - from) / MS_PER_DAY);
+
+/** The UTC midnight of the calendar day a local-midnight period starts on (`parsePeriod`). */
+const utcMidnight = (local: number) => {
+  const day = new Date(local);
+  return Date.UTC(day.getFullYear(), day.getMonth(), day.getDate());
+};
+
+/**
+ * The last complete week and the week right before it. A week is complete once seven days have
+ * passed from its start by `exportedAt`, when known; the week before counts only when it is the
+ * calendar week right before, so a gap in the export gives no comparison.
+ */
+export function toWeeklyVisitors(
+  { metrics }: LocationMetrics,
+  exportedAt?: string,
+): WeeklyVisitors {
+  const exported = exportedAt ? Date.parse(exportedAt) : NaN;
+  const weeks = weeklySeries(metrics, 'unique_visitors_weekly', 'all').filter(
+    week => !Number.isFinite(exported) || daysBetween(week.date, exported) >= 7,
+  );
+  const last = weeks.at(-1);
+  const before = weeks.at(-2);
   return {
-    placeId,
-    name,
-    thumbnail,
-    totalVisits: overview.totalVisits,
-    day7Retention: overview.day7Retention,
-    medianPlaytime: overview.medianPlaytime,
-    concurrentUsers: overview.concurrentUsers,
-    hasNoData: hasNoData(location),
+    lastWeek: last?.value ?? null,
+    weekBefore: last && before && daysBetween(before.date, last.date) === 7 ? before.value : null,
+    week: last ? utcMidnight(last.date) : null,
   };
+}
+
+/** The change from the week before, in percent; `null` when either week is missing or zero. */
+export function weeklyTrend({ lastWeek, weekBefore }: WeeklyVisitors): number | null {
+  if (lastWeek === null || weekBefore === null || weekBefore === 0) return null;
+  return Math.round(((lastWeek - weekBefore) / weekBefore) * 100);
 }

@@ -1,1 +1,0 @@
-export { LandProjectsList } from './LandProjectsList';

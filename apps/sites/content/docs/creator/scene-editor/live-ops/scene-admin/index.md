@@ -169,6 +169,16 @@ Banned players will be unable to load your scene or interact with any of its con
 
 Click **View Ban List** to see the list of currently banned players. From this list you can also **Unban** players.
 
+## Manage admins and bans from the Creator Hub
+
+You can also add and remove admins, and ban and unban players, without entering the scene. In the Creator Hub, open **Places**, open the scene, and select **Admins** or **Bans** under **Moderation**. Both surfaces change the same lists, so an admin added in the Creator Hub shows in the scene's admin panel, and the other way around. The same permissions apply: the scene's owner, its admins, and the others who may manage the scene can change them. For a World scene, those are the World's collaborators with deployment or streaming permission; for a Genesis City scene, the LAND's operators and its tenant.
+
+The scenes you are an admin of are listed in **Places** with the **Admin** role, even when you have no other part in them. Their place pages have **Admins**, **Bans** and **Streaming and screens**, but not Unpublish, the World or LAND page, or the Multiplayer Server sections, which need a deployment permission.
+
+The Creator Hub shows **Moderation** and **Live** only when its settings for the network you use name the server that runs moderation and streaming. Without one, the place page leaves both out.
+
+Announcements and smart item triggers still need someone in the scene.
+
 ## Trigger smart items
 
 To Trigger an action from any smart item in the scene:

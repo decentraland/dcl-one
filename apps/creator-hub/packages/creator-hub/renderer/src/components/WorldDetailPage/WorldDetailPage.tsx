@@ -13,9 +13,9 @@ import type { ManagedProject } from '/shared/types/manage';
 import { DetailMissing, DetailPage, DetailShell, type HeaderPeople } from '../DetailShell';
 import { Dropdown } from '../Dropdown';
 import { Loader } from '../Loader';
-import { UnpublishWorldModal } from '../ManagePage/ManagedProjectsList/UnpublishWorldModal';
-import { getWorldMenuOptions } from '../ManagePage/ManagedProjectsList/worldMenu';
-import { getRoleTag } from '../ManagePage/RoleTag';
+import { UnpublishWorldModal } from '../Holdings/WorldMenu/UnpublishWorldModal';
+import { getWorldMenuOptions } from '../Holdings/WorldMenu/worldMenu';
+import { getRoleTag } from '../Holdings/RoleTag';
 import { CollaboratorsTab } from './CollaboratorsTab';
 import { DetailsTab } from './DetailsTab';
 import { ScenesTab } from './ScenesTab';
@@ -71,7 +71,7 @@ export function WorldDetailPage() {
   if (!isSignedIn && !isSigningIn)
     return (
       <Navigate
-        to="/manage"
+        to="/places"
         replace
       />
     );
@@ -96,7 +96,7 @@ export function WorldDetailPage() {
     return (
       <DetailShell
         title={t('land_detail.title', { name: title })}
-        basePath={`/manage/world/${encodeURIComponent(project.id)}`}
+        basePath={`/places/world/${encodeURIComponent(project.id)}`}
         people={people}
         menu={
           <Dropdown

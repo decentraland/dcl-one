@@ -68,6 +68,10 @@ pub async fn signed_at(
         Shape::V6 => build_payload_v6(method, path, timestamp, signed),
     };
     let chain = signed_chain(key, &payload).await;
+    chain_headers(&chain, timestamp, delivered)
+}
+
+fn chain_headers(chain: &[AuthLink], timestamp: &str, metadata: &str) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(
         AUTH_TIMESTAMP_HEADER,
@@ -75,7 +79,7 @@ pub async fn signed_at(
     );
     headers.insert(
         AUTH_METADATA_HEADER,
-        HeaderValue::from_str(delivered).unwrap(),
+        HeaderValue::from_str(metadata).unwrap(),
     );
     for (i, link) in chain.iter().enumerate() {
         headers.insert(
@@ -111,4 +115,48 @@ pub async fn signed_chain(key: &str, payload: &str) -> Vec<AuthLink> {
 
 pub async fn signed(key: &str, method: &str, path: &str, metadata: &str) -> HeaderMap {
     signed_as(key, Shape::V6, method, path, metadata, metadata).await
+}
+
+/// Headers for `method path` over `metadata` (6.x payload) signed through a
+/// signed-in session: `key` delegates to a fresh ephemeral key, which signs
+/// the request, so the chain is not a guest's.
+pub async fn signed_delegated(key: &str, method: &str, path: &str, metadata: &str) -> HeaderMap {
+    let (root, session) = (wallet(key), PrivateKeySigner::random());
+    let timestamp = chrono::Utc::now().timestamp_millis().to_string();
+    let payload = build_payload_v6(method, path, &timestamp, metadata);
+    let expiration = (chrono::Utc::now() + chrono::Duration::minutes(10)).to_rfc3339();
+    let ephemeral = format!(
+        "Decentraland Login\nEphemeral address: {:#x}\nExpiration: {expiration}",
+        session.address()
+    );
+    let link = |link_type, payload: &str, signature: String| AuthLink {
+        link_type,
+        payload: payload.to_string(),
+        signature: Some(signature),
+    };
+    let chain = [
+        link(
+            AuthLinkType::SIGNER,
+            &format!("{:#x}", root.address()),
+            String::new(),
+        ),
+        link(
+            AuthLinkType::EcdsaEphemeral,
+            &ephemeral,
+            root.sign_message(ephemeral.as_bytes())
+                .await
+                .unwrap()
+                .to_string(),
+        ),
+        link(
+            AuthLinkType::EcdsaSignedEntity,
+            &payload,
+            session
+                .sign_message(payload.as_bytes())
+                .await
+                .unwrap()
+                .to_string(),
+        ),
+    ];
+    chain_headers(&chain, &timestamp, metadata)
 }

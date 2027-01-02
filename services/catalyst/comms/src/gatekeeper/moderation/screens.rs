@@ -20,7 +20,7 @@ use super::store::Moderation;
 use crate::Address;
 use crate::gatekeeper::SharedState;
 use crate::gatekeeper::admission::scene;
-use crate::gatekeeper::auth::{SCENE_SIGNER, verify_signed_fetch};
+use crate::gatekeeper::auth::verify_scene_management_fetch;
 use crate::gatekeeper::errors::ApiError;
 use crate::shared::now_utc;
 use crate::shared::signed_fetch::SignedPath;
@@ -188,19 +188,18 @@ impl Moderation {
     }
 }
 
-/// GET /scene-screens (scene signed, any wallet): the screens an admin set in
-/// the signed scene's deployment. A screen that is absent shows what the
-/// scene deployed.
+/// GET /scene-screens (scene or creator-tool signed, any wallet): the
+/// screens an admin set in the signed scene's deployment. A screen that is
+/// absent shows what the scene deployed.
 pub async fn list(
     State(state): State<SharedState>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
 ) -> Result<Json<Screens>, ApiError> {
-    let sf = verify_signed_fetch(
+    let sf = verify_scene_management_fetch(
         &headers,
         "get",
         &SignedPath::at(&uri, PATH),
-        &[SCENE_SIGNER],
         state.eip1654(),
     )
     .await?;
@@ -213,19 +212,18 @@ pub async fn list(
 }
 
 /// PUT /scene-screens JSON {entity, src, playing?, volume?, loop?, source?}
-/// (scene signed): the signer must be an owner or admin of the signed scene,
-/// as for the other Admin Tools writes.
+/// (scene or creator-tool signed): the signer must be an owner or admin of
+/// the signed scene, as for the other Admin Tools writes.
 pub async fn put(
     State(state): State<SharedState>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
-    let sf = verify_signed_fetch(
+    let sf = verify_scene_management_fetch(
         &headers,
         "put",
         &SignedPath::at(&uri, PATH),
-        &[SCENE_SIGNER],
         state.eip1654(),
     )
     .await?;
