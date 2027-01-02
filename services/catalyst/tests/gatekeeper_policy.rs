@@ -2636,6 +2636,84 @@ mod world_mint {
         claims["video"]["room"].as_str().unwrap().to_string()
     }
 
+    /// An avatar enters an open World unless its wallet is blocked or banned.
+    #[tokio::test]
+    async fn an_avatar_is_let_in_unless_its_wallet_is_blocked_or_banned() {
+        let Some(pool) = catalyst::db::scratch::pool(8).await else {
+            return;
+        };
+        let world = world();
+        sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+            .bind(world.key())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) \
+             VALUES ($1, 'bafyavatar', '[]'::json, '{}'::jsonb, $2, ARRAY['0,0'], 1)",
+        )
+        .bind(world.key())
+        .bind(catalyst::shared::identity::ZERO_ADDRESS)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut state = mint_state(&pool, Arc::new(Presence::new()));
+        state.settings.moderator_token = Some("test".into());
+        let app = catalyst::comms::gatekeeper::router(Arc::new(state));
+        let enters = async |wallet: &str| {
+            let request = serde_json::json!({
+                "realm": world.display(), "wallet": wallet, "session": address_of(&random_key()),
+            });
+            // The endpoint answers 503 when a check is late; its caller asks again.
+            for _ in 0..50 {
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::post("/internal/pulse/avatar-admission/v1")
+                            .header("authorization", "Bearer test")
+                            .header("content-type", "application/json")
+                            .body(Body::from(request.to_string()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let status = response.status();
+                if status != StatusCode::SERVICE_UNAVAILABLE {
+                    assert_eq!(status, StatusCode::OK);
+                    let bytes = axum::body::to_bytes(response.into_body(), 1 << 16)
+                        .await
+                        .unwrap();
+                    let lease: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                    return lease["valid_for_ms"].as_u64().unwrap() > 0;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            panic!("no answer");
+        };
+        let refusals = [
+            None,
+            Some("INSERT INTO worlds.blocked_wallets (wallet) VALUES ($1)"),
+            Some(
+                "INSERT INTO social.user_bans (banned_address, banned_by, reason) VALUES ($1, 'mod', 'r')",
+            ),
+            Some(
+                "INSERT INTO social.scene_bans (place_id, banned_address, banned_by) VALUES ('bafyavatar', $1, 'mod')",
+            ),
+        ];
+        for refusal in refusals {
+            let wallet = address_of(&random_key());
+            assert!(enters(wallet.as_str()).await);
+            if let Some(insert) = refusal {
+                sqlx::query(insert)
+                    .bind(&wallet)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                assert!(!enters(wallet.as_str()).await, "{insert}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn a_world_mints_after_upgrading_a_database_without_reservations() {
         use catalyst::db::scratch::{OwnedDatabase, Schema};

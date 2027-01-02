@@ -497,8 +497,18 @@ impl Policy {
         place_id: &str,
         address: &Address,
     ) -> Result<bool, sqlx::Error> {
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM social.scene_bans WHERE place_id = $1 AND banned_address = $2)")
-            .bind(place_id)
+        self.is_banned_at_any(&[place_id], address).await
+    }
+
+    /// [`Self::is_scene_banned`] for several keys of one scene.
+    async fn is_banned_at_any(
+        &self,
+        place_ids: &[impl AsRef<str>],
+        address: &Address,
+    ) -> Result<bool, sqlx::Error> {
+        let place_ids: Vec<&str> = place_ids.iter().map(AsRef::as_ref).collect();
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM social.scene_bans WHERE place_id = ANY($1) AND banned_address = $2)")
+            .bind(place_ids)
             .bind(address)
             .fetch_one(&self.pool)
             .await
@@ -1771,14 +1781,12 @@ impl Policy {
                     .map(|key| key.as_str().to_owned()),
             );
         }
-        for key in keys {
-            if self
-                .is_scene_banned(&key, actor)
-                .await
-                .map_err(|e| store_unavailable("social.scene_bans", &e))?
-            {
-                return Ok(Access::Banned(Ban::Scene));
-            }
+        if self
+            .is_banned_at_any(&keys, actor)
+            .await
+            .map_err(|e| store_unavailable("social.scene_bans", &e))?
+        {
+            return Ok(Access::Banned(Ban::Scene));
         }
         let row = self
             .world(world)
@@ -3810,6 +3818,41 @@ mod tests {
                 .is_allowed()
         );
         assert!(p.can_stream(&world, &owner, None).await.is_allowed());
+    }
+
+    /// A ban on the World, on its scene's parcel or on the deployment refuses.
+    #[tokio::test]
+    async fn a_scene_ban_under_any_key_refuses_entry() {
+        let Some(p) = scratch().await else { return };
+        let world = world_name();
+        seed_world(&p, &world, Some(&wallet()), AccessType::Unrestricted, None).await;
+        seed_scene(&p, &world, "bafyS", &["0,0"]).await;
+        let parcel = SceneBanKey::world(&world, Parcel::parse("0,0").unwrap());
+        for key in [
+            None,
+            Some(world.key()),
+            Some(parcel.as_str()),
+            Some("bafyS"),
+        ] {
+            let visitor = wallet();
+            for place in key.into_iter().chain(["another-place"]) {
+                sqlx::query("INSERT INTO social.scene_bans (place_id, banned_address, banned_by) VALUES ($1, $2, $2)")
+                    .bind(place)
+                    .bind(&visitor)
+                    .execute(p.pool())
+                    .await
+                    .unwrap();
+            }
+            let access = p
+                .can_access(&world, &visitor, None, None, None, now())
+                .await
+                .unwrap();
+            assert_eq!(
+                matches!(access, Access::Banned(Ban::Scene)),
+                key.is_some(),
+                "{key:?}: {access:?}"
+            );
+        }
     }
 
     #[tokio::test]

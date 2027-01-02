@@ -22,7 +22,6 @@ const MAX_LEASE_MS: i64 = 10_000;
 
 static TIMEOUT: FailureStage = FailureStage::new("timeout");
 static AVATAR_CATALOGUE: FailureStage = FailureStage::new("avatar_catalogue");
-static ADMISSION_BAN: FailureStage = FailureStage::new("admission_ban");
 static WORLD_ADMISSION: FailureStage = FailureStage::new("world_admission");
 static CAN_ACCESS: FailureStage = FailureStage::new("can_access");
 static PASSWORD_LEASE: FailureStage = FailureStage::new("password_lease");
@@ -126,18 +125,8 @@ async fn admission(
         AvatarWorld::World(world) => world,
     };
     let now = chrono::Utc::now().naive_utc();
-    let ban = crate::gatekeeper::moderation::admission_ban(
-        state.policy.as_ref(),
-        state.bans.as_ref(),
-        wallet,
-        None,
-        None,
-        now,
-    )
-    .await
-    .map_err(|_| ADMISSION_BAN.unavailable())?;
-    if ban.is_some()
-        || state.deny_list.is_denied(wallet.as_str()).await
+    // The operator's block and the bans are part of `can_access`.
+    if state.deny_list.is_denied(wallet.as_str()).await
         || !matches!(
             state
                 .policy
@@ -250,7 +239,6 @@ mod tests {
         let stages = [
             (&TIMEOUT, "timeout"),
             (&AVATAR_CATALOGUE, "avatar_catalogue"),
-            (&ADMISSION_BAN, "admission_ban"),
             (&WORLD_ADMISSION, "world_admission"),
             (&CAN_ACCESS, "can_access"),
             (&PASSWORD_LEASE, "password_lease"),
