@@ -5804,6 +5804,15 @@ fn flush_queued_batch(queue: Vec<(*mut std::ffi::c_void, *mut std::ffi::c_void)>
 }
 
 thread_local! {
+    // the most code one function may have: past it the function stays interpreted
+    static FUNCTION_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+pub(crate) fn set_function_limit(bytes: usize) {
+    FUNCTION_LIMIT.set(bytes);
+}
+
+thread_local! {
     // whether the update that is running has had its batch tick at its wait for the engine
     static WAITED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -6142,6 +6151,10 @@ fn compile_entry_bodies(
         );
         (fb, None)
     };
+
+    if f_body.len() + g_body.as_ref().map_or(0, Vec::len) > FUNCTION_LIMIT.get() {
+        return None;
+    }
 
     let f_frame_bytes = if can_fast {
         176 + 9 * 6

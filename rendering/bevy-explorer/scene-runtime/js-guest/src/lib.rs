@@ -697,3 +697,10 @@ pub extern "C" fn dcl_set_function_text(keep: u32) {
 pub extern "C" fn dcl_set_jit_threshold(threshold: u32) {
     unsafe { jit::qjs_jit_set_compile_threshold(threshold) };
 }
+
+/// Optional host hook: the most code, in bytes, the JIT makes of one function. One that would
+/// have more stays interpreted. No limit unless set.
+#[no_mangle]
+pub extern "C" fn dcl_set_jit_function_limit(bytes: u32) {
+    jit::set_function_limit(bytes as usize);
+}

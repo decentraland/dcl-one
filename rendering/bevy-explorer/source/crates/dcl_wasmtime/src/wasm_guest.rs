@@ -76,6 +76,9 @@ const MAX_JIT_MODULES: usize = 1024;
 // What a guest has had compiled stays in host memory for the scene's life, outside its memory
 // limit: the bytes it may hand over in all, compiled or refused.
 const MAX_JIT_BYTES: usize = 256 * 1024 * 1024;
+// The most code the interpreter guest makes of one function on a server. Compiling takes some
+// 400 times a function's code in memory, and each batch compiles all functions so far again.
+const MAX_SERVER_JIT_FUNCTION_BYTES: u32 = 64 * 1024;
 
 // Calls whose answer the guest has not taken, each holding host memory outside its limit. A
 // guest with this many has stopped collecting them, and is ended.
@@ -1220,6 +1223,11 @@ impl Guest {
                     instance.get_typed_func::<u32, ()>(&mut store, "dcl_set_function_text")
                 {
                     set.call(&mut store, 0)?;
+                }
+                if let Ok(set) =
+                    instance.get_typed_func::<u32, ()>(&mut store, "dcl_set_jit_function_limit")
+                {
+                    set.call(&mut store, MAX_SERVER_JIT_FUNCTION_BYTES)?;
                 }
             }
         }
@@ -3349,6 +3357,102 @@ mod tests {
             false,
         );
         assert!(error.contains("no renderer interaction"), "{error}");
+    }
+
+    /// A scene started in the interpreter guest, without its thread. It must not call the
+    /// engine: nobody is at the engine's ends of its channels.
+    struct Started {
+        guest: Guest,
+        runtime: tokio::runtime::Runtime,
+        _engine: Box<dyn Any>,
+    }
+
+    impl Started {
+        fn new(source: &str, is_server: bool) -> Self {
+            let scene_id = SceneId(bevy::prelude::Entity::from_raw(9));
+            let (response_sx, response_rx) = scene_response_channel();
+            let (renderer_sx, renderer_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (global_sx, global_rx) = tokio::sync::broadcast::channel(8);
+            let state = Rc::new(RefCell::new(GuestState::default()));
+            let kill_flag = KillFlag::default();
+            init_state(
+                &mut *state.borrow_mut(),
+                CrdtStore::default(),
+                CrdtContext::new(
+                    scene_id,
+                    "hash".to_owned(),
+                    "title".to_owned(),
+                    false,
+                    false,
+                    is_server,
+                ),
+                "test-wasm-scene".to_owned(),
+                SceneJsFile(std::sync::Arc::new(source.to_owned())),
+                CrdtComponentInterfaces::default(),
+                SceneResponseSender::new(scene_id, response_sx),
+                renderer_rx,
+                global_rx,
+                None,
+                bevy::prelude::Vec3::ZERO,
+                kill_flag.clone(),
+            );
+            prepare_runtime_files();
+            let code = Code::Interpreter(interpreter().unwrap());
+            let mut started = Self {
+                guest: Guest::new(code, state, kill_flag).unwrap(),
+                runtime: tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .unwrap(),
+                _engine: Box::new((response_rx, renderer_sx, global_sx)),
+            };
+            started.run(|guest| guest.on_start.call(&mut guest.store, ()));
+            started
+        }
+
+        fn update(&mut self, ticks: usize) {
+            for _ in 0..ticks {
+                self.run(|guest| guest.on_update.call(&mut guest.store, 0.02));
+            }
+        }
+
+        fn run(&mut self, enter: impl FnOnce(&mut Guest) -> wasmtime::Result<i32>) {
+            let failed = self.guest.run(&self.runtime, enter).unwrap();
+            assert!(!failed, "the scene threw");
+        }
+    }
+
+    // Compiling a function takes many times its code in memory, again with every batch. A server
+    // leaves the largest to the interpreter.
+    #[test]
+    #[cfg_attr(
+        not(feature = "embed-scene-runtime"),
+        ignore = "needs the scene runtime built: see scene-runtime/README.md"
+    )]
+    fn a_server_does_not_compile_a_scenes_largest_functions() {
+        // a loop over `steps` steps: hot at once, and the longer the more code
+        let scene = |steps: usize| {
+            let steps = (0..steps)
+                .map(|step| format!("x = x * 0.5 + a[(i + {step}) & 7];"))
+                .collect::<String>();
+            format!(
+                "const a = [1, 2, 3, 4, 5, 6, 7, 8];
+                function hot(x) {{ for (let i = 0; i < 50; i++) {{ {steps} }} return x; }}
+                module.exports.onUpdate = async function () {{
+                    if (!(hot(1) > 0)) throw new Error('wrong');
+                }};"
+            )
+        };
+        let bytes_to_compile = |steps, is_server| {
+            let mut scene = Started::new(&scene(steps), is_server);
+            scene.update(8);
+            scene.guest.store.data().jit_bytes
+        };
+        let limit = MAX_SERVER_JIT_FUNCTION_BYTES as usize;
+        let small = bytes_to_compile(4, true);
+        assert!(small > 0 && small < limit, "{small}");
+        let large = bytes_to_compile(200, false);
+        assert!(large > limit, "{large}");
+        assert_eq!(bytes_to_compile(200, true), 0);
     }
 
     // The web host copies these from this one: each copy has to agree.

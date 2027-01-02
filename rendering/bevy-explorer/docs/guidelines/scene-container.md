@@ -152,6 +152,12 @@ function back to the interpreter at the instruction it had reached.
   gives a worker about a megabyte. The guest counts what each frame takes, compiled or
   interpreted, against 768 KiB, and throws the `RangeError` a scene can catch when that is
   spent. Compiled code may recurse deeper before it than the interpreter does.
+- **Large functions on a server.** Compiling takes about 400 times a function's code in
+  memory for as long as it lasts, and every batch compiles the earlier functions again: one
+  function of 180 KB took a scene's host from 50 to 120 MiB six times. On a server the native
+  host calls `dcl_set_jit_function_limit(bytes)` with 64 KiB, and a function with more code
+  stays interpreted. Clients and the web preview server do not set this limit; the compiler's
+  own limits still apply.
 - **Settings.** The guest exports `dcl_set_jit_threshold(n)` (0: compile nothing; 1 to 23:
   at a function's nth call, for tests; 24 and over: the count above) and
   `dcl_set_stack_budget(bytes)`. The web host hands the first on as `setJitThreshold`.
