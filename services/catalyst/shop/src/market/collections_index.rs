@@ -4260,6 +4260,12 @@ pub(super) mod tests {
 
     #[async_trait::async_trait]
     impl LogSource for Chain {
+        async fn keeps_logs(&self, _from: u64, _to: u64) -> Result<Read<bool>, RpcError> {
+            Ok(Read {
+                value: true,
+                requests: 0,
+            })
+        }
         async fn chain_id(&self) -> Result<Read<u64>, RpcError> {
             Ok(Read {
                 value: 137,
@@ -5389,6 +5395,9 @@ pub(super) mod tests {
 
     #[async_trait::async_trait]
     impl LogSource for Held<'_> {
+        async fn keeps_logs(&self, from: u64, to: u64) -> Result<Read<bool>, RpcError> {
+            self.chain.keeps_logs(from, to).await
+        }
         async fn chain_id(&self) -> Result<Read<u64>, RpcError> {
             self.chain.chain_id().await
         }
@@ -5800,6 +5809,9 @@ pub(super) mod tests {
 
     #[async_trait::async_trait]
     impl LogSource for Skewed<'_> {
+        async fn keeps_logs(&self, from: u64, to: u64) -> Result<Read<bool>, RpcError> {
+            self.chain.keeps_logs(from, to).await
+        }
         async fn chain_id(&self) -> Result<Read<u64>, RpcError> {
             self.chain.chain_id().await
         }

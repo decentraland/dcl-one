@@ -346,6 +346,23 @@ impl BlockHeader {
     }
 }
 
+/// What the endpoint said in an answer without a result.
+pub(crate) fn refusal(answer: &Value) -> RpcError {
+    let error = answer.get("error").filter(|error| !error.is_null());
+    RpcError::Rpc(match error {
+        None => "no result and no error".into(),
+        Some(error) => error["message"]
+            .as_str()
+            .map_or_else(|| error.to_string(), str::to_owned),
+    })
+}
+
+/// [`numbered_header`] with the block's `logsBloom` as it was sent.
+fn bloom_header(block: &Value, number: u64) -> Option<(BlockHeader, Option<String>)> {
+    let bloom = block["logsBloom"].as_str().map(str::to_owned);
+    Some((numbered_header(block, number)?, bloom))
+}
+
 /// Ethereum logs and headers over the shared outbound client.
 #[derive(Clone, Copy)]
 pub struct Rpc<'a> {
@@ -402,6 +419,13 @@ impl<'a> Rpc<'a> {
     /// Record endpoint failures for the scheduler that owns these walks.
     pub fn with_cooldowns(mut self, cooldowns: &'a Cooldowns) -> Self {
         self.cooldowns = Some(cooldowns);
+        self
+    }
+
+    /// The same client, whose failures hold no other reader back: for a
+    /// request that a smaller one repeats.
+    pub(crate) fn without_cooldowns(mut self) -> Self {
+        self.cooldowns = None;
         self
     }
 
@@ -677,6 +701,39 @@ impl<'a> Rpc<'a> {
     /// different replies to one ID make the response ambiguous, regardless of
     /// which came first. An exact repeat adds nothing.
     pub async fn block_header_batch(&self, chunk: &[u64]) -> Result<Vec<BlockHeader>, RpcError> {
+        self.numbered_batch(chunk, numbered_header).await
+    }
+
+    /// [`Rpc::block_header_batch`] with each block's `logsBloom` as it was sent.
+    pub async fn block_bloom_batch(
+        &self,
+        chunk: &[u64],
+    ) -> Result<Vec<(BlockHeader, Option<String>)>, RpcError> {
+        self.numbered_batch(chunk, bloom_header).await
+    }
+
+    /// [`Rpc::block_bloom_batch`] for one block, without a batch.
+    pub async fn block_bloom(
+        &self,
+        number: u64,
+    ) -> Result<(BlockHeader, Option<String>), RpcError> {
+        let params = json!([format!("0x{number:x}"), false]);
+        let answer = self
+            .with_strict_status()
+            .call("eth_getBlockByNumber", params)
+            .await?;
+        if answer.get("error").is_some_and(|error| !error.is_null()) {
+            return Err(refusal(&answer));
+        }
+        bloom_header(&answer["result"], number)
+            .ok_or_else(|| RpcError::Malformed(format!("no header of block {number}")))
+    }
+
+    async fn numbered_batch<T>(
+        &self,
+        chunk: &[u64],
+        read: impl Fn(&Value, u64) -> Option<T>,
+    ) -> Result<Vec<T>, RpcError> {
         if chunk.is_empty() {
             return Ok(Vec::new());
         }
@@ -719,7 +776,7 @@ impl<'a> Rpc<'a> {
             }
             if item["jsonrpc"] == "2.0"
                 && item["error"].is_null()
-                && let Some(header) = numbered_header(&item["result"], chunk[id])
+                && let Some(header) = read(&item["result"], chunk[id])
             {
                 headers.push(header);
             }

@@ -66,6 +66,7 @@ pub mod accounts;
 pub mod activity;
 pub mod activity_transfers;
 pub mod admin;
+mod archive_repair;
 pub mod base_wearables;
 pub mod bid_notices;
 pub mod bids;

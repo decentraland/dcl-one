@@ -351,7 +351,7 @@ not peak process memory or pass latency.
 
 The index process increments `catalyst_index_fold_holds_total` by indexer, network and outcome each time a pass leaves its fold to a later one because a backfill is owed: `held` while the standing publication keeps serving, `expired` when that publication aged past the ready window and was withdrawn. `catalyst_index_nft_backfill_withdrawals_total` counts, by network, the backfill lane windows that wrote rows and so withdrew the publication until their fold.
 
-The index process increments `catalyst_index_sales_repair_failures_total` by indexer and network when a historical sales repair fails. The error log includes the starting block and requests spent. The cursor keeps its last verified boundary.
+The index process increments `catalyst_index_sales_repair_failures_total` by indexer and network when a historical sales repair fails, also when the endpoint does not show that it keeps the old logs. The error log includes the starting block and requests spent. The cursor keeps its last verified boundary.
 
 ### Recovery after an accounting input changes
 

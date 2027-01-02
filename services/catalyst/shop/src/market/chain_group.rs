@@ -59,8 +59,12 @@ pub struct Checkpoint {
 }
 
 impl Checkpoint {
-    /// `cursor`'s checkpoint, when its last block has a hash.
+    /// `cursor`'s checkpoint, when its last block has a hash. One that has read
+    /// nothing has none: its first walk is alone, and asks for the old logs.
     pub fn of(cursor: &Cursor) -> Option<Self> {
+        if cursor.last_block < cursor.start_block {
+            return None;
+        }
         Some(Self {
             block: cursor.last_block,
             hash: cursor.last_block_hash.clone()?,

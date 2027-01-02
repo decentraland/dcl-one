@@ -2723,6 +2723,20 @@ async fn an_advanced_ethereum_sales_cursor_repairs_the_bid_lifecycle_after_publi
     // Two-block windows: the repaired creations stay out of the book until
     // the last window refolds it.
     let small = state_over(db.pool.clone(), &url, index_settings(20, 2), false);
+    // An endpoint that dropped the old logs answers their blocks with none:
+    // no window counts, so the history is never called complete without them.
+    chain.pruned_below.store(last + 1, Ordering::SeqCst);
+    let owed = marker().await.unwrap();
+    chain.calls.lock().clear();
+    for _ in 0..4 {
+        assert!(pass(&small, &url, &ix).await.published);
+    }
+    assert_eq!(marker().await.unwrap(), owed);
+    // It is refused before it asks for a window.
+    let asked = |what: &str| chain.calls.lock().iter().any(|c| c.starts_with(what));
+    assert!(asked("logs at ") && !asked(&format!("logs {first}..")));
+    assert!(!complete().await);
+    chain.pruned_below.store(0, Ordering::SeqCst);
     // A creation the repair cannot decode fails its window, as the forward
     // walk fails, and the marker holds before it: the history is never
     // called complete without that bid.

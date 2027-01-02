@@ -410,6 +410,9 @@ async fn repair_window(
             .map_or(anchor, |u| u64::try_from(u).unwrap_or(anchor)),
     );
     ensure!(from <= to, "sales repair moved beyond its cursor");
+    if anchor - from >= crate::chain_index::rpc::HEADER_BATCH as u64 {
+        used.requests += chain_walk::require_old_logs(source, "sales repair", from, to).await?;
+    }
     let before = source.header(anchor).await?;
     used.read(before.requests);
     let mut window = match source
