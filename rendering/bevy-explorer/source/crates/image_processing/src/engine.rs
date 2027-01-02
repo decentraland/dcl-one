@@ -545,15 +545,10 @@ fn pipe_events(
                         ),
                         (&mat_replace.emissive_texture, &mat.emissive_texture),
                     ] {
-                        if let (Some(h_replace_img), Some(h_img)) =
-                            (h_replace.clone(), h_item.clone())
-                        {
-                            let Some(img) = images.get(&h_replace_img) else {
-                                continue;
-                            };
-
-                            let img = img.clone();
-                            images.insert(h_img.id(), img.clone());
+                        let (Some(source), Some(target)) = (h_replace, h_item) else {
+                            continue;
+                        };
+                        if replace_image(&mut images, source.id(), target.id()) {
                             imgs_replaced += 1;
                         }
                     }
@@ -567,6 +562,25 @@ fn pipe_events(
         debug!("replaced {} imgs", imgs_replaced);
         stats.swapped += imgs_replaced;
     }
+}
+
+/// Puts a copy of the processed image in the original's slot and keeps the original's `asset_usage`.
+/// A replaced image emits `Modified`, so `collectibles`' `clean_images` never makes it render-only,
+/// and its pixels would stay in the main world. The source stays: several materials can share it.
+fn replace_image(
+    images: &mut Assets<Image>,
+    source: AssetId<Image>,
+    target: AssetId<Image>,
+) -> bool {
+    let (Some(processed), Some(original)) = (images.get(source), images.get(target)) else {
+        return false;
+    };
+    let replacement = Image {
+        asset_usage: original.asset_usage,
+        ..processed.clone()
+    };
+    images.insert(target, replacement);
+    true
 }
 
 /// The satellite tile fetch's wait for response headers, and for each body chunk after them.
@@ -671,5 +685,52 @@ async fn download_satellite_tile(client: &reqwest::Client, url: &str) -> Result<
             Some(None) => return Ok(body),
             None => return Err("satellite tile download stalled".to_owned()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::asset::RenderAssetUsages;
+
+    fn image(pixels: [u8; 4]) -> Image {
+        Image {
+            data: Some(pixels.to_vec()),
+            ..default()
+        }
+    }
+
+    #[test]
+    fn a_replaced_image_keeps_its_usage_and_takes_the_processed_pixels() {
+        let mut images = Assets::<Image>::default();
+        let source = images.add(image([42; 4]));
+        for usage in [
+            RenderAssetUsages::RENDER_WORLD,
+            RenderAssetUsages::MAIN_WORLD,
+            RenderAssetUsages::default(),
+        ] {
+            let target = images.add(Image {
+                asset_usage: usage,
+                ..image([7; 4])
+            });
+            assert!(replace_image(&mut images, source.id(), target.id()));
+            let replaced = images.get(&target).unwrap();
+            assert_eq!(replaced.asset_usage, usage);
+            assert_eq!(replaced.data, image([42; 4]).data);
+        }
+        let source = images.get(&source).unwrap();
+        assert_eq!(source.asset_usage, RenderAssetUsages::default());
+        assert_eq!(source.data, image([42; 4]).data);
+    }
+
+    #[test]
+    fn a_missing_source_or_target_changes_nothing() {
+        let mut images = Assets::<Image>::default();
+        let present = images.add(image([7; 4]));
+        let missing = AssetId::default();
+        assert!(!replace_image(&mut images, missing, present.id()));
+        assert!(!replace_image(&mut images, present.id(), missing));
+        assert_eq!(images.get(&present).unwrap().data, image([7; 4]).data);
+        assert!(!images.contains(missing));
     }
 }
