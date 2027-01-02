@@ -36,8 +36,17 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " only serves this lan
   for (const owner of [seller, creator, outsider]) deny(mana, hash(market, hash(owner, 1)));
   for (const spender of [store, legacy, outsider]) deny(mana, hash(spender, hash(buyer, 1)));
   for (const to of [market, legacy, store, outsider, collection, committee]) deny(to, allowance);
-  for (const block of [hex(pins.amoy.block + 1), "pending", "latest", { blockHash: pins.sepolia.hash }])
+  for (const block of [hex(pins.amoy.block + 1), "pending", "latest", "safe", "finalized",
+    { blockHash: pins.sepolia.hash }, { blockHash: pins.sepolia.hash, requireCanonical: true },
+    { blockHash: pins.amoy.hash, requireCanonical: "true" }, { blockHash: pins.amoy.hash, extra: true },
+    { blockHash: pins.amoy.hash, requireCanonical: false, blockNumber: pin }])
     assert.throws(() => read(mana, allowance, block));
+  for (const requireCanonical of [true, false]) {
+    const tag = { blockHash: pins.amoy.hash, requireCanonical };
+    assert.equal(read(mana, allowance, tag), word(0));
+    assert.throws(() => read(market, allowance, tag));
+    assert.throws(() => read(mana, hash(market, hash(seller, 1)), tag));
+  }
   assert.throws(() => lookup("eth_getCode", [mana, allowance, pin]));
   deny(mana, word(BigInt(allowance) + 1n));
   for (const base of [4, 11]) {

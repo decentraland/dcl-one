@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { maxUint256, concat, decodeAbiParameters, parseAbiParameters, encodeFunctionData, getContractAddress, keccak256, parseAbi, toHex, type Hex, type Abi } from "viem";
 import { AMOY_TRADE_CONTRACTS, SEPOLIA_MANA, AMOY_MANA, AMOY_COLLECTION_FACTORY as factory, AMOY_FORWARDER as forwarder, AMOY_COLLECTION_MANAGER as manager } from "./contracts.mts";
-import { hex, pins, type Network, type replay } from "./stack-cache.mts";
+import { hex, isPinnedHash, pins, type Network, type replay } from "./stack-cache.mts";
 
 export type Rpc = (method: string, params: unknown[]) => Promise<unknown>;
 export const word = (n: number | bigint) => toHex(n, { size: 32 });
@@ -168,8 +168,8 @@ export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<type
   return (method: string, params: unknown[]) => {
     const target = String(params[0]).toLowerCase();
     const tag = params.at(-1);
-    const pin = pins[net];
-    if (tag === hex(pin.block) || tag === "latest" || (tag && typeof tag === "object" && "blockHash" in tag && tag.blockHash === pin.hash)) {
+    const atPin = tag === hex(pins[net].block) || isPinnedHash(net, tag);
+    if (atPin || tag === "latest") {
       if (params.length === 2 && local.has(target)) {
         if (method === "eth_getCode") return "0x";
         if (method === "eth_getBalance" || method === "eth_getTransactionCount") return "0x0";
@@ -180,8 +180,7 @@ export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<type
         const expected = trade?.target(word(slot));
         if (expected) {
           if (target !== expected || typeof params[0] !== "string" ||
-              typeof params[1] !== "string" || !/^0x[0-9a-f]{1,64}$/i.test(params[1]) ||
-              !(tag === hex(pin.block) || isDeepStrictEqual(tag, { blockHash: pin.hash }))) return pinned(method, params);
+              typeof params[1] !== "string" || !/^0x[0-9a-f]{1,64}$/i.test(params[1]) || !atPin) return pinned(method, params);
           return word(0);
         }
         if (local.has(target) || (target === beaconRoots && (ring.has(slot) || (net === "amoy" && clock?.has(slot))))) return word(0);

@@ -103,7 +103,10 @@ test("the separate cache command checks the fork before publishing any read", as
   assert.equal(offline("eth_chainId", []), chain);
   assert.equal(offline("eth_blockNumber", []), height);
   assert.equal(offline("eth_getBalance", [account, "latest"]), "0x7");
-  assert.equal(offline("eth_getBalance", [account, { blockHash: hash, requireCanonical: true }]), "0x7");
+  for (const requireCanonical of [true, false])
+    assert.equal(offline("eth_getBalance", [account, { blockHash: hash, requireCanonical }]), "0x7");
+  for (const extra of [{ requireCanonical: null }, { requireCanonical: "false" }, { requireCanonical: true, extra: 1 }])
+    assert.throws(() => offline("eth_getBalance", [account, { blockHash: hash, ...extra }]));
   assert.throws(() => offline("eth_getBalance", [account, "pending"]));
   assert.throws(() => offline("eth_getBalance", [account, { blockHash: "0x0" }]));
   for (const method of ["anvil_impersonateAccount", "anvil_setBalance", "eth_sign", "eth_sendRawTransaction"]) {
