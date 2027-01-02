@@ -67,13 +67,15 @@ export function walletBalance(req: Request, page: Page, sites: string, account: 
   }
 }
 
-/** Whether a page's request to the local Sepolia fork only reads. That fork refuses every other method, and here it also stops the run. */
+/** Whether a page's request to a local fork only reads. The fork refuses every other method, and here it also stops the run. */
 export function onlyReads(req: Pick<Request, "method" | "postData">) {
   try {
     const calls = [JSON.parse(req.postData() ?? "")].flat();
     return req.method() === "POST" && calls.length > 0 && calls.every(call => mayRead(call?.method));
   } catch { return false; }
 }
+
+const forks = new Map([["/rpc/amoy", "Amoy"], ["/rpc/sepolia", "Ethereum"]]);
 
 /** A search signs and sends nothing. Any wallet request, even a passive one, or any write stops the run. */
 export function noActions(sites: string, stop: (error: Error) => void) {
@@ -85,8 +87,9 @@ export function noActions(sites: string, stop: (error: Error) => void) {
       stop(error);
       throw error;
     },
-    reads(method: string, url: URL) {
-      if (tradeRead(sites, method, url)) return true;
+    reads(req: Pick<Request, "method" | "postData">, url: URL) {
+      // The path of a fork says nothing of what the request does there.
+      if (tradeRead(sites, req.method(), url) && (!forks.has(url.pathname) || onlyReads(req))) return true;
       seen.sends++;
       stop(Error("Write during a search"));
       return false;
@@ -248,7 +251,7 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
       const req = route.request();
       if (!traffic.inspect(req, simulated)) return route.abort().catch(() => {});
       const url = new URL(req.url());
-      if (quiet && !quiet.reads(req.method(), url)) return route.abort().catch(() => {});
+      if (quiet && !quiet.reads(req, url)) return route.abort().catch(() => {});
       if (!login && url.pathname.startsWith("/rpc/polygon")) {
         try {
           const json = walletBalance(req, page, sites, store.lane.actors[who].address, signer.signed());
@@ -263,9 +266,10 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
           return route.abort().catch(() => {});
         }
       }
-      if (url.pathname === "/rpc/sepolia" && !onlyReads(req)) {
+      const fork = forks.get(url.pathname);
+      if (fork && !onlyReads(req)) {
         store.gate?.refuse();
-        life.abort(Error("Write to the local Ethereum fork"));
+        life.abort(Error("Write to the local " + fork + " fork"));
         return route.abort().catch(() => {});
       }
       if (trade) {

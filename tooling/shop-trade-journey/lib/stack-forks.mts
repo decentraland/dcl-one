@@ -12,7 +12,7 @@ import { writeGate } from "./stack-send.mts";
 import { isTrade, itemsOf, tradeCases, type TradeId } from "./stack-plan.mts";
 import { signedHeaders } from "./signed.mts";
 import { walletDeadline, clockStep, tradePath } from "./stack-intent.mts";
-import { nativeBaseline, addBeacon, tradeSlots, fixtureReads, fundProof, item, provision, type Rpc } from "./stack-store.mts";
+import { nativeBaseline, addBeacon, tradeSlots, fixtureReads, settingsSlots, fundProof, item, provision, type Rpc } from "./stack-store.mts";
 import { randomBytes } from "node:crypto";
 import { generatePrivateKey, privateKeyToAccount, privateKeyToAddress } from "viem/accounts";
 import { disposableWallets } from "./cancelled-gate.mts";
@@ -168,7 +168,7 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   const fresh = [...lane.addresses, item(creator, items).collection];
   const given = trade && tradeCases[trade];
   const holders = given && { seller: lane.actors[given.seller].address, buyer: lane.actors[given.buyer].address, permitted: given.permitted, trades: given.trades,
-    cart: given.end === "bought" };
+    cart: given.end === "bought", gives: given.end === "revoked" };
   const slots = trade && holders && tradeSlots(trade, holders, creator);
   const root = life.createRoot();
   const clock = new Set<bigint>();
@@ -178,7 +178,7 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
     const pinned = replay(opts.cache, net);
     const header = pinned("eth_getBlockByNumber", [hex(pins[net].block), false]) as { timestamp: string };
     return start(net, root, fixtureReads(net, fresh, pinned, Number(header.timestamp), proof, finality, trade ? clock : undefined,
-      net === "amoy" ? slots : undefined), life, finality);
+      net === "amoy" ? slots : undefined, net === "sepolia" && holders?.gives ? settingsSlots(holders.seller) : undefined), life, finality);
   }
   const amoy = await fork("amoy");
   const sepolia = await fork("sepolia");
@@ -204,7 +204,7 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   if (proof) await fundProof(change, holders?.buyer ?? buyer.address, relay.address, items);
   setup = false;
   await verify();
-  if (trade) baseline = await nativeBaseline(root, amoy.read, [lane.actors.a, b].map(({ address }) => ({ address, nonce: Number(given?.permitted || (holders?.cart && address === holders.buyer)) })));
+  if (trade) baseline = await nativeBaseline(root, amoy.read, [lane.actors.a, b].map(({ address }) => ({ address, nonce: holders?.gives && address === holders.seller ? 3 : Number(given?.permitted || (holders?.cart && address === holders.buyer)) })));
   // The Shop takes one ticket for each trade, then one for each publication before the last.
   const passes = given ? Array.from({ length: given.trades + given.publications - 1 }, () => randomBytes(32)) : [];
   const tickets = passes.map(pass => pass.toString("hex"));

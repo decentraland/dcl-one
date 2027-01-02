@@ -181,6 +181,21 @@ test("the cart fixture has two items, no copy, and only its buyer's permission f
   assert.deepEqual([names(plan.transactions[0].data), names(cart.transactions[0].data)], [[true, false], [true, true]]);
 });
 
+test("the turn-off fixture gives its holder's three permissions, and nobody else's", async () => {
+  const { AMOY_MANA } = await import("./contracts.mts");
+  const { AMOY } = await import("./places.mts");
+  const { store } = await import("./stack-store.mts");
+  const a = actor(6), b = actor(7);
+  const given = recipe(actor(1), actor(2), actor(5), { seller: a, buyer: b, permitted: false, trades: 0, gives: true });
+  const [issued, ...permissions] = given.transactions.slice(plan.transactions.length);
+  const bare = (x: string) => x.slice(2).toLowerCase().padStart(64, "0"), most = "f".repeat(64), yes = bare("0x1");
+  assert.deepEqual([issued.from, issued.to], [actor(1), given.collection]);
+  assert.deepEqual(permissions.map(x => [x.from, x.to, x.data]), [
+    [a, AMOY_MANA, "0x095ea7b3" + bare(store) + most], [a, AMOY_MANA, "0x095ea7b3" + bare(AMOY.marketplace) + most],
+    [a, given.collection, "0xa22cb465" + bare(AMOY.marketplace) + yes]]);
+  assert.deepEqual(given.clear, [a]);
+});
+
 test("temporary gas is removed from the two permission senders only after both receipts", async () => {
   const a = actor(6), b = actor(7);
   const plan = recipe(actor(1), actor(2), actor(5), { seller: a, buyer: b, permitted: true });

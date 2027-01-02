@@ -1,19 +1,24 @@
-import { readFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { tradeEndpoint, tradeExtension, tradeReads } from "./lib/stack-trade-cache.mts";
+import { refusedSettings, settingsEndpoint, settingsProblem, settingsReads } from "./lib/stack-settings.mts";
+import { isDeepStrictEqual } from "node:util";
 import { pins, openCache, cacheFolder, checked, digest, header, matchBlock, validate, type Read } from "./lib/stack-cache.mts";
 
 // Only local labels and numeric status codes may reach stderr.
 let failure = "Cache preparation refused or incomplete";
+// A one-time read can't be asked again, so a failed check keeps what was answered, away from the cache that runs load.
+let keep = () => {};
 
 async function prepare() {
   const [, , net, path] = process.argv;
   const slots = process.argv[4] === "--trade-pages" ? "pages" : process.argv[4] === "--trade-slots";
   const trades = net === "amoy" && (slots || process.argv[4] === "--trades");
-  if ((net !== "amoy" && net !== "sepolia") || !path || process.argv.length !== (trades ? 5 : 4) || process.execArgv.length ||
+  const settings = net === "sepolia" && process.argv[4] === "--settings";
+  if ((net !== "amoy" && net !== "sepolia") || !path || process.argv.length !== (trades || settings ? 5 : 4) || process.execArgv.length ||
       Object.keys(process.env).some(k => k !== "__CF_USER_TEXT_ENCODING") || process.stdin.isTTY) throw Error();
-  const stage = (step: string) => { if (trades) failure = "Cache preparation failed at " + step; };
+  const stage = (step: string) => { if (trades || settings) failure = "Cache preparation failed at " + step; };
   stage("cache directory");
   const folder = cacheFolder(path);
   stage("input");
@@ -25,12 +30,13 @@ async function prepare() {
   const [line, ...rest] = input.split("\n");
   stage("endpoint (refused)");
   if (trades) tradeEndpoint(line!);
+  if (settings && line !== settingsEndpoint) throw Error();
   const url = new URL(line!);
   if (url.username || url.password || url.hash || (line !== url.href && line + "/" !== url.href) ||
       !(url.protocol === "https:" || (url.protocol === "http:" && url.hostname === "127.0.0.1"))) throw Error();
   stage("read list");
   const reads: Read[] = JSON.parse(rest.join("\n") || "[]");
-  if (!Array.isArray(reads)) throw Error();
+  if (!Array.isArray(reads) || (settings && !isDeepStrictEqual(reads, settingsReads()))) throw Error();
   const requests = [{ method: "eth_chainId", params: [] }, header(net), ...reads];
   // Resolve the public committee's owner from the same pin. No wallet address is stored in the plan.
   const registry = new URL("../../services/catalyst/shop/src/evm/addresses.json", import.meta.url);
@@ -50,7 +56,20 @@ async function prepare() {
     seen.add(key);
   }
 
-  const rows: [Read, unknown][] = [];
+  let rows: [Read, unknown][] = [];
+  const answers: [Read, unknown][] = [];
+  let source: string | undefined, previous: [Read, unknown][] = [];
+  if (settings) {
+    // These reads go after the rows that the cache has. None of those may be asked again or changed.
+    stage("saved cache");
+    source = readFileSync(join(folder, "sepolia.json"), "utf8");
+    previous = JSON.parse(source).rows;
+    openCache(folder, "sepolia");
+    if (previous.some(([q]) => reads.some(r => isDeepStrictEqual(r, q)))) throw Error();
+    stage("earlier refused answers");
+    if (existsSync(join(folder, refusedSettings))) throw Error();
+    keep = () => { if (answers.length) writeFileSync(join(folder, refusedSettings), JSON.stringify(answers), { mode: 0o600, flag: "wx" }); };
+  }
   let owner: string | undefined;
   let nextId = 0;
   async function fetchRow(r: Read, step = "") {
@@ -113,12 +132,22 @@ async function prepare() {
       if (seen.has(key)) throw Error();
       seen.add(key);
     }
-    const reply = { result: await fetchRow(r) };
+    const reply = { result: await fetchRow(r, `read ${rows.length + 1} of ${requests.length}, ${r.method}`) };
+    if (settings) answers.push([r, reply.result]);
     checked(net, r, reply.result);
     if (ownerSlot(r) && typeof reply.result === "string" && /^0x0{24}[a-f0-9]{40}$/i.test(reply.result))
       owner = "0x" + reply.result.slice(-40).toLowerCase();
     if (r.method === "eth_getBlockByNumber" && r.params[1]) matchBlock(rows[1]![1], reply.result);
     rows.push([r, reply.result]);
+  }
+  if (settings) {
+    const problem = settingsProblem(rows);
+    stage("contracts (" + problem + ")");
+    if (problem) throw Error();
+    stage("cache recheck (cache changed)");
+    if (source !== readFileSync(join(folder, "sepolia.json"), "utf8") ||
+        rows.slice(0, 2).some(([r, value]) => !previous.some(([q, old]) => isDeepStrictEqual([q, old], [r, value])))) throw Error();
+    rows = [...previous, ...rows.slice(2)];
   }
   stage("write");
   const data = JSON.stringify({ rows, checksum: digest(JSON.stringify(rows)) });
@@ -133,4 +162,5 @@ async function prepare() {
 prepare().catch(() => {
   console.error(failure);
   process.exitCode = 1;
+  keep();
 });

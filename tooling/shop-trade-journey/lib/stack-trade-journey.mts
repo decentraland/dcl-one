@@ -73,7 +73,7 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
       const reply = await submit(who, input);
       check(typeof reply === "object");
       if (path === relayPath) {
-        const hash = gate.relay[0].hash;
+        const hash = gate.relay.at(-1)?.hash;
         check(hash && reply.txHash === hash);
         c[who].relay.push({ hash, status: 200 });
         c[who].relayed.push(Promise.resolve(hash));
@@ -165,16 +165,22 @@ function actNote(id: TradeId) {
   if (end === "sold") return "The local relay paid for one mined acceptance. After forced index publication the trade was sold. B paid 1 MANA and now owns the token.";
   if (end === "given") return "The local relay paid for one mined transfer. After forced index publication B owns the token. No MANA moved.";
   if (end === "bought") return "The local relay paid for one mined purchase. After forced index publication A owns one new copy of each item. A paid 2 MANA.";
+  if (end === "revoked") return "The local relay paid for three mined calls, one for each permission that A had given. A has none left. No MANA or token moved.";
   if (end === "cancelled") return "The local relay paid for one mined cancellation. After forced index publication the trade was cancelled. No MANA or token moved.";
   if (!permitted) return "The local relay paid for one mined permission. Then the Shop stored one signed trade, open after forced index publication. No MANA or token moved.";
   return "The local relay paid for one mined cancellation of the first trade. The second one, for 1.5 MANA, was open after forced index publication.";
 }
+// What the report calls the person that the plan names as the seller, and the other one. Only a stored trade has a seller.
+const roles: Record<typeof tradeCases[TradeId]["end"], [string, string]> = {
+  open: ["seller", "buyer"], sold: ["seller", "buyer"], cancelled: ["seller", "buyer"],
+  given: ["sender", "receiver"], bought: ["other account", "buyer"], revoked: ["holder", "other account"],
+};
 function scopeOf(id: TradeId) {
   const { seller, buyer, permitted, end } = tradeCases[id];
   if (end === "bought") return "Simulated on local forks with disposable accounts and the Marketplace switch on. Setup made two items, " +
     "funded " + buyer.toUpperCase() + " with 2 MANA and let the Collection Store spend it.";
   return "Simulated on local forks with disposable accounts and the Marketplace switch on. Setup issued one token to " + seller.toUpperCase() +
-    ", funded " + buyer.toUpperCase() + " with 1 MANA and enabled " + (permitted ? "both permissions." : "no permission.");
+    ", funded " + buyer.toUpperCase() + " with 1 MANA and enabled " + (end === "revoked" ? "A's three permissions." : permitted ? "both permissions." : "no permission.");
 }
 const limits = "Index publication is forced. Royalty, transfer and rental notifications are outside this run.";
 
@@ -188,7 +194,7 @@ export function tradeReport(id: TradeId, commit: string, c: Context, title: stri
     uc: id, title, scenario: id, site: "local", commit, note: scope + " " + limits,
     planned: steps.map(({ name, part }) => ({ name, part })), steps: [],
     startedAt: new Date().toISOString(), endedAt: null,
-    windows: [c.a, c.b].map(x => ({ name: x.name, role: x === c[tradeCases[id].seller] ? tradeCases[id].end === "given" ? "sender" : "seller" : tradeCases[id].end === "given" ? "receiver" : "buyer", address: "" })),
+    windows: [c.a, c.b].map(x => ({ name: x.name, role: roles[tradeCases[id].end][x === c[tradeCases[id].seller] ? 0 : 1], address: "" })),
   };
   function save() {
     run.note = scope + " " + limits + " Polygon MANA balance reads answered locally with an error ×" + evidence.answered +

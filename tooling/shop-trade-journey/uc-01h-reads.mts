@@ -1,3 +1,4 @@
+import { settingsReads } from "./lib/stack-settings.mts";
 import { tradeReads } from "./lib/stack-trade-cache.mts";
 import { readFileSync } from "node:fs";
 import { concat, keccak256, pad, toFunctionSelector, toHex, zeroAddress } from "viem";
@@ -73,6 +74,8 @@ if (import.meta.main) {
   const purchase = process.argv[3] === "--purchase";
   const slots = process.argv[3] === "--trade-pages" ? "pages" : process.argv[3] === "--trade-slots";
   const trades = slots || process.argv[3] === "--trades";
+  const settings = process.argv[3] === "--settings";
   if (trades && net !== "amoy") throw Error("Amoy only");
-  console.log(JSON.stringify(trades ? tradeReads(slots) : readsFor(net, purchase || process.argv[3] === "--relay", purchase)));
+  if (settings && net !== "sepolia") throw Error("Sepolia only");
+  console.log(JSON.stringify(settings ? settingsReads() : trades ? tradeReads(slots) : readsFor(net, purchase || process.argv[3] === "--relay", purchase)));
 }

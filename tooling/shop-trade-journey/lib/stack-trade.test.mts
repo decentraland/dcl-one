@@ -39,7 +39,7 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " admits only the acti
 });
 
 test("each step of a case is asked and sent from its one page", () => {
-  const offers = sites + "/shop/my-items?section=bids", cart = sites + "/shop/cart";
+  const offers = sites + "/shop/my-items?section=bids", cart = sites + "/shop/cart", settings = sites + "/shop/settings";
   const pages: Partial<Record<TradeId, [string, string][]>> = {
     "UC-13a": [["/sell", relayPath], ["/sell", tradePath]],
     "UC-14a": [["/sell", tradePath], ["/sell", relayPath], ["/sell", tradePath]],
@@ -48,10 +48,11 @@ test("each step of a case is asked and sent from its one page", () => {
     "UC-17a": [["", tradePath], [offers, relayPath]],
     "UC-20a": [["/transfer", relayPath]],
     "UC-07b": [[cart, relayPath]],
+    "UC-21a": [[settings, relayPath], [settings, relayPath], [settings, relayPath]],
   };
-  const all = ["", "/sell", "/cancel", "/bids", "/transfer"].map(path => token + path).concat(offers, cart, cart + "?x", sites + "/shop/my-items", offers + "&x");
+  const all = ["", "/sell", "/cancel", "/bids", "/transfer"].map(path => token + path).concat(offers, cart, cart + "?x", sites + "/shop/my-items", offers + "&x", settings, settings + "?x");
   for (const [id, steps] of Object.entries(pages) as [TradeId, [string, string][]][]) for (const [step, [path, sent]] of steps.entries()) {
-    const page = path === offers || path === cart ? path : token + path, { actor } = planFor(id)[step];
+    const page = [offers, cart, settings].includes(path) ? path : token + path, { actor } = planFor(id)[step];
     const pass = (url: string, who = actor, n = step) => tradeSource(id, sites, contract, who, url, true, true, n);
     assert.equal(pass(page), sent);
     for (const url of all) if (url !== page) assert.throws(() => pass(url), id + " " + url);
@@ -62,7 +63,7 @@ test("each step of a case is asked and sent from its one page", () => {
 
 test("a case without a sale leaves only the notice of its offer, with the token's holder", () => {
   const bid = { id: "1", type: "bid_received", metadata: { title: "Bid Received", link: sites + "/shop/account?section=bids", price: String(10n ** 18n) } } as Notice;
-  for (const id of ["UC-13a", "UC-14a", "UC-15a", "UC-16a", "UC-17a", "UC-20a", "UC-07b"] as const) {
+  for (const id of ["UC-13a", "UC-14a", "UC-15a", "UC-16a", "UC-17a", "UC-20a", "UC-07b", "UC-21a"] as const) {
     const { end, seller } = tradeCases[id], check = (a: Notice[], b: Notice[]) => tradeNotices(id, end, sites, contract, a, b);
     if (id === "UC-16a" || id === "UC-17a") {
       const [right, wrong] = seller === "a" ? [[[bid], []], [[], [bid]]] : [[[], [bid]], [[bid], []]];
@@ -240,6 +241,26 @@ for (const id of Object.keys(tradeCases) as TradeId[]) test(id + " reports a per
       })();
       if (times === Number(id === "UC-13a" || id === "UC-16a")) await done;
       else await assert.rejects(done);
+    } finally {
+      rmSync(dirname(dirname(report.folder)), { recursive: true, force: true });
+    }
+  }
+});
+
+test("the report names A and B by what each does in the case", async () => {
+  const page = { url: () => sites + "/shop", getByText() {}, locator: () => ({}), screenshot: async () => Buffer.from("masked") };
+  const c = { sites, a: { name: "A", page }, b: { name: "B", page: { url: () => "about:blank" } } } as unknown as Context;
+  const step = { part: "when", actor: "A", name: "Act" } as Step;
+  const expected: Record<TradeId, [string, string]> = {
+    "UC-07b": ["buyer", "other account"], "UC-11b": ["seller", "buyer"], "UC-13a": ["buyer", "seller"], "UC-14a": ["seller", "buyer"], "UC-15a": ["seller", "buyer"],
+    "UC-16a": ["buyer", "seller"], "UC-17a": ["seller", "buyer"], "UC-18a": ["seller", "buyer"], "UC-20a": ["sender", "receiver"], "UC-21a": ["holder", "other account"],
+  };
+  for (const id of Object.keys(tradeCases) as TradeId[]) {
+    const report = tradeReport(id, "fixture", c, "Case", [step], { answered: 0, ethereum: 0 });
+    try {
+      await report.record(step, async () => {});
+      const { windows } = JSON.parse(readFileSync(join(report.folder, "run.json"), "utf8"));
+      assert.deepEqual(windows.map((w: { role: string }) => w.role), expected[id], id);
     } finally {
       rmSync(dirname(dirname(report.folder)), { recursive: true, force: true });
     }

@@ -9,14 +9,16 @@ import { isOffer, planFor, signsTrade, tradeCases, type End, type TradeId } from
 import { relayOrigin, relayPath } from "./stack-send.mts";
 
 const pages: Partial<Record<string, string>> = { listing: "/sell", "permit-items": "/sell", reprice: "/sell", accept: "/bids", remove: "/cancel", transfer: "/transfer" };
-const ownPages: Partial<Record<string, string>> = { withdraw: "/shop/my-items?section=bids", buy: "/shop/cart" };
+const ownPages: Partial<Record<string, string>> = { withdraw: "/shop/my-items?section=bids", buy: "/shop/cart",
+  "revoke-store": "/shop/settings", "revoke-market": "/shop/settings", "revoke-items": "/shop/settings" };
 type Stop = () => never;
 
 export function tradeSource(id: TradeId, sites: string, collection: string, who: "a" | "b",
     url: string, main: boolean, enabled: boolean, step: number) {
   const part = planFor(id)[step];
   check(enabled && main && part?.actor === who);
-  // A new price takes the old listing down on the page that sells it again. An offer is cancelled from My items, and a cart is paid on its own page.
+  // A new price takes the old listing down on the page that sells it again. An offer is cancelled from My items, a cart is paid on its own page,
+  // and a permission is turned off in Settings.
   const suffix = id === "UC-14a" ? "/sell" : pages[part.action] ?? "";
   check(url === sites + (ownPages[part.action] ?? "/shop/token/" + collection.toLowerCase() + "/1" + suffix));
   return signsTrade(part.action) ? tradePath : relayPath;

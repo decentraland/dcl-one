@@ -1,3 +1,4 @@
+import { ethereumPermissions, otherSpenders } from "./stack-settings.mts";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -32,16 +33,18 @@ export function item(creator: Hex, items: 1 | 2 = 1) {
 
 /**
  * `permitted`: setup also lets the marketplace move the seller's items and spend the buyer's MANA. `trades`: how many the case
- * stores. `cart`: nobody holds a copy yet, and setup lets the Store spend the buyer's MANA.
+ * stores. `cart`: nobody holds a copy yet, and setup lets the Store spend the buyer's MANA. `gives`: the seller starts with all three of
+ * its permissions: the Store and the marketplace may spend its MANA, and the marketplace may move its items.
  */
-export type Holders = { seller: Hex; buyer: Hex; permitted: boolean; trades?: 0 | 1 | 2; cart?: boolean };
+export type Holders = { seller: Hex; buyer: Hex; permitted: boolean; trades?: 0 | 1 | 2; cart?: boolean; gives?: boolean };
 /**
  * The blocks that setup mines after its first two, whatever a trade adds to its four transactions.
  * Each new block reads one more slot of the system contract that keeps past block hashes (EIP-2935), and the saved
  * chain data has 73 of those slots. A second trade moves the clock once more, which mines one more block. So a case
  * with two trades mines 67 here and not 68: with 68 its last read asks for a slot that isn't saved, and the run stops.
+ * So does the case with three relayed calls and no trade, which mines two more blocks than one with a single call.
  */
-export const setupBlocks = (trades: 0 | 1 | 2 = 1) => trades === 2 ? 67 : 68;
+export const setupBlocks = (trades: 0 | 1 | 2 = 1, gives = false) => trades === 2 || gives ? 67 : 68;
 const market = AMOY_TRADE_CONTRACTS[1] as Hex;
 
 export function recipe(creator: Hex, curator: Hex, chair: Hex, trade?: Holders, items: 1 | 2 = 1) {
@@ -49,7 +52,7 @@ export function recipe(creator: Hex, curator: Hex, chair: Hex, trade?: Holders, 
     throw Error("Duplicate fixture actor");
   const { salt, init, collection } = item(creator, items);
   const tx = (from: Hex, to: Hex, data: Hex) => Object.freeze({ from, to, data, gas: hex(6_000_000) });
-  const clear = Object.freeze(trade?.permitted ? [trade.seller, trade.buyer] : trade?.cart ? [trade.buyer] : []);
+  const clear = Object.freeze(trade?.permitted ? [trade.seller, trade.buyer] : trade?.cart ? [trade.buyer] : trade?.gives ? [trade.seller] : []);
   return Object.freeze({ collection, committee, store, clear, transactions: Object.freeze([
     tx(forwarder, factory, call("createCollection(bytes32,bytes)", salt, init)),
     tx(chair, committee, call("setMembers(address[],bool[])", [curator], [true])),
@@ -60,6 +63,11 @@ export function recipe(creator: Hex, curator: Hex, chair: Hex, trade?: Holders, 
       tx(trade.buyer, AMOY_MANA, call("approve(address,uint256)", store, maxUint256)),
     ] : trade ? [
       tx(creator, collection, call("issueTokens(address[],uint256[])", [trade.seller], [0n])),
+    ] : []),
+    ...(trade?.gives ? [
+      tx(trade.seller, AMOY_MANA, call("approve(address,uint256)", store, maxUint256)),
+      tx(trade.seller, AMOY_MANA, call("approve(address,uint256)", market, maxUint256)),
+      tx(trade.seller, collection, call("setApprovalForAll(address,bool)", market, true)),
     ] : []),
     ...(trade?.permitted ? [
       tx(trade.seller, collection, call("setApprovalForAll(address,bool)", market, true)),
@@ -128,6 +136,12 @@ export function tradeSlots(id: TradeId, { seller, buyer }: Pick<Holders, "seller
     allow(AMOY_MANA, mapping(store, mapping(buyer, 1)));
     allow(store, mapping(buyer, 2));
   }
+  if (tradeCases[id].end === "revoked") {
+    // Before setup the holder had allowed nobody, and had signed nothing for MANA or for the Store.
+    for (const spender of [store, market, ...otherSpenders]) allow(AMOY_MANA, mapping(spender as Hex, mapping(seller, 1)));
+    allow(AMOY_MANA, mapping(seller, 10));
+    allow(store, mapping(seller, 2));
+  }
   // tradeState checks both actors' signature indexes and meta-nonces on both sides of the sale.
   for (const actor of [seller, buyer]) {
     allow(market, mapping(actor, 4));
@@ -177,6 +191,16 @@ export function tradeSlots(id: TradeId, { seller, buyer }: Pick<Holders, "seller
   };
 }
 
+/** What Settings asks the Sepolia fork: the fresh account had given none of these permissions at the pinned block. */
+export function settingsSlots(holder: Hex) {
+  const asked = ethereumPermissions.map(([contract, slot, who]) => ({ key: mapping(who as Hex, mapping(holder, slot)), contract: contract.toLowerCase() }));
+  // Estates and NAMEs keep theirs at the same slot number, so one key can belong to both.
+  return { targets(key: Hex) {
+    const found = asked.filter(a => a.key === key).map(a => a.contract);
+    return found.length ? found : undefined;
+  } };
+}
+
 // Only local identities and the two beacon slots overwritten per one-second setup block.
 export const beaconRoots = "0x000f3df6d732807ef1319fb7b8bb8522d0beac02";
 export function addBeacon(ring: Set<bigint>, second: number) {
@@ -184,13 +208,13 @@ export function addBeacon(ring: Set<bigint>, second: number) {
   ring.add(slot).add(slot + 8191n);
 }
 export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<typeof replay>, timestamp?: number, relay = false, purchase = false, clock?: ReadonlySet<bigint>,
-    trade?: ReturnType<typeof tradeSlots>) {
+    trade?: ReturnType<typeof tradeSlots>, settings?: ReturnType<typeof settingsSlots>) {
   const ring = new Set<bigint>();
   if (timestamp !== undefined) for (let i = 1; i <= (net === "amoy" ? (purchase ? 73 : relay ? 72 : 70) : 12); i++) {
     addBeacon(ring, timestamp + i);
   }
   const local = new Set(fresh.map(a => a.toLowerCase()));
-  if (trade && net !== "amoy") throw Error("Unexpected trade network");
+  if ((trade && net !== "amoy") || (settings && net !== "sepolia")) throw Error("Unexpected trade network");
   trade?.validate(local);
   const slots = new Set<string>();
   const contracts = net === "sepolia" ? [SEPOLIA_MANA] : trade ? [committee, factory] : [AMOY_MANA, committee, factory, ...(relay ? [store] : [])];
@@ -218,9 +242,9 @@ export function fixtureReads(net: Network, fresh: Hex[], pinned: ReturnType<type
       if (params.length === 3 && method === "eth_getStorageAt") {
         const slot = BigInt(String(params[1]));
         // A trade slot must never fall through to a different contract's setup rules.
-        const expected = trade?.target(word(slot));
+        const one = trade?.target(word(slot)), expected = one ? [one] : settings?.targets(word(slot));
         if (expected) {
-          if (target !== expected || typeof params[0] !== "string" ||
+          if (!expected.includes(target) || typeof params[0] !== "string" ||
               typeof params[1] !== "string" || !/^0x[0-9a-f]{1,64}$/i.test(params[1]) || !atPin) return pinned(method, params);
           return word(0);
         }
@@ -256,7 +280,7 @@ export async function provision(read: Rpc, change: Rpc, creator: Hex, curator: H
   if (await view(factory, "collectionsSize()") !== 0n) throw Error("Unexpected local collection count");
   for (const tx of transactions) await gate.send(tx);
   await gate.finish();
-  await change("anvil_mine", [hex(setupBlocks(trade?.trades) - transactions.length), "0x1"]);
+  await change("anvil_mine", [hex(setupBlocks(trade?.trades, trade?.gives) - transactions.length), "0x1"]);
   if (await view(factory, "collections(uint256)", 0n) !== BigInt(collection) ||
       await view(collection, "creator()") !== BigInt(creator) || await view(collection, "isApproved()") !== 1n ||
       await view(collection, "globalMinters(address)", store) !== 1n || await view(collection, "itemsCount()") !== BigInt(items))
@@ -274,8 +298,10 @@ export async function provision(read: Rpc, change: Rpc, creator: Hex, curator: H
       throw Error("Unexpected cart fixture");
   } else if (trade && (await view(collection, "ownerOf(uint256)", 1n) !== BigInt(trade.seller) ||
       await view(collection, "balanceOf(address)", trade.seller) !== 1n ||
-      await view(collection, "isApprovedForAll(address,address)", trade.seller, market) !== BigInt(trade.permitted) ||
-      await view(AMOY_MANA, "allowance(address,address)", trade.buyer, market) !== (trade.permitted ? maxUint256 : 0n)))
+      await view(collection, "isApprovedForAll(address,address)", trade.seller, market) !== BigInt(trade.permitted || !!trade.gives) ||
+      await view(AMOY_MANA, "allowance(address,address)", trade.buyer, market) !== (trade.permitted ? maxUint256 : 0n) ||
+      (trade.gives && (await view(AMOY_MANA, "allowance(address,address)", trade.seller, store) !== maxUint256 ||
+        await view(AMOY_MANA, "allowance(address,address)", trade.seller, market) !== maxUint256))))
     throw Error("Unexpected trade fixture");
   return collection;
 }
