@@ -35,8 +35,9 @@ use sqlx::{PgConnection, PgPool};
 pub use crate::chain_index::runtime::Budget;
 pub(super) use crate::chain_index::runtime::{ScanRange, ScanWidth};
 
+use super::archive_repair::ArchiveWidth;
 use super::casts;
-use crate::chain_index::rpc::{BlockHeader, RpcLog};
+use crate::chain_index::rpc::{BlockHeader, HEADER_BATCH, RpcLog};
 use crate::chain_index::runtime::walker::{
     VerifiedWindow, check_coverage, check_end_evidence, read_window, window_times,
 };
@@ -632,6 +633,7 @@ pub struct Owner {
     verify_sales: bool,
     /// Whether this generation's walk touched its cursor at its start.
     pub started: Started,
+    pub(super) archive_width: ArchiveWidth,
 }
 
 /// A source that serves another chain than the index reads: the pass stops
@@ -942,8 +944,8 @@ pub struct Holdings {
 type Projection = (&'static str, ChainNet);
 
 /// A held projection: (lease acquisition, generation, whether its walk
-/// touched its cursor).
-type Held = (u64, i64, Started);
+/// touched its cursor, the width of its archive's windows).
+type Held = (u64, i64, Started, ArchiveWidth);
 
 impl Holdings {
     /// The owner of `ix`'s projection for this pass, bound to `ix`'s chain
@@ -959,8 +961,10 @@ impl Holdings {
         let (indexer, net, chain_id) = (ix.indexer(), ix.net(), ix.chain_id());
         let acquisition = lease.map_or(0, |l| l.acquisition());
         let held = self.held.lock().get(&(indexer, net)).cloned();
-        let (generation, started) = match held {
-            Some((at, generation, started)) if at == acquisition => (generation, started),
+        let (generation, started, archive_width) = match held {
+            Some((at, generation, started, width)) if at == acquisition => {
+                (generation, started, width)
+            }
             _ => {
                 let start = settings.start_override(net).unwrap_or(ix.start_block());
                 let full_history = start <= ix.start_block();
@@ -976,11 +980,10 @@ impl Holdings {
                         claim(&mut conn, indexer, net, start, full_history, chain_id).await?
                     }
                 };
-                let started = Started::default();
-                self.held
-                    .lock()
-                    .insert((indexer, net), (acquisition, generation, started.clone()));
-                (generation, started)
+                let (started, width) = (Started::default(), ArchiveWidth::default());
+                let held = (acquisition, generation, started.clone(), width.clone());
+                self.held.lock().insert((indexer, net), held);
+                (generation, started, width)
             }
         };
         Ok(Owner {
@@ -992,6 +995,7 @@ impl Holdings {
                 && super::sale_history::required(indexer)
                 && chain_id == net.chain_id(),
             started,
+            archive_width,
         })
     }
 
@@ -2209,6 +2213,28 @@ async fn quarantine(pool: &PgPool, owner: &Owner, cur: &Cursor, why: &str) -> an
     Ok(())
 }
 
+/// Fails when `source` does not show that it keeps the logs from `from` on
+/// ([`LogSource::keeps_logs`]). An endpoint that dropped them answers with none
+/// and no error, so it is asked before a history is deleted, started or called
+/// complete. Returns the requests, which no budget pays.
+pub(super) async fn require_old_logs(
+    source: &dyn LogSource,
+    what: &str,
+    from: u64,
+    to: u64,
+) -> anyhow::Result<usize> {
+    let kept = source
+        .keeps_logs(from, to)
+        .await
+        .with_context(|| format!("asking for the old logs that {what} reads"))?;
+    anyhow::ensure!(
+        kept.value,
+        "{what} needs an endpoint that serves the logs from block {from}: set the chain's entry \
+         of TRADE_RPC_URLS, or ETH_RPC_URL or RPC_ENDPOINT_POLYGON, to one that does"
+    );
+    Ok(kept.requests)
+}
+
 /// Rebuilds the projection from its start block, as an operator asked
 /// (`rebuild_requested_at`), in one transaction:
 /// 1. the notification producers' replay is planned from the state before
@@ -2318,6 +2344,14 @@ async fn rebuild(
         }
         tracing::error!(indexer = owner.indexer, network = owner.net.db_name(), reason = %why, "marketplace index: refused a rebuild; the cursor is in quarantine");
         return Ok(Some(why));
+    }
+    if cur.last_block >= start {
+        let (what, from) = (
+            format!("a rebuild of {}", owner.indexer),
+            casts::to_u64(start)?,
+        );
+        out.requests +=
+            require_old_logs(source, &what, from, casts::to_u64(cur.last_block)?).await?;
     }
     // Clearing an input from its own deployment can retain earlier sales
     // belonging to other inputs. A cursor with unknown provenance cannot.
@@ -2776,6 +2810,14 @@ pub(crate) async fn recover(
         Some((block, hash, time)) => (*block, Some((hash.as_str(), *time))),
         None => (cur.start_block - 1, None),
     };
+    if found.is_none() {
+        let what = format!("a recovery of {name} from its start");
+        let (from, last) = (
+            casts::to_u64(cur.start_block)?,
+            casts::to_u64(cur.last_block)?,
+        );
+        out.requests += require_old_logs(source, &what, from, last).await?;
+    }
     let mut tx = pool.begin().await?;
     // Reject stale owners before planning; the cursor lock is taken
     // after notification cursor locks for projections that write book rows.
@@ -3008,6 +3050,14 @@ async fn walk(
     out.head = head;
     let stop = settings.stop_block(net);
     let target = target_block(safe_head, stop);
+    if cur.last_block < cur.start_block {
+        let start = casts::to_u64(cur.start_block)?;
+        // A start near the head is not asked about: no endpoint dropped it.
+        if target.saturating_sub(start) >= HEADER_BATCH as u64 {
+            let what = format!("the first walk of {name}");
+            out.requests += require_old_logs(source, &what, start, target).await?;
+        }
+    }
     touch_once(
         pool,
         owner,

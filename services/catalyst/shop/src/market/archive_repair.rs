@@ -8,9 +8,10 @@
 //! count that justified the prefix. A row that does not explain the cursor, as
 //! after a writer that advances only the cursor, reopens the whole repair.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, ensure};
+use anyhow::ensure;
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 
@@ -53,6 +54,49 @@ pub(super) struct Window<T> {
     pub rows: Vec<T>,
     pub requests: usize,
 }
+
+/// How long one window's reads may take. A test's endpoint is local.
+pub(super) const READ_TIME_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
+
+/// The full windows read in a row before a narrowed one is doubled.
+const FULL_BEFORE_WIDER: u32 = 4;
+
+/// How many blocks the archive of one held projection asks for at a time,
+/// kept in memory: a window that runs into [`READ_TIME_LIMIT`] is halved, or
+/// every pass would ask for the same one again.
+#[derive(Clone, Debug, Default)]
+pub struct ArchiveWidth(Arc<parking_lot::Mutex<Option<(u64, u32)>>>);
+
+impl ArchiveWidth {
+    fn of(&self, window_blocks: u64) -> u64 {
+        self.0
+            .lock()
+            .map_or(window_blocks, |(width, _)| width.min(window_blocks))
+    }
+
+    fn timed_out(&self, asked: u64) {
+        *self.0.lock() = Some(((asked / 2).max(1), 0));
+    }
+
+    fn read(&self, got: u64) {
+        let mut narrowed = self.0.lock();
+        if let Some((width, full)) = narrowed.as_mut().filter(|(width, _)| got >= *width) {
+            *full += 1;
+            if *full == FULL_BEFORE_WIDER {
+                (*width, *full) = (width.saturating_mul(2), 0);
+            }
+        }
+    }
+}
+
+/// Owners compare by what they hold, not by what their archive remembers.
+impl PartialEq for ArchiveWidth {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for ArchiveWidth {}
 
 impl<T> Window<T> {
     pub fn completes(&self, owed: &Owed) -> bool {
@@ -187,14 +231,23 @@ impl<T> Archive<T> {
         .bind(self.indexer)
         .fetch_one(pool)
         .await?;
-        let to = casts::to_u64(owed.ceiling)?
-            .min(casts::to_u64(owed.position)?.saturating_add(window_blocks));
-        tokio::time::timeout(
-            Duration::from_secs(30),
-            self.read_window(source, tip, owed, to, remaining),
-        )
-        .await
-        .with_context(|| format!("{} archive timed out", self.name))?
+        let position = casts::to_u64(owed.position)?;
+        let width = owner.archive_width.of(window_blocks);
+        let to = casts::to_u64(owed.ceiling)?.min(position.saturating_add(width));
+        let read = self.read_window(source, tip, owed, to, remaining);
+        let Ok(window) = tokio::time::timeout(READ_TIME_LIMIT, read).await else {
+            owner.archive_width.timed_out(to - position);
+            anyhow::bail!(
+                "{} archive timed out at {} blocks",
+                self.name,
+                to - position
+            );
+        };
+        let window = window?;
+        owner
+            .archive_width
+            .read(window.end.number.saturating_sub(position));
+        Ok(window)
     }
 
     /// Checks the window against its predecessor and the published cursor.
@@ -215,14 +268,8 @@ impl<T> Archive<T> {
             chain.value == ChainNet::Ethereum.chain_id_u64(),
             "{name} requires Ethereum mainnet"
         );
-        // An endpoint without the old logs answers a window with none. Asked first,
-        // so a refused repair does not read one.
-        let kept = source.keeps_logs(position + 1, to).await?;
-        ensure!(
-            kept.value,
-            "{name} needs an endpoint that serves the logs from block {}",
-            position + 1
-        );
+        // Asked first, so a refused repair does not read a window.
+        let asked = chain_walk::require_old_logs(source, name, position + 1, to).await?;
         let before = source.header(block).await?;
         ensure!(
             before.value.hash.eq_ignore_ascii_case(&tip.1),
@@ -292,7 +339,7 @@ impl<T> Archive<T> {
             + before.requests
             + lower.requests
             + upper.requests
-            + kept.requests
+            + asked
             + window.requests
             + event_requests
             + reached.requests

@@ -156,6 +156,8 @@ struct FakeChain {
     strip_block_hash: std::sync::atomic::AtomicBool,
     /// The logs of the blocks below it are answered as if there were none.
     pruned_below: std::sync::atomic::AtomicU64,
+    /// Log reads of this many blocks or more take 10 s.
+    slow_from: std::sync::atomic::AtomicU64,
     /// `eth_chainId` answers an error.
     fail_chain_id: std::sync::atomic::AtomicBool,
     /// Refuse every call with HTTP 401/403 or answer HTTP 200 with HTML.
@@ -314,6 +316,7 @@ impl FakeChain {
             strip_timestamps: std::sync::atomic::AtomicBool::new(false),
             strip_block_hash: std::sync::atomic::AtomicBool::new(false),
             pruned_below: std::sync::atomic::AtomicU64::new(0),
+            slow_from: std::sync::atomic::AtomicU64::new(u64::MAX),
             fail_chain_id: std::sync::atomic::AtomicBool::new(false),
             invalid_http_response: AtomicUsize::new(0),
             echo: Mutex::new(String::new()),
@@ -586,6 +589,19 @@ async fn rpc(
             .is_some_and(|h| !chain.receipts.lock().contains_key(h))
     {
         return StatusCode::BAD_GATEWAY.into_response();
+    }
+    let slow = |call: &Value| {
+        let filter = &call["params"][0];
+        call["method"] == "eth_getLogs"
+            && filter["blockHash"].is_null()
+            && hex_u64(&filter["toBlock"]) - hex_u64(&filter["fromBlock"]) + 1
+                >= chain.slow_from.load(Ordering::SeqCst)
+    };
+    if body
+        .as_array()
+        .map_or_else(|| slow(&body), |calls| calls.iter().any(slow))
+    {
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
     }
     match body {
         Value::Array(calls) => {
@@ -6063,13 +6079,17 @@ async fn pinned_requests_in_order() -> bool {
     chain.fork(s + 25_000, 0xee, vec![]);
     outcomes.push(tag(&pass(&st, &url, &NftIndex::new(ChainNet::Matic)).await));
     until_published(&mut outcomes).await;
-    let calls: Vec<String> = chain
+    let mut calls: Vec<String> = chain
         .calls
         .lock()
         .iter()
         .map(|c| from_start(c, s))
         .collect();
     assert_eq!(outcomes, PINNED_OUTCOMES);
+    // Once it knows its target, a first walk checks the endpoint's old logs:
+    // the headers of 100 blocks, which have no log here.
+    let blocks: Vec<String> = (0..100).map(|n| format!("header s+{n}")).collect();
+    assert_eq!(calls.remove(2), format!("batch [{}]", blocks.join(", ")));
     assert_eq!(
         heads_in_either_order(&calls),
         heads_in_either_order(PINNED_CALLS)
@@ -6162,7 +6182,7 @@ fn from_start(tag: &str, s: u64) -> String {
 }
 
 const PINNED_OUTCOMES: &[&str] = &[
-    "requests 9 logs 2 rows 2 to +9999 paused true published false rewound None",
+    "requests 10 logs 2 rows 2 to +9999 paused true published false rewound None",
     "requests 9 logs 0 rows 0 to +19999 paused true published false rewound None",
     "requests 11 logs 1 rows 1 to +29936 paused false published true rewound None",
     "requests 5 logs 0 rows 0 to +29936 paused false published true rewound None",
@@ -17612,8 +17632,14 @@ mod recovery {
         let mark = chain.calls.lock().len();
         let rewound = pass(&st, &url, &MANA).await;
         assert_eq!(rewound.reorg_rewound_to, Some(-1), "{rewound:?}");
+        // The old logs are checked before the history goes: a batch of
+        // headers, and the logs of the block that has one.
+        let mut calls = calls_since(&chain, mark);
+        let old_logs = calls.split_off(11);
+        assert!(old_logs[0].starts_with("batch [header 0, header 1, "));
+        assert!(old_logs[1].starts_with("logs at ") && old_logs.len() == 2);
         assert_eq!(
-            calls_since(&chain, mark),
+            calls,
             headers([998, 998, 899, 799, 699, 599, 499, 399, 299, 199, 99])
         );
         assert!(points(&db.pool, INDEXER_MANA).await.is_empty());
@@ -17627,7 +17653,8 @@ mod recovery {
     }
 
     /// A cursor with no recovery points (as an upgraded database's is until
-    /// its next advance) rewinds to the start after the tip's check alone.
+    /// its next advance) rewinds to the start after the checks of the tip and
+    /// of the old logs, here one batch of headers without a log.
     #[tokio::test]
     async fn a_cursor_with_no_recovery_points_rewinds_to_the_start() {
         let Some(db) = ScratchDb::create().await else {
@@ -17644,7 +17671,9 @@ mod recovery {
         let mark = chain.calls.lock().len();
         let rewound = pass(&st, &url, &MANA).await;
         assert_eq!(rewound.reorg_rewound_to, Some(-1), "{rewound:?}");
-        assert_eq!(calls_since(&chain, mark), headers([998, 998]));
+        let mut calls = calls_since(&chain, mark);
+        assert!(calls.pop().unwrap().starts_with("batch [header 0, "));
+        assert_eq!(calls, headers([998, 998]));
         db.drop().await;
     }
 
@@ -20108,6 +20137,7 @@ async fn an_nft_window_at_repeatable_read_retries_past_the_watch_fence() {
     db.drop().await;
 }
 
+mod old_logs;
 mod sale_accounting;
 mod sale_refold;
 

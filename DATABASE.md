@@ -11398,8 +11398,9 @@ later published pass tries again, without a longer wait. The repair of the
 Ethereum bid history (`ethereum_bid_history`) makes the same check. It usually
 takes two requests, and up to about a hundred with an endpoint that answers no
 batch. They are sent beside the pass's remaining allowance and count in its
-total.
-Both repairs need an endpoint that keeps the old logs, also when a portal serves
+total when the window succeeds.
+Both repairs need an endpoint that keeps the old logs and answers
+`eth_getLogs` for a block's hash without an address, also when a portal serves
 the walk's windows. The check reads one block of the first 100 from the node
 that answers it. With several nodes behind one URL, another node without the old
 logs can still answer the window with none. Use one whose every node keeps the
@@ -11437,7 +11438,11 @@ reconciled by the walker.
 
 The default window is at most 10,000 blocks. The historical prefix is roughly
 17 million blocks, so it takes at least about 1,700 successful repair passes;
-archive retries and dense creation blocks can extend that time. A pass runs
+archive retries and dense creation blocks can extend that time. When a window of
+this repair or of the bid history takes longer than 30 seconds, the next pass
+asks for half of it, down to one block. Four full windows in a row double the
+width again, up to the default. The process that holds the index keeps the width
+in memory. A pass runs
 one archive window only when its log budget has room, and uses the remaining
 budget to cap extra per-creation block-header reads. The safety bracket still
 uses the chain id and up to eight header/window reads, and the check of the old
@@ -11702,6 +11707,23 @@ indexes run their cleanup before moving the notification cursors and
 checking the owner. The cursor moves from the checkpoint the recovery
 read. The next fold rebuilds the projection.
 
+An endpoint that dropped its old logs answers them with none, and no error. So
+a pass checks the endpoint before it deletes or starts a history, as the
+archive repairs above do: before a rewind to `start_block - 1`, before a rebuild,
+and before the first walk of a cursor that has read nothing and starts 100 blocks
+or more below its target. The repair of the sales history checks it before it
+marks blocks verified that are 100 or more below the cursor. When the endpoint
+does not show that it keeps the logs, the pass, or the sales repair alone, fails
+with an error that names the first block and the setting. Nothing is deleted, and
+a rebuild keeps its request. A publication that the divergence or the request
+withdrew stays withdrawn. The next pass continues by itself once the endpoint is
+changed. The requests are outside the pass's budget. The catch-up of a cursor
+that has read something does not check.
+Every endpoint of the Shop's indexes (`TRADE_RPC_URLS`, or `ETH_RPC_URL` and
+`RPC_ENDPOINT_POLYGON`) therefore has to keep the full history and answer
+`eth_getLogs` for a block's hash without an address, also behind a portal: a
+window the portal cannot serve is read from it.
+
 A sales fold may have inferred a bid's seller from an nft transfer before
 the nft walk saw the fork. So the nft walk's rewind on every network (also a
 rebuild) records its point in `shop.bid_seller_recheck`, in the rewind's
@@ -11814,7 +11836,8 @@ pass claims the projection again and acts.
   checkpoint hash is not the source's at that height. Then the cursor stays
   in quarantine with the reason, and nothing is deleted, not even the
   notification producers' positions. A source that does not answer decides
-  nothing. A database for another chain begins empty:
+  nothing. Nor does one that does not show that it keeps the old logs: the
+  history and the request stay. A database for another chain begins empty:
 
   ```sql
   UPDATE shop.chain_cursor SET rebuild_requested_at = timezone('UTC', now()),
