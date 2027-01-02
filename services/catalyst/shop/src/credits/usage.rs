@@ -1114,6 +1114,13 @@ impl UsageIndex {
         Ok(outcome)
     }
 
+    /// One [`Self::run_pass`], with its fold, for a local test stack that
+    /// starts no jobs. A normal build does not have it.
+    #[cfg(feature = "test-support")]
+    pub async fn run_pass_for_tests(&self) -> anyhow::Result<PassOutcome> {
+        self.run_pass(None, true).await
+    }
+
     /// One pass: replay if asked, catch up to the finalized block under the
     /// request budget, fold the new usages, publish when still at the head.
     /// With `fold_enabled` false (`OPS_WRITES_ENABLED` off: the fold debits
