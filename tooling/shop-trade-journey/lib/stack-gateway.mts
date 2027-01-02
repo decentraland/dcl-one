@@ -13,12 +13,13 @@ import { CallReverted, readOnly, type startStore } from "./stack-forks.mts";
 import { ReadFailure, type ReadCheck, type Lifetime } from "./stack-life.mts";
 export type Store = Awaited<ReturnType<typeof startStore>>;
 
-export const flagsFixture = Object.freeze({ flags: Object.freeze({ "dapps-shop-marketplace-features": true }), variants: Object.freeze({}) });
+/** The switches that are on. `store`: also My Store, which only a case with a creator opens. */
+export const flagsFixture = (store = false) => ({ flags: { "dapps-shop-marketplace-features": true, ...(store && { "dapps-shop-my-store": true }) }, variants: {} });
 // Sites appends the requested filename. Keep that suffix in the fragment, outside the JSON.
-export const flagsSource = "data:application/json," + encodeURIComponent(JSON.stringify(flagsFixture)) + "#";
+export const flagsSource = (store = false) => "data:application/json," + encodeURIComponent(JSON.stringify(flagsFixture(store))) + "#";
 
-export function requireFlags(env: NodeJS.ProcessEnv) {
-  if (env.FEATURE_FLAGS_URL !== flagsSource) throw Error("Missing or altered local flags");
+export function requireFlags(env: NodeJS.ProcessEnv, store = false) {
+  if (env.FEATURE_FLAGS_URL !== flagsSource(store)) throw Error("Missing or altered local flags");
 }
 
 async function listen(life: Lifetime, server: Server, port = 0) {
@@ -266,7 +267,7 @@ export async function gateway(life: Lifetime, root: string, reads: number, api: 
       content: { commitHash: revision, healthy: true, publicUrl: origin + "/content" },
       lambdas: { healthy: true, publicUrl: origin + "/lambdas" } });
     if (path === "/lambdas/status") return void json({ currentTime: Date.now() });
-    if (path.startsWith("/feature-flags/")) return void json(flagsFixture);
+    if (path.startsWith("/feature-flags/")) return void json(flagsFixture(!!gate?.creator));
     const target = /^\/(shop-api|marketplace-api|lambdas|v1|contracts|content|price|profile-images)\//.test(path) || own ? api : web;
     if (!target && !rpc) return void res.writeHead(403).end();
     proxy(req, res, rpc ? reads : target!, rpc ? url.slice(4) : url, undefined, own);

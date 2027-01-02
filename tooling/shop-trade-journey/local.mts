@@ -30,6 +30,8 @@ try {
     const journey = isTrade(id) ? id : undefined;
     const named = id?.replace("--prove-", "UC-");
     const trade = journey ?? (isTrade(named) ? named : saleFor(id));
+    // A case where A creates an item sells it from My Store, which reads the Builder.
+    const creates = !!trade && sellsItem(trade);
     const bells = !!saleFor(id);
     const proof = id === "--prove-relay" || buying || !!trade;
     const looking = id === "UC-35a";
@@ -70,14 +72,14 @@ try {
         extra.push(gate.port, bound.port);
       }
       const childEnv = { ...env, SHOP_LOCAL_REVISION: revision, PORT: "0", HOST: "127.0.0.1", READ_PORT: String(port ?? ""),
-          ...(name === "Sites" && { FEATURE_FLAGS_URL: flagsSource }),
+          ...(name === "Sites" && { FEATURE_FLAGS_URL: flagsSource(creates) }),
           ...(client && name === "Sites" && { THIRDWEB_CLIENT_ID: client }),
           ...(name === "Shop" && (id === "UC-01h" || looking || buying || journey) && { LOCAL_PICTURE: "1" }),
           ...(gate && { WRITE_PORT: String(extra[0]), SPLIT_PORT: String(extra[1]), ...((buying || trade) && { PURCHASE: "1" }),
-            ...(trade && { TRADES: String(tradeCases[trade].trades), PUBLICATIONS: String(tradeCases[trade].publications), GATEWAY_PORT: String(gatewayPort), ...(sellsItem(trade) && { BUILDER: "1" }),
+            ...(trade && { TRADES: String(tradeCases[trade].trades), PUBLICATIONS: String(tradeCases[trade].publications), GATEWAY_PORT: String(gatewayPort), ...(creates && { BUILDER: "1" }),
               // The index of Credits starts after the saved block, so it asks for no public history.
               ...(tradeCases[trade].end === "credited" && { CREDITS_MANAGER: AMOY_CREDITS_MANAGER, CREDITS_FROM: String(pins.amoy.block + 1) }) }) }) };
-      if (name === "Sites") requireFlags(childEnv);
+      if (name === "Sites") requireFlags(childEnv, creates);
       const child = spawn(...contained(port === undefined ? [] : [port, ...extra], args[0], ...args.slice(1)), {
         cwd: dir, env: childEnv, stdio: ["pipe", "pipe", "pipe"],
       });
