@@ -296,6 +296,45 @@ describe("Evidence", () => {
       assert.equal(shopMessage(text + " secret"), "email-dialog");
     }
   });
+  it("pictures a press in the Shop, and leaves no file or note of one on a login, an email or a page that moves on", async () => {
+    const { actors } = await filmed("presses", {});
+    const dir = newFolder(join(root, "presses-private"));
+    const run = record(["one"]);
+    run.emailGuard = { aborted: [], denied: [], refused: [] };
+    run.windows = actors.map(a => ({ name: a.name, address: "", role: "" }));
+    let surface = "shop", pictures = 0;
+    class Button {
+      page() { return a.page; }
+      async waitFor() {}
+      async isEnabled() { return true; }
+      async scrollIntoViewIfNeeded() {}
+      async boundingBox() { return { x: 10, y: 20, width: 100, height: 40 }; }
+      async click() {}
+    }
+    const a = actors[0]!, button = new Button();
+    for (const each of actors) {
+      Object.assign(each.context, { tracing: { start: () => {}, stop: async () => {} }, close: async () => {} });
+      Object.assign(each.page, {
+        url: () => run.site + (surface === "login" ? "/auth/login" : "/shop"),
+        evaluate: async () => surface !== "email",
+        screenshot: async () => { pictures++; if (surface === "moves on") surface = "email"; return Buffer.from("shop"); },
+        locator: () => button, viewportSize: () => ({ width: 1440, height: 900 }), video: () => null,
+      });
+    }
+    const evidence = new Evidence(dir, run, priced(0), 0.2);
+    await evidence.film(actors);
+    await evidence.step("one", "A", async () => {
+      for (const next of ["login", "email", "moves on", "shop"]) {
+        surface = next;
+        await button.click();
+      }
+    });
+    const step = run.steps[0]!, pressed = step.shots.filter(x => x.press);
+    assert.deepEqual(pressed.map(x => [x.window, x.press]), [["A", { x: 10, y: 20, width: 100, height: 40 }]]);
+    assert.deepEqual(step.notes, []);
+    assert.equal(readdirSync(dir).filter(f => f.endsWith(".png")).length, step.shots.length);
+    assert.ok(pictures >= 2);
+  });
   it("pictures A and B in the Shop and excludes login and private screens on success and failure", async () => {
     for (const fail of [true, false]) {
       const { actors } = await filmed("fixture-" + fail, {});

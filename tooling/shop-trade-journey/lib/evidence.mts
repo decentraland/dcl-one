@@ -406,7 +406,7 @@ export class Evidence {
   }
 
   /** `settle`: a page that has just moved on gets a moment to draw what it loads, and no more than that. */
-  async #capture(record: StepRecord, actors: Actor[], caption?: string, settle = true, mark: { press?: Box; wrong?: Box } = {}): Promise<void> {
+  async #capture(record: StepRecord, actors: Actor[], caption?: string, settle = true, mark: { press?: Box; wrong?: Box } = {}, late = () => false): Promise<void> {
     if (settle) await Promise.all(actors.map((a) => a.page.waitForLoadState("networkidle", { timeout: SETTLE_MS }).catch(() => {})));
     const n = String(++this.#shots).padStart(2, "0");
     const shots = await Promise.all(
@@ -419,7 +419,8 @@ export class Evidence {
           if (!allowed && mark.press) return null;
           const picture = allowed && (await a.page.screenshot({ timeout: mark.press ? PRESS_SHOT_MS : SHOT_TIMEOUT_MS }));
           // It may have moved on meanwhile, so nothing is written before this.
-          if (!picture || !await may()) {
+          if (!picture || !await may() || late()) {
+            if (mark.press) return null;
             record.notes.push(`No picture of ${a.name}'s window: it is at a page that shows a private address`);
             return null;
           }
@@ -527,7 +528,7 @@ export class Evidence {
       permissions: () => record.permissions,
     };
     // A run that measures the Shop's times presses without a picture first.
-    const unmark = this.run.measuring ? [] : this.#actors.map((a) => onPresses(a.page, (press) => timed(() => this.#capture(record, [a], "before the press", false, { press }))));
+    const unmark = this.run.measuring ? [] : this.#actors.map((a) => onPresses(a.page, (press, late) => timed(async () => { if (!late()) await this.#capture(record, [a], "before the press", false, { press }, late); })));
     const started = Date.now();
     let failure: unknown;
     try {

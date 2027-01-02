@@ -729,7 +729,8 @@ what it was asked. The time spent on pictures doesn't count in the step's.
 
 It also pictures each press just before it happens, and `run.json` keeps where it lands (`press`). When a page still shows
 something that it shouldn't, the step brings it into view and keeps its place too (`wrong`). Neither is drawn on the
-picture. A run that measures the Shop's times takes no picture before a press.
+picture. A run that measures the Shop's times takes no picture before a press. Neither does
+a press that comes right after a check of something that can change at any moment.
 
 Never run two that send at once with the same wallets.
 

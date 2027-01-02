@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Page } from "playwright-core";
-import { onPresses, within, type Box } from "./presses.mts";
+import { onPresses, pressNow, within, type Box } from "./presses.mts";
 
 const box = { x: 10.4, y: 20, width: 100, height: 40 };
 
@@ -62,6 +62,28 @@ test("a button that is off is pictured once it is on", async () => {
   onPresses(page, async () => void calls.push("picture"));
   await element.click();
   assert.equal(asks, 4);
+  assert.deepEqual(calls.slice(-2), ["picture", "click"]);
+});
+
+test("a press waits only so long for its picture, which then knows that it is late", async () => {
+  const { page, element, calls } = fake();
+  let late: (() => boolean) | undefined, done = () => {};
+  const held = new Promise<void>((go) => { done = go; });
+  onPresses(page, async (_at, isLate) => { late = isLate; assert.equal(isLate(), false); await held; }, 20);
+  await element.click();
+  assert.equal(calls.at(-1), "click");
+  assert.equal(late!(), true);
+  done();
+});
+
+test("a press right after a check has no picture, and the next one of the same page does", async () => {
+  const { page, element, calls, given } = fake();
+  onPresses(page, async () => void calls.push("picture"));
+  await pressNow(element as never, { timeout: 5_000 });
+  assert.deepEqual(calls, ["click"]);
+  assert.deepEqual(given, [{ timeout: 5_000 }]);
+  const again = Object.create(Object.getPrototypeOf(element)) as typeof element;
+  await again.click();
   assert.deepEqual(calls.slice(-2), ["picture", "click"]);
 });
 

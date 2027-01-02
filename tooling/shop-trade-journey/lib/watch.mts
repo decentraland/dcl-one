@@ -10,7 +10,7 @@ import { confirmedAt, itemUrl, shopApi, tokenRecord, type Item, type Token } fro
 /** `again`: a control that would send, or pay for, the same thing once more. A page can show it for an instant with what it read
  * before, as it loads: see `Sighting`. `leftover`: one that the Shop itself refuses before it asks the wallet. It is only late.
  * `fresh`: the page was opened again for this reading. */
-type Reading = { ok: boolean; shown: string; again?: string | undefined; leftover?: string | undefined; fresh?: boolean; /** What is wrong on the page, to mark it in the picture. */ at?: Locator; /** `again` may not show at all, not even while the page loads. */ never?: boolean };
+type Reading = { ok: boolean; shown: string; again?: string | undefined; leftover?: string | undefined; fresh?: boolean; /** What is wrong on the page, to mark it in the picture. */ at?: Locator; /** `again` may not stay at all, not even for the seconds that a page takes to load. */ never?: boolean };
 type Capture = Pick<StepTools, "note" | "shot">;
 const seconds = (ms: number) => `${Math.round(ms / 100) / 10}s`;
 const clock = { now: Date.now, pause: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)) };
@@ -23,6 +23,8 @@ const ETHEREUM = [SEPOLIA_MASKS, SEPOLIA_NAMES, SEPOLIA_LAND, SEPOLIA_ESTATES];
 const onEthereum = (token: Token) => ETHEREUM.some((contract) => lower(token.contract) === contract);
 /** How long a page that is loading can still offer the same thing again, from when it is first seen. */
 export const OFFERED_MS = 5_000;
+/** What may not show at all has to show for this long: a page that has just moved on can still draw the view before it. */
+export const DRAWN_MS = 500;
 /** When the server last answered the page about the token, and what. */
 export type Answer = { at: number; what: string };
 /** Follows such a control on one load of a page. What was seen is always told. `see` gives why the page fails, if it does: the
@@ -49,10 +51,11 @@ export function sighting(label: string, since: number, note: (text: string) => v
       if (!seen) {
         seen = { what, at: now };
         note(`${label} offered “${what}” ${seconds(now - since)} after the confirmation`);
-        return never ? `${label} offers “${what}”, which shouldn't be there any more${answer(now)}` : undefined;
+        return;
       }
       if (mostMs === Infinity) { delete seen.gone; return; }
       if (seen.gone !== undefined) return `${label} offers “${what}” again, ${seconds(now - seen.gone)} after it had gone${answer(seen.at)}`;
+      if (never && now - seen.at >= DRAWN_MS) return `${label} offers “${what}”, which shouldn't be there any more${answer(now)}`;
       if (now - seen.at >= mostMs) return `${label} still offers “${what}” ${seconds(now - seen.at)} after it was first seen${answer(seen.at)}`;
     },
   };
@@ -142,11 +145,9 @@ export async function observe(read: () => Promise<Reading>, s: Capture, label: s
     if (fresh) { offered.fresh(); stale.fresh(); }
     const before = offered.open || stale.open, why = offered.see(again, now, never);
     stale.see(leftover, now);
-    if (!before && (offered.open || stale.open)) await s.shot(label + " offering it again", true, at);
-    if (why) {
-      await s.shot(label + " offering it again", true, at);
-      throw new Error(`${why} — ${shown}`);
-    }
+    // What may not show at all is pictured once it has stayed, so that no screen is there twice.
+    if (why || (!never && !before && (offered.open || stale.open))) await s.shot(label + " offering it again", true, at);
+    if (why) throw new Error(`${why} — ${shown}`);
     // From the confirmation until it first settles, with a minute at least. A later change gets the same minute as always.
     const until = late.since === undefined ? undefined : first === undefined ? Math.max(late.since + settleMs, start + PAGE_MS) : (wrong ?? now) + PAGE_MS;
     const ok = fine && !again && !leftover && (until === undefined || first !== undefined || now <= until);
