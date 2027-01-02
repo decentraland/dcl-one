@@ -9,7 +9,7 @@ import { pins, hex, type Network } from "./stack-cache.mts";
 import { tradePath } from "./stack-intent.mts";
 import { relayPath } from "./stack-send.mts";
 import { CallReverted, readOnly, type startStore } from "./stack-forks.mts";
-import type { Lifetime } from "./stack-life.mts";
+import { ReadFailure, type ReadCheck, type Lifetime } from "./stack-life.mts";
 export type Store = Awaited<ReturnType<typeof startStore>>;
 
 export const flagsFixture = Object.freeze({ flags: Object.freeze({ "dapps-shop-marketplace-features": true }), variants: Object.freeze({}) });
@@ -114,13 +114,17 @@ function proxy(req: IncomingMessage, res: ServerResponse, port: number, path: st
 const registry = new URL("../../../services/catalyst/shop/src/evm/addresses.json", import.meta.url);
 export const polygonMana: Hex = JSON.parse(readFileSync(registry, "utf8")).matic.MANAToken;
 
-export function denyBalance(input: unknown, account: Hex) {
-  const { id, params } = input as { id: number; params: [{ to: string }] };
-  const to = params[0].to;
-  const data = encodeFunctionData({ abi: erc20Abi, functionName: "balanceOf", args: [account] });
-  if (!Number.isSafeInteger(id) || to.toLowerCase() !== polygonMana.toLowerCase() ||
-      !isDeepStrictEqual(input, { id, jsonrpc: "2.0", method: "eth_call", params: [{ to, data }, "latest"] }))
-    throw Error("Unexpected local RPC request");
+export function denyBalance(input: unknown, account: Hex, source: "browser balance" | "gateway balance") {
+  const { id, method, params } = input as { id: number; method: string; params: [{ to: string; data: string }] };
+  if (!Number.isSafeInteger(id)) throw new ReadFailure(source, "id");
+  if (method !== "eth_call") throw new ReadFailure(source, "RPC method");
+  const { to, data } = params[0];
+  if (typeof to !== "string" || to.toLowerCase() !== polygonMana.toLowerCase()) throw new ReadFailure(source, "token");
+  const expected = encodeFunctionData({ abi: erc20Abi, functionName: "balanceOf", args: [account] });
+  if (typeof data !== "string" || !data.startsWith(expected.slice(0, 10))) throw new ReadFailure(source, "selector");
+  if (data !== expected) throw new ReadFailure(source, "account");
+  if (!isDeepStrictEqual(input, { id, jsonrpc: "2.0", method: "eth_call", params: [{ to, data }, "latest"] }))
+    throw new ReadFailure(source, "parameters");
   return { id, jsonrpc: "2.0", error: { code: -32000, message: "Unavailable locally" } };
 }
 
@@ -168,22 +172,29 @@ export async function gateway(life: Lifetime, root: string, reads: number, api: 
     }
     if (privatePath(path) || req.headers["x-local-proof"] !== undefined) return void res.writeHead(403).end();
     if (readsOnly && (path.startsWith("/rpc/polygon") || path.startsWith("/lambdas/collections/contents/"))) {
+      const source = path.startsWith("/rpc/polygon") ? "gateway balance" : "gateway picture";
+      const fail = (check: ReadCheck) => new ReadFailure(source, check);
       try {
         const { store } = readsOnly;
-        if (!local(req) || (req.headers.origin && req.headers.origin !== origin)) throw Error();
-        if (url === "/rpc/polygon" && req.method === "POST" && readsOnly.signedIn) {
-          const denied = denyBalance(await body(req), store.buyer.address);
+        if (!local(req)) throw fail(req.socket.remoteAddress === "127.0.0.1" ? "host" : "peer");
+        if (req.headers.origin && req.headers.origin !== origin) throw fail("origin");
+        const thumbnail = "/lambdas/collections/contents/urn:decentraland:amoy:collections-v2:" +
+          store.collection.toLowerCase() + ":0/thumbnail";
+        if (path !== (source === "gateway balance" ? "/rpc/polygon" : thumbnail)) throw fail("path");
+        if (url !== path) throw fail("query");
+        if (source === "gateway balance") {
+          if (req.method !== "POST") throw fail("method");
+          if (!readsOnly.signedIn) throw fail("before login");
+          const denied = denyBalance(await body(req), store.buyer.address, source);
           readsOnly.refused++;
           return void res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(denied));
         }
-        const thumbnail = "/lambdas/collections/contents/urn:decentraland:amoy:collections-v2:" +
-          store.collection.toLowerCase() + ":0/thumbnail";
-        if (url !== thumbnail || req.method !== "GET") throw Error();
+        if (req.method !== "GET") throw fail("method");
         readsOnly.pictures++;
         return void res.writeHead(200, { "Content-Type": "image/gif" }).end(
           Buffer.from("R0lGODlhAQABAIAAAOlFRf///ywAAAAAAQABAAACAUwAOw==", "base64"));
-      } catch {
-        life.abort(Error("Unexpected local read"));
+      } catch (error) {
+        life.abort(error instanceof ReadFailure ? error : fail("body"));
         return void res.writeHead(403).end();
       }
     }

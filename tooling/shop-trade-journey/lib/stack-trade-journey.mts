@@ -105,12 +105,13 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
         steps.push(quiet);
         const login = (x: Person, w: Window): Step => ({
           name: x.name + " signs in with a fresh local wallet", actor: x.name, part: "given",
-          async run() {
-            await signIn(x, sites, 5000);
+          async run(s) {
+            await signIn(x, sites, 5000, s);
             check(w.signer.signed() && !(await inbox(x.key, sites)).length);
           },
         });
-        steps.unshift(login(c.a, a), login(c.b, b));
+        const logins = [login(c.a, a), login(c.b, b)];
+        steps.unshift(...logins);
         const report = tradeReport(id, revision, c, scenario.title, steps, evidence);
         for (const [index, step] of steps.entries()) {
           progress(index + 1);
@@ -137,7 +138,7 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
               await gate.verifyTrade();
               check(c.known.size === (id === "UC-18a" ? 3 : 1));
             }
-          });
+          }, logins.includes(step));
         }
         await a.context.close();
         await b.context.close();
@@ -154,7 +155,7 @@ export function tradeJourney(store: Store, port: number, { id, revision, api }: 
 const scope = "Simulated on local forks with disposable accounts and the Marketplace switch on. Setup issued one token to A, funded B with 1 MANA and enabled both permissions.";
 const limits = "Index publication is forced. Royalty, transfer and rental notifications are outside this run.";
 
-function tradeReport(id: TradeId, commit: string, c: Context, title: string, steps: Step[], evidence: TradeEvidence) {
+export function tradeReport(id: TradeId, commit: string, c: Context, title: string, steps: Step[], evidence: TradeEvidence) {
   const folder = join(mkdtempSync(join(tmpdir(), "shop-trades-")), "local", id);
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   console.log("Private local report in", folder);
@@ -172,8 +173,9 @@ function tradeReport(id: TradeId, commit: string, c: Context, title: string, ste
   }
   let count = 0;
   return {
+    folder,
     finish() { run.endedAt = new Date().toISOString(); save(); },
-    async record(step: Step, perform: (s: StepTools) => Promise<void>) {
+    async record(step: Step, perform: (s: StepTools) => Promise<void>, signingIn = false) {
       const { name, actor } = step;
       console.log(name);
       const row: StepRecord = { name, actor, at: Date.now(), ms: 0, permissions: 0, waits: [], notes: [scope],
@@ -183,20 +185,21 @@ function tradeReport(id: TradeId, commit: string, c: Context, title: string, ste
       const current = actor === "B" ? c.b : c.a;
       async function capture(x: Person, timeout?: number) {
         const url = new URL(x.page.url());
-        check(url.origin === c.sites && url.pathname.startsWith("/shop"));
+        check(url.origin === c.sites && (url.pathname.startsWith("/shop") ||
+          (signingIn && x === current && ["/auth/login", "/auth/quick-setup"].includes(url.pathname))));
         const file = String(++count).padStart(3, "0") + "-" + x.name + ".png";
         const png = await x.page.screenshot({ timeout, animations: "disabled", maskColor: "#292337",
           style: "iframe, input, textarea { visibility: hidden !important }",
           mask: [x.page.getByText(captureMask), x.page.locator('[aria-label^="Account: "]')] });
         writeFileSync(join(folder, file), png, { mode: 0o600, flag: "wx" });
         row.shots.push({ window: x.name, file });
+        if (signingIn || stopped) save();
       }
       const refuse = (): never => { throw Error("Unexpected payment or permission"); };
       let stopped = false;
       evidence.onStop = async () => {
         stopped = true;
         await capture(current, 1500);
-        save();
       };
       let dialog = "";
       try {

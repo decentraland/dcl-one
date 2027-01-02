@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
@@ -18,7 +19,7 @@ import { authRequest, checkCode, cleanLogin, emailIntent, emailSession, localCli
 import { browserIntent, terms } from "./stack-send.mts";
 import { endpoint, gateway, laneCertificate, polygonMana, type LocalReads, type Store } from "./stack-gateway.mts";
 import { hex, pins } from "./stack-cache.mts";
-import { Lifetime } from "./stack-life.mts";
+import { Lifetime, localFailure } from "./stack-life.mts";
 import { shownBalance } from "./stack-purchase.mts";
 import { chromium, type Page, type Request } from "playwright-core";
 import type { TestnetWallet } from "./wallet.mts";
@@ -251,12 +252,23 @@ test("each wallet page gets a local refusal only for its own Polygon MANA balanc
       postData: () => JSON.stringify(body), ...change,
     } as Request, page, sites, owner, signed);
     assert.deepEqual(ask(message(owner)), { jsonrpc: "2.0", id: 1, error: { code: -32000, message: "Unavailable locally" } });
-    assert.throws(() => ask(message(other)));
+    const rejected = (request: () => unknown, check: string) => assert.throws(request, e =>
+      localFailure(e) === "Unexpected local read (browser balance, " + check + ")");
+    rejected(() => ask(message(other)), "account");
     assert.throws(() => ask({ ...message(owner), method: "eth_sendTransaction" }));
     const wrong = message(owner);
     (wrong.params[0] as { to: Hex }).to = other;
     assert.throws(() => ask(wrong));
-    assert.throws(() => ask(message(owner), {}, false));
+    rejected(() => ask(message(owner), {}, false), "before login");
+    rejected(() => ask({ ...message(owner), id: "private text" }), "id");
+    rejected(() => ask({ ...message(owner), extra: "private text" }), "parameters");
+    rejected(() => ask(message(owner), { frame: () => ({}) }), "frame");
+    rejected(() => ask(message(owner), { redirectedFrom: () => ({}) }), "redirect");
+    rejected(() => ask(message(owner), { method: () => "GET" }), "method");
+    rejected(() => ask(message(owner), { url: () => url + "?extra" }), "path");
+    rejected(() => ask(message(owner), { postData: () => "private text" }), "body");
+    rejected(() => ask(message(owner), { postData: () => "x".repeat(2049) }), "size");
+    rejected(() => ask(message(owner), { frame: () => { throw Error("private text"); } }), "frame");
     for (const change of [{ frame: () => ({}) }, { url: () => url + "?extra" }, { method: () => "GET" },
       { url: () => otherSite.href }, { redirectedFrom: () => ({}) }]) assert.throws(() => ask(message(owner), change));
   }
@@ -274,7 +286,55 @@ test("the gateway counts an error for the buyer's balance and serves the one loc
   });
 });
 
-for (const fault of ["account", "token", "selector", "method", "signed out", "picture"]) {
+// Use the Sites helpers without its bundler. Only the unrelated JSX icons are stand-ins.
+test("cards and both trade notices request the exact thumbnail served by the gateway", async () => {
+  const library = new URL("../../../library/", import.meta.url);
+  const hooks = registerHooks({ resolve(id, context, next) {
+    if (id === "./catalyst/client" || id === "../site") return next(id + ".ts", context);
+    if (id === "../../../foundations/icons/notifications") {
+      const icons = readFileSync(new URL(id + ".tsx", context.parentURL), "utf8");
+      const source = Array.from(icons.matchAll(/export const (\w+)/g), ([, name]) => "export const " + name + "=null;").join("");
+      return { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(source) };
+    }
+    return next(id, context);
+  } });
+  try {
+    const { publicThumbnail, publicThumbnailSet } = await import(new URL("web-core/thumbnail.ts", library).href);
+    const { notificationImage } = await import(new URL("web-core/notifications/notificationsView.ts", library).href);
+    const { notificationMedia } = await import(new URL("ui/apps/sites/chrome/notification-media.ts", library).href);
+    await assert.rejects(withGateway(async (port, reads, ca) => {
+      const origin = "https://127.0.0.1:" + port;
+      Object.assign(globalThis, { window: { location: { origin } } });
+      const path = "/lambdas/collections/contents/urn:decentraland:amoy:collections-v2:" +
+        reads.store.collection.toLowerCase() + ":0/thumbnail";
+      const image = origin + path;
+      const check = async (src: string) => {
+        const url = new URL(src, origin);
+        assert.equal(url.href, image);
+        assert.match(await call(port, ca, url.pathname + url.search), /^GIF89a/);
+      };
+      assert.equal(publicThumbnailSet(path, [320, 640]), undefined);
+      await check(publicThumbnail(path, 320));
+      for (const type of ["item_sold", "bid_accepted"]) {
+        const row = notificationMedia(type, notificationImage({ type, metadata: { image } }));
+        assert.deepEqual(row, { image });
+        await check(row.image);
+      }
+      assert.equal(reads.pictures, 3);
+      const resized = new URL(publicThumbnail(image, 320));
+      assert.equal(resized.href, image + "?width=320");
+      await call(port, ca, resized.pathname + resized.search).catch(() => {});
+    }), e => localFailure(e) === "Unexpected local read (gateway picture, query)");
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+    hooks.deregister();
+  }
+});
+
+for (const [fault, check] of Object.entries({
+  account: "account", token: "token", selector: "selector", method: "RPC method", "signed out": "before login", picture: "path",
+})) {
+  const source = fault === "picture" ? "gateway picture" : "gateway balance";
   test("the gateway stops the run on a different " + fault, async () => {
     await assert.rejects(withGateway(async (port, reads, ca) => {
       const data = message(reads.store.buyer.address);
@@ -286,7 +346,7 @@ for (const fault of ["account", "token", "selector", "method", "signed out", "pi
       if (fault === "signed out") reads.signedIn = false;
       const path = fault === "picture" ? "/lambdas/collections/contents/other/thumbnail" : "/rpc/polygon";
       await call(port, ca, path, data).catch(() => {});
-    }), /Unexpected local read/);
+    }), e => localFailure(e) === "Unexpected local read (" + source + ", " + check + ")");
   });
 }
 

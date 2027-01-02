@@ -12,7 +12,7 @@ import { BUY_NEW } from "./cases-new.mts";
 import type { Context } from "./scenarios.mts";
 import type { StepTools } from "./evidence.mts";
 import { DEFAULT_RPC, PAGE_PROVIDER } from "./wallet.mts";
-import { profile, type Lifetime } from "./stack-life.mts";
+import { profile, ReadFailure, type ReadCheck, type Lifetime } from "./stack-life.mts";
 import type { Store } from "./stack-gateway.mts";
 
 export function loginOnly(account: Pick<Store["lane"]["actors"]["a"], "address" | "signMessage">) {
@@ -43,11 +43,23 @@ export function loginOnly(account: Pick<Store["lane"]["actors"]["a"], "address" 
 }
 
 export function walletBalance(req: Request, page: Page, sites: string, account: Hex, signed: boolean) {
-  const data = req.postData();
-  if (!signed || req.frame() !== page.mainFrame() || new URL(page.url()).origin !== sites || req.redirectedFrom() ||
-      req.method() !== "POST" || req.url() !== sites + "/rpc/polygon" || !data || Buffer.byteLength(data) > 2048)
-    throw Error("Unexpected local read");
-  return denyBalance(JSON.parse(data), account);
+  const fail = (check: ReadCheck) => new ReadFailure("browser balance", check);
+  if (!signed) throw fail("before login");
+  let check: ReadCheck = "frame";
+  try {
+    if (req.frame() !== page.mainFrame()) throw fail(check);
+    check = "origin";
+    if (new URL(page.url()).origin !== sites) throw fail(check);
+    if (req.redirectedFrom()) throw fail("redirect");
+    if (req.method() !== "POST") throw fail("method");
+    if (req.url() !== sites + "/rpc/polygon") throw fail("path");
+    check = "body";
+    const data = req.postData();
+    if (!data || Buffer.byteLength(data) > 2048) throw fail("size");
+    return denyBalance(JSON.parse(data), account, "browser balance");
+  } catch (error) {
+    throw error instanceof ReadFailure ? error : fail(check);
+  }
 }
 
 // Request events include redirects that routing alone does not see. An exact login candidate
@@ -161,9 +173,9 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
           await route.fulfill({ json });
           evidence.answered++;
           return;
-        } catch {
+        } catch (cause) {
           store.gate?.refuse();
-          const error = Error("Unexpected local read");
+          const error = cause instanceof ReadFailure ? cause : new ReadFailure("browser balance", "reply");
           if (life.closing) late ??= error;
           life.abort(error);
           return route.abort().catch(() => {});

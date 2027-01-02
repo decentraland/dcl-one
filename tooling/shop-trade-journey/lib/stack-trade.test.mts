@@ -1,3 +1,7 @@
+import { readFileSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { tradeReport, type TradeEvidence } from "./stack-trade-journey.mts";
+import type { Context, Step } from "./scenarios.mts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -98,4 +102,38 @@ test("a missing or different RPC and direct wallet sends fail before any connect
   } finally { globalThis.fetch = old; }
   assert.ok(denied >= 10);
   assert.equal(requests, 0);
+});
+
+test("a stop on the local sign-in page saves a masked picture and a failed step", async () => {
+  let url = sites + "/shop";
+  const evidence: TradeEvidence = { answered: 0 };
+  const page = {
+    url: () => url,
+    getByText: (match: RegExp) => match.test(contract),
+    locator: (selector: string) => selector.includes("Account: "),
+    async screenshot(options: { mask: boolean[]; style: string }) {
+      assert.deepEqual(options.mask, [true, true]);
+      assert.match(options.style, /iframe, input, textarea/);
+      return Buffer.from("masked");
+    },
+  };
+  const c = { sites, a: { name: "A", page }, b: { name: "B" } } as unknown as Context;
+  const step = { part: "given", actor: "A", name: "Sign in" } as Step;
+  const report = tradeReport("UC-18a", "fixture", c, "Offer", [step], evidence);
+  try {
+    await assert.rejects(report.record(step, async tools => {
+      await tools.shot("Before pressing Sign in");
+      url = sites + "/auth/login";
+      await evidence.onStop!();
+      for (url of [sites + "/auth/other", "https://192.0.2.1/auth/login"]) {
+        await assert.rejects(evidence.onStop!());
+      }
+    }, true), /Local trade/);
+    const [row] = JSON.parse(readFileSync(join(report.folder, "run.json"), "utf8")).steps;
+    assert.equal(row.ok, false);
+    assert.equal(row.shots.length, 2);
+    for (const shot of row.shots) assert.equal(readFileSync(join(report.folder, shot.file), "utf8"), "masked");
+  } finally {
+    rmSync(dirname(dirname(report.folder)), { recursive: true, force: true });
+  }
 });

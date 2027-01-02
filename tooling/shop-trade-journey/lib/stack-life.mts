@@ -80,8 +80,20 @@ export class Lifetime {
   }
 }
 
+const sources = ["browser balance", "gateway balance", "gateway picture"] as const;
+const checks = ["before login", "frame", "origin", "redirect", "method", "path", "query", "size", "body",
+  "id", "RPC method", "token", "selector", "account", "parameters", "reply", "host", "peer"] as const;
+export type ReadCheck = typeof checks[number];
+export class ReadFailure extends Error {
+  constructor(source: typeof sources[number], check: ReadCheck) {
+    super("Unexpected local read (" + source + ", " + check + ")");
+  }
+}
+const readFailures = new Set(sources.flatMap(source => checks.map(check => new ReadFailure(source, check).message)));
+
 export function localFailure(error: unknown) {
   // Never print page text, wallet details or a raw exception.
+  if (error instanceof ReadFailure && readFailures.has(error.message)) return error.message;
   return error instanceof Error && [
     "Local Shop response too large", "Local Shop request timed out",
     "sepolia pinned state unavailable", "amoy pinned state unavailable", "Wallet refused a request",
