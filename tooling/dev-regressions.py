@@ -2,6 +2,7 @@
 """Check mandatory inventory and explicitly provisioned external libtests."""
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -655,6 +656,15 @@ def provisioned_selection(*, auth_only=False):
     return arguments
 
 
+def run_provisioned(cases):
+    # These use separate processes and ephemeral loopback ports. The NATS
+    # reconnect can finish during the WebSocket heartbeat observation.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        checks = [pool.submit(run_external, binary, name) for binary, name in cases]
+        for check in checks:
+            check.result()
+
+
 def check_external():
     binary = external_prerequisites(os.environ)
     execute, owner = external_shard(os.environ)
@@ -670,13 +680,16 @@ def check_external():
         require(target in targets[kind], f"missing provisioned {kind} target: {target}")
         # The broad runner executes these normally; guard their presence without a second run.
         check_executable(names, targets[kind][target], f"mandatory {target} corpus/transitions")
+    cases = []
     for target, kind, name in EXTERNAL:
         require(target in targets[kind], f"missing provisioned {kind} target: {target}")
-        if execute:
-            run_external(targets[kind][target], name)
-        else:
+        cases.append((targets[kind][target], name))
+    if execute:
+        run_provisioned(cases)
+    else:
+        for binary, name in cases:
             # Every shard checks that the test is present and ignored by default.
-            external_inventory(targets[kind][target], name)
+            external_inventory(binary, name)
             print(f"provisioned Archipelago test runs in shard {owner}: {name}", flush=True)
 
 
