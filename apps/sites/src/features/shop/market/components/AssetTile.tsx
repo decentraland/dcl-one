@@ -7,7 +7,8 @@
 
 import type { ReactNode } from "react";
 
-import { ShopCard, ShopCardPrice, ShopCardStatus, ChromeLink, ShopNameCardArt } from "@dcl/one-ui";
+import PreviewCard from "../../discovery/components/PreviewCard";
+import { ShopCardPrice, ShopCardStatus, ChromeLink, ShopNameCardArt } from "@dcl/one-ui";
 import { shopPath } from "@shop/route-pages";
 import type { MyAsset } from "@shop/market/lib/api";
 import { formatMana, type ManaWei } from "@shop/model/money";
@@ -55,7 +56,8 @@ export default function AssetTile({ asset, subtitle, badges, bought = false }: {
   const isName = asset.category === "ens";
   const name = isName ? `${asset.name}.dcl.eth` : asset.name;
   return (
-    <ShopCard
+    <PreviewCard
+      item={{ ...asset, thumbnail: asset.image, gender: asset.gender ?? null }}
       variant="catalogue"
       data-testid="shop-asset-tile"
       name={name}

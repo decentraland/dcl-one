@@ -17,6 +17,10 @@ import { toCatalogItem, type CatalogItem } from "@shop/discovery/lib/catalogItem
 import { rarityCardPalette, rarityColor } from "@shop/discovery/lib/rarity";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import AssetCard, { CardCreator } from "./AssetCard";
+import { toMyAsset } from "@shop/market/lib/api";
+import { nftRow } from "../../market/fixtures";
+import AssetTile from "../../market/components/AssetTile";
+import ItemCard from "../../market/components/ItemCard";
 import CategoryFlap from "./CategoryFlap";
 
 const capability = vi.hoisted(() => ({ on: false }));
@@ -63,8 +67,8 @@ describe("3D previews on catalogue cards", () => {
     vi.stubGlobal("matchMedia", (query: string) => ({ matches: !query.includes("max-width") }));
   });
 
-  function pointAtCard() {
-    const node = screen.getByTestId("card");
+  function pointAtCard(testId = "card") {
+    const node = screen.getByTestId(testId);
     const matches = node.matches.bind(node);
     vi.spyOn(node, "matches").mockImplementation((query) => query === ":hover" || matches(query));
     return node;
@@ -89,6 +93,40 @@ describe("3D previews on catalogue cards", () => {
     expect(screen.getByTestId("card-skeleton")).toBe(loader);
     fireEvent.pointerOut(node, { pointerType: "mouse" });
     expect(screen.queryByTestId("hovered-item")).toBeNull();
+  });
+
+  it.each(["trending", "deals", "new_creations", "suggested", "related", "recently_viewed"] as const)(
+    "previews items in the %s row",
+    async (source) => {
+      card(item(), "signedOut", { source });
+      fireEvent.pointerOver(pointAtCard(), { pointerType: "mouse" });
+      expect(screen.getByTestId("card-skeleton")).toBeTruthy();
+      await screen.findByTestId("hovered-item");
+    },
+  );
+
+  it.each(["shop-item-card", "shop-asset-tile"])("previews the %s and cancels on pointer exit", async (testId) => {
+    const row = item();
+    render(
+      <ShopHarness path="*" entry="/shop/items" session="signedOut">
+        {testId === "shop-item-card" ? (
+          <ItemCard item={{ ...row, key: row.id, itemId: "1", available: 1, isOnSale: false }} />
+        ) : (
+          <AssetTile asset={toMyAsset(nftRow({ tokenId: "1", itemId: "0", name: "Dance", category: "emote" }))} />
+        )}
+      </ShopHarness>,
+    );
+    const node = pointAtCard(testId);
+    fireEvent.pointerOver(node, { pointerType: "mouse" });
+    await screen.findByTestId("hovered-item");
+    fireEvent.pointerOut(node, { pointerType: "mouse" });
+    expect(screen.queryByTestId("hovered-item")).toBeNull();
+  });
+
+  it("skips the loader when a wearable has no preview URN or item ID", () => {
+    card(item({ urn: undefined, itemId: null }));
+    fireEvent.pointerOver(pointAtCard(), { pointerType: "mouse" });
+    expect(screen.queryByTestId("card-skeleton")).toBeNull();
   });
 
   it("skips the loader and preview on devices without WebGL", () => {
