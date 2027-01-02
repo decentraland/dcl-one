@@ -247,6 +247,26 @@ for (const id of Object.keys(tradeCases) as TradeId[]) test(id + " reports a per
   }
 });
 
+test("the report names A and B by what each does in the case", async () => {
+  const page = { url: () => sites + "/shop", getByText() {}, locator: () => ({}), screenshot: async () => Buffer.from("masked") };
+  const c = { sites, a: { name: "A", page }, b: { name: "B", page: { url: () => "about:blank" } } } as unknown as Context;
+  const step = { part: "when", actor: "A", name: "Act" } as Step;
+  const expected: Record<TradeId, [string, string]> = {
+    "UC-07b": ["buyer", "other account"], "UC-11b": ["seller", "buyer"], "UC-13a": ["buyer", "seller"], "UC-14a": ["seller", "buyer"], "UC-15a": ["seller", "buyer"],
+    "UC-16a": ["buyer", "seller"], "UC-17a": ["seller", "buyer"], "UC-18a": ["seller", "buyer"], "UC-20a": ["sender", "receiver"], "UC-21a": ["holder", "other account"],
+  };
+  for (const id of Object.keys(tradeCases) as TradeId[]) {
+    const report = tradeReport(id, "fixture", c, "Case", [step], { answered: 0, ethereum: 0 });
+    try {
+      await report.record(step, async () => {});
+      const { windows } = JSON.parse(readFileSync(join(report.folder, "run.json"), "utf8"));
+      assert.deepEqual(windows.map((w: { role: string }) => w.role), expected[id], id);
+    } finally {
+      rmSync(dirname(dirname(report.folder)), { recursive: true, force: true });
+    }
+  }
+});
+
 for (const fault of ["slow", "read refused", "aborted", "stop during picture", "wrong origin", "still on login", "last picture"]) {
   test("sign-in pictures with " + fault, async () => {
     const evidence: TradeEvidence = { answered: 0, ethereum: 0 };

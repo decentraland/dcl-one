@@ -307,7 +307,8 @@ for (const mode of ["SIGINT", "SIGTERM", "SIGHUP", "crash", "startup"]) test(mod
 
 test("the launcher prints only fixed local refusals and keeps raw errors private", async () => {
   const { localFailure } = await import("./stack-life.mts");
-  for (const reason of ["Unexpected local request", "Local trade request refused"]) {
+  for (const reason of ["Unexpected local request", "Local trade request refused", "Write to the local Ethereum fork", "Write to the local Amoy fork",
+    "Write during a search", "Wallet request during a search"]) {
     assert.equal(localFailure(Error(reason)), reason);
     assert.equal(localFailure(Error(reason + " with details")), "check failed");
     assert.equal(localFailure(reason), "check failed");

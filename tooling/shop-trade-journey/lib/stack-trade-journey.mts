@@ -170,6 +170,11 @@ function actNote(id: TradeId) {
   if (!permitted) return "The local relay paid for one mined permission. Then the Shop stored one signed trade, open after forced index publication. No MANA or token moved.";
   return "The local relay paid for one mined cancellation of the first trade. The second one, for 1.5 MANA, was open after forced index publication.";
 }
+// What the report calls the person that the plan names as the seller, and the other one. Only a stored trade has a seller.
+const roles: Record<typeof tradeCases[TradeId]["end"], [string, string]> = {
+  open: ["seller", "buyer"], sold: ["seller", "buyer"], cancelled: ["seller", "buyer"],
+  given: ["sender", "receiver"], bought: ["other account", "buyer"], revoked: ["holder", "other account"],
+};
 function scopeOf(id: TradeId) {
   const { seller, buyer, permitted, end } = tradeCases[id];
   if (end === "bought") return "Simulated on local forks with disposable accounts and the Marketplace switch on. Setup made two items, " +
@@ -189,7 +194,7 @@ export function tradeReport(id: TradeId, commit: string, c: Context, title: stri
     uc: id, title, scenario: id, site: "local", commit, note: scope + " " + limits,
     planned: steps.map(({ name, part }) => ({ name, part })), steps: [],
     startedAt: new Date().toISOString(), endedAt: null,
-    windows: [c.a, c.b].map(x => ({ name: x.name, role: x === c[tradeCases[id].seller] ? tradeCases[id].end === "given" ? "sender" : "seller" : tradeCases[id].end === "given" ? "receiver" : "buyer", address: "" })),
+    windows: [c.a, c.b].map(x => ({ name: x.name, role: roles[tradeCases[id].end][x === c[tradeCases[id].seller] ? 0 : 1], address: "" })),
   };
   function save() {
     run.note = scope + " " + limits + " Polygon MANA balance reads answered locally with an error ×" + evidence.answered +
