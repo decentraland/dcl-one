@@ -141,6 +141,10 @@ class Pages {
     // An exact amount is used up by the payment that follows.
     this.#at[x].allows[what] = !exactly;
   }
+  /** One who can't spare the transaction that takes a partial permission away. */
+  notPartly(x: Who, what: Allowed) {
+    if (this.#at[x].allows[what] === "partly") throw new Waits(`${x} only partly lets ${CALLED[what]}`);
+  }
   /** Every permission it has besides those three is turned off first. */
   noOthers(x: Who) {
     for (let n = 1; n <= (this.#at[x].others ?? 0); n++) this.send("setup", x, `Turns off another permission it has (${n})`, "disallow");
@@ -488,6 +492,7 @@ export const SENDS: Record<string, (p: Pages) => void> = {
   "UC-28e": emailRentsOut,
   "UC-31c": p => p.send("use case", "email account", "Transfers the purchased LAND to B", "transfer a LAND"),
   "UC-27d": p => {
+    p.notPartly("B", "market");
     p.given("B", "market", true);
     p.offersOnly("B");
     p.send("use case", "email account", "Authorizes LAND sales if needed", "allow items");

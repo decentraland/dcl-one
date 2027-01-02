@@ -1,5 +1,6 @@
 // What the tests do on chain by themselves, from a wallet and with no page: the state a use case starts from when it sends
 // for real, and the tidying after it.
+import { setTimeout as sleep } from "node:timers/promises";
 import { decodeFunctionData, encodeFunctionData, erc20Abi, erc721Abi, maxUint256, parseAbi, parseEventLogs, type Hex } from "viem";
 import { allSent } from "./actor.mts";
 import { CALLS, contractName, COUPON_CALLS } from "./asked.mts";
@@ -235,13 +236,13 @@ async function callsMade(c: Context, note: (text: string) => void) {
   }
   const made = await Promise.all([...hashes].map(async ([hash, timeout]) => {
     try {
-      const { status } = await c.chain.waitForTransactionReceipt({ hash, timeout: LATE_MS });
+      const { status, blockNumber } = await c.chain.waitForTransactionReceipt({ hash, timeout: LATE_MS });
       if (status !== "success") {
         if (timeout) note("The transaction named in the relay’s 504 reverted");
         return [];
       }
       const tx = await c.chain.getTransaction({ hash });
-      return [{ to: tx.to?.toLowerCase(), input: innerCall(tx.input), timeout }];
+      return [{ to: tx.to?.toLowerCase(), input: innerCall(tx.input), timeout, blockNumber }];
     } catch {
       if (timeout) note("The outcome of the transaction named in the relay’s 504 is still unknown");
       return [];
@@ -297,6 +298,16 @@ export function oneStoreCancellation(x: Person, reprice?: Reprice) {
   };
 }
 
+/** How many of `x`'s rental listings of a LAND have ended, at block `since` or a later one while a node answers with it. */
+async function endedAt(c: Context, x: Person, args: readonly [Hex, bigint], since: bigint): Promise<bigint> {
+  const read = (at: { blockNumber?: bigint } = {}) => c.chain.readContract({ address: SEPOLIA_RENTALS, abi: COUNTS, functionName: "getAssetIndex", args: [...args, x.address], ...at });
+  for (const until = Date.now() + LATE_MS; since && Date.now() < until; await sleep(1_000)) {
+    const blockNumber = await c.chain.getBlockNumber({ cacheTime: 0 }).catch(() => 0n);
+    const count = blockNumber >= since ? await read({ blockNumber }).catch(() => undefined) : undefined;
+    if (count !== undefined) return BigInt(count);
+  }
+  return BigInt(await read());
+}
 /** Cancels each listing, offer and discount that `x` signed in the run and that nobody took or cancelled in it, whether or not the
  * Shop has it. A listing of a token that moved is no longer shown, and would be good again if the token came back. `left`:
  * the ones it couldn't cancel. */
@@ -353,13 +364,14 @@ export async function cancelLeftOpen(c: Context, x: Person, note: (text: string)
   // Every rental listing of a LAND ends as its count grows, which a rental or a removal does too. One signed for the next
   // count opens then: each is looked at in turn, and a node that is behind doesn't hide what was just taken down.
   // One that was sent and not mined yet may be renting it: it is waited for first.
-  if (x.wallet.rentals.length) await callsMade(c, note);
+  const mined = x.wallet.rentals.length ? await callsMade(c, note) : [];
+  const since = mined.reduce((last, { blockNumber = 0n }) => (blockNumber > last ? blockNumber : last), 0n);
   const ended = new Map<string, bigint>();
   for (const r of [...x.wallet.rentals].sort((one, other) => Number(BigInt(one.index) - BigInt(other.index)))) {
     const land = `${r.contract}:${r.tokenId}`;
     try {
       const args = [r.contract, BigInt(r.tokenId)] as const;
-      const [read, known] = [BigInt(await c.chain.readContract({ address: SEPOLIA_RENTALS, abi: COUNTS, functionName: "getAssetIndex", args: [...args, x.address] })), ended.get(land) ?? 0n];
+      const [read, known] = [await endedAt(c, x, args, since), ended.get(land) ?? 0n];
       const count = read > known ? read : known;
       if (count > BigInt(r.index)) continue;
       if (count < BigInt(r.index)) throw new Error(`it opens when the count of its LAND, now ${count}, gets to ${r.index}`);

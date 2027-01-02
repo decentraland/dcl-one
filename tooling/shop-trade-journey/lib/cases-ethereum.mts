@@ -829,7 +829,14 @@ const RENT = variants("UC-29", "Rent a LAND", [
       let land!: Token;
       const day = DAY_AND_WEEK![0]!;
       return [
-        ownsLand(c, c.b, (t) => (land = t)),
+        {
+          ...ownsLand(c, c.b, (t) => (land = t)),
+          async run(s) {
+            // Shown as B's, a LAND that A's account really owns can't be rented by it.
+            if (!await c.chain.readContract({ address: SEPOLIA_LAND, abi: erc721Abi, functionName: "balanceOf", args: [c.b.address] })) throw new Waiting("B needs a LAND of its own");
+            return ownsLand(c, c.b, (t) => (land = t)).run(s);
+          },
+        },
         ...isRentedOut(c, c.b, () => land, DAY_AND_WEEK!),
         seesFunds(c, c.a, "5", SEPOLIA),
         {
