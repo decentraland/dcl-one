@@ -9,7 +9,10 @@ const held = (release: number | null) => (
 )
 
 describe('ShopHeldCredits', () => {
-  afterEach(() => vi.useRealTimers())
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
 
   it('should start at the current time when a reservation gains a release date', () => {
     vi.useFakeTimers()
@@ -33,6 +36,26 @@ describe('ShopHeldCredits', () => {
     fireEvent.keyDown(trigger, { key: 'Escape' })
     expect(screen.queryByRole('tooltip')).toBeNull()
     expect(trigger).toHaveFocus()
+  })
+
+  it.each([
+    [-85, '101px'],
+    [547, '0px']
+  ])('should keep the help on the screen when it opens at %i px', (left, moved) => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left } as DOMRect)
+    render(held(null))
+    fireEvent.focus(screen.getByRole('button'))
+    expect(screen.getByRole('tooltip').style.translate).toBe(moved)
+  })
+
+  it('should not say that nothing is needed when the wallet owes credits too', () => {
+    render(
+      <ShopHeldCredits credits={12} purchaseCount={1} releasesAtSeconds={null} owing>
+        12
+      </ShopHeldCredits>
+    )
+    fireEvent.focus(screen.getByRole('button'))
+    expect(screen.getByRole('tooltip')).not.toHaveTextContent('nothing you need to do')
   })
 })
 

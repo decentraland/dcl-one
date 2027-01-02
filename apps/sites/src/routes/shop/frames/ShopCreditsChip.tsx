@@ -45,7 +45,7 @@ function Held() {
   return (
     <>
       <OwedCredits credits={data?.owedCredits} />
-      <HeldCredits held={useHeldCredits(account)} />
+      <HeldCredits held={useHeldCredits(account)} owing={!!data?.owedCredits} />
     </>
   );
 }

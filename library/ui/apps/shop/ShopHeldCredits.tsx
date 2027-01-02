@@ -15,6 +15,8 @@ type ShopHeldCreditsProps = {
   credits: number
   purchaseCount: number
   releasesAtSeconds: number | null
+  /** The wallet owes credits too, so there is something it has to do. */
+  owing?: boolean
   now?: number
   children: ReactNode
 }
@@ -22,6 +24,11 @@ type ShopHeldCreditsProps = {
 function formatRemaining(seconds: number): string {
   const safe = Math.max(0, seconds)
   return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, '0')}`
+}
+
+/** Moves the note in from the screen's left edge, wherever its chip stands. */
+function keepOnScreen(note: HTMLElement | null) {
+  if (note) note.style.translate = `${Math.max(0, 16 - note.getBoundingClientRect().left)}px`
 }
 
 function CreditsNote({ label, children, note, testId }: CreditsNoteProps) {
@@ -58,7 +65,7 @@ function CreditsNote({ label, children, note, testId }: CreditsNoteProps) {
         {children} <span>{label}</span>
       </button>
       {open ? (
-        <div className={styles.panel} id={panelId} role="tooltip">
+        <div className={styles.panel} id={panelId} role="tooltip" ref={keepOnScreen}>
           {note}
         </div>
       ) : null}
@@ -70,6 +77,7 @@ export function ShopHeldCredits({
   credits,
   purchaseCount,
   releasesAtSeconds: releasesAt,
+  owing = false,
   now: fixedNow,
   children
 }: ShopHeldCreditsProps) {
@@ -110,7 +118,9 @@ export function ShopHeldCredits({
               </span>
             )}
           </p>
-          <p className={styles.caveat}>Nothing is lost and there is nothing you need to do.</p>
+          {owing ? null : (
+            <p className={styles.caveat}>Nothing is lost and there is nothing you need to do.</p>
+          )}
         </>
       }
     >

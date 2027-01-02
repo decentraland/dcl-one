@@ -20702,11 +20702,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopHeldCredits.module.css",
-      "sha256": "c5be979f2e1fe66c54c7d544a12d676dc4b765d4980a909564790c57123176fe"
+      "sha256": "873bf2593193d0e60d58b875a8b6f998d9d9bf6794816fb006f285510b3f843e"
     },
     {
       "path": "library/ui/apps/shop/ShopHeldCredits.tsx",
-      "sha256": "987a1b17776332971dc8983fbf383f1a4009991cd5e8989ceda0a3321fef7520"
+      "sha256": "e70b59f2cc7bcb3db0d40e1b37519ce2ce28715da2fad9aa3d78b5ba5e790ea3"
     },
     {
       "path": "library/ui/apps/shop/ShopIndexNotice.module.css",

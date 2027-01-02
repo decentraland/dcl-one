@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { SitesLocaleContext } from "@dcl/one-ui";
@@ -30,6 +30,15 @@ describe("ShopHeldCredits", () => {
     render(<ShopHeldCredits />);
     expect(screen.getByRole("button", { name: /6.*on hold/ })).toBeVisible();
     expect(screen.getByRole("button", { name: /15.*owed/ })).toBeVisible();
+  });
+
+  it.each([[15, false], [undefined, true]])("should say nothing is needed only when nothing is owed (%s)", (owedCredits, said) => {
+    held.mockReturnValue({ credits: 6, releasesAtSeconds: null, purchases: [{}] });
+    balance.mockReturnValue({ data: { credits: 0, owedCredits } });
+    render(<ShopHeldCredits />);
+    fireEvent.focus(screen.getByRole("button", { name: /6.*on hold/ }));
+    const help = screen.getByRole("tooltip").textContent;
+    expect(help?.includes("nothing you need to do")).toBe(said);
   });
 
   it("should show nothing when nothing is held or owed", () => {
