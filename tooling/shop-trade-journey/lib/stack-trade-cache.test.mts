@@ -4,12 +4,12 @@ import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
 import { test } from "node:test";
 import { polygonAmoy } from "viem/chains";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_RPC } from "./wallet.mts";
 import { digest, header, pins, hex, type Read } from "./stack-cache.mts";
-import { checkTradeRuntime, tradeReads, tradeEndpoint, tradeExtension } from "./stack-trade-cache.mts";
+import { checkTradeRuntime, proveTolerance, refusedTolerance, toleranceProblem, toleranceReads, tradeReads, tradeEndpoint, tradeExtension } from "./stack-trade-cache.mts";
 
 test("the trade supplement accepts only its exact contract reads at the Amoy pin", async () => {
   const rows = tradeReads();
@@ -212,4 +212,63 @@ for (const slots of [false, true]) test("trade cache failures never print provid
   const added = JSON.parse(readFileSync(file, "utf8")).rows;
   assert.deepEqual(added.slice(0, rows.length), rows);
   assert.deepEqual(added.slice(rows.length).map(([row]: [Read]) => row), tradeReads(slots));
+});
+
+test("the price tolerance is one read of the marketplace's own slot, asked once and added to the saved rows", t => {
+  const [market] = tradeReads()[0].params;
+  assert.deepEqual(toleranceReads(), [{ method: "eth_getStorageAt", params: [market, "0xf", hex(pins.amoy.block)] }]);
+  const dir = mkdtempSync(join(tmpdir(), "tolerance-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "amoy.json"), runner = join(dir, "controlled.mjs"), count = join(dir, "count");
+  const block = { hash: pins.amoy.hash, number: hex(pins.amoy.block), timestamp: "0x64" };
+  const rows: [Read, unknown][] = [[{ method: "eth_chainId", params: [] }, hex(80002)], [header("amoy"), block]];
+  const save = (x: unknown[]) => JSON.stringify({ rows: x, checksum: digest(JSON.stringify(x)) });
+  const word = (n: number) => "0x" + n.toString(16).padStart(64, "0");
+  function run(value: string, before = save(rows), list = toleranceReads(), proves = true) {
+    writeFileSync(file, before);
+    writeFileSync(count, "");
+    // The fork is replaced here. It gets the new value while the saved file is still the old one.
+    writeFileSync(runner, `
+      import { appendFileSync, readFileSync } from "node:fs";
+      import { registerHooks } from "node:module";
+      globalThis.proof = async (folder, row) => {
+        if (readFileSync(${JSON.stringify(file)}, "utf8") !== ${JSON.stringify(before)} || JSON.stringify(row) !== ${JSON.stringify(JSON.stringify([toleranceReads()[0], value]))} || !${proves}) throw Error();
+        appendFileSync(${JSON.stringify(count)}, "p");
+      };
+      registerHooks({ load: (url, context, next) => url.endsWith("/stack-forks.mts")
+        ? { format: "module", shortCircuit: true, source: "export const proveUnsaved = globalThis.proof;" } : next(url, context) });
+      globalThis.fetch = async (_, { body }) => {
+        const { id, method } = JSON.parse(body);
+        appendFileSync(${JSON.stringify(count)}, "x");
+        return Response.json({ jsonrpc: "2.0", id, result: method === "eth_chainId" ? "${hex(80002)}" : method === "eth_getStorageAt" ? "${value}" : ${JSON.stringify(block)} });
+      };
+      await import(${JSON.stringify(new URL("../prepare-cache.mts", import.meta.url).href)});
+    `);
+    const child = spawnSync(process.execPath, [runner, "amoy", dir, "--trade-tolerance"], { env: {}, input: DEFAULT_RPC[80002] + "\n" + JSON.stringify(list), encoding: "utf8", timeout: 5000 });
+    if (child.stderr) assert.equal(readFileSync(file, "utf8"), before);
+    return [child.status, child.stderr.trim().replace("Cache preparation failed at ", ""), readFileSync(count, "utf8"), existsSync(join(dir, refusedTolerance))];
+  }
+  assert.deepEqual(run(word(100)), [0, "", "xxxp", false]);
+  const added = JSON.parse(readFileSync(file, "utf8")).rows;
+  assert.deepEqual(added, [...rows, [toleranceReads()[0], word(100)]]);
+  assert.deepEqual(run(word(1), save(added)), [1, "saved cache", "", false]);
+  assert.deepEqual(run(word(1), undefined, [...toleranceReads(), ...toleranceReads()]), [1, "read list", "", false]);
+  assert.deepEqual(run(word(101)), [1, "contracts (the tolerance is above the block's time)", "xxx", true]);
+  assert.deepEqual(run(word(1)), [1, "earlier refused answers", "", true]);
+  rmSync(join(dir, refusedTolerance));
+  assert.deepEqual(run(word(1), undefined, undefined, false), [1, "the value on the fork", "xxx", true]);
+  assert.match(toleranceProblem(rows) ?? "", /incomplete/);
+});
+
+test("setup stops unless the deployed code reads the saved tolerance", async () => {
+  const word = (n: bigint) => "0x" + n.toString(16).padStart(64, "0"), asked: string[] = [];
+  const prove = (slot: unknown, told: unknown) => proveTolerance(async (method, params) => {
+    asked.push(method + JSON.stringify(params));
+    return method === "eth_call" ? told : slot;
+  });
+  await prove("0xe10", word(3600n));
+  const [market] = tradeReads()[0].params;
+  assert.deepEqual(asked, ["eth_getStorageAt" + JSON.stringify([market, "0xf", "latest"]), "eth_call" + JSON.stringify([{ to: market, data: "0x79fc633f" }, "latest"])]);
+  for (const [slot, told] of [[word(1n), word(2n)], [word(1n), "0x"], [word(1n), "0x1"], [null, word(0n)], [word(0n), word(0n) + "00"]])
+    await assert.rejects(prove(slot, told), /Unexpected price tolerance/);
 });

@@ -181,6 +181,24 @@ test("the cart fixture has two items, no copy, and only its buyer's permission f
   assert.deepEqual([names(plan.transactions[0].data), names(cart.transactions[0].data)], [[true, false], [true, true]]);
 });
 
+test("the creator's fixture is A's own collection, which nobody may sell and nobody holds a copy of", async () => {
+  const { creatorNames } = await import("./stack-store.mts");
+  const { KEPT, NEVER } = await import("./creator.mts");
+  const a = actor(6), b = actor(7), holders = { seller: a, buyer: b, permitted: false, trades: 1, sells: true } as const;
+  const own = recipe(a, actor(2), actor(5), holders);
+  assert.equal(own.transactions.length, 3);
+  // It is created and approved like every other one, by the same roles. A itself sends nothing.
+  assert.deepEqual(own.transactions.map(x => [x.from, x.to]), plan.transactions.slice(0, 3).map(x => [x.from, x.to]));
+  assert.deepEqual(own.clear, []);
+  assert.equal(own.collection, item(a, 1, true).collection);
+  // The case finds both by these names.
+  assert.deepEqual([creatorNames.collection, creatorNames.item], [KEPT, NEVER]);
+  const has = (data: string, name: string) => data.includes(Buffer.from(name).toString("hex"));
+  assert.ok(has(own.transactions[0].data, KEPT) && has(own.transactions[0].data, "1:w:" + NEVER + ":") && !has(own.transactions[0].data, "Store 1"));
+  for (const [creator, bad] of [[actor(1), holders], [a, { ...holders, buyer: a }], [a, { ...holders, sells: false }]] as const)
+    assert.throws(() => recipe(creator, actor(2), actor(5), bad), /Duplicate/);
+});
+
 test("the turn-off fixture gives its holder's three permissions, and nobody else's", async () => {
   const { AMOY_MANA } = await import("./contracts.mts");
   const { AMOY } = await import("./places.mts");

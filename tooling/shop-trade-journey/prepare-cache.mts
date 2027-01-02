@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { tradeEndpoint, tradeExtension, tradeReads } from "./lib/stack-trade-cache.mts";
+import { refusedTolerance, toleranceProblem, toleranceReads, tradeEndpoint, tradeExtension, tradeReads } from "./lib/stack-trade-cache.mts";
 import { creditSlotReads, creditSlotsProblem, creditsProblem, creditsReads, refusedCredits } from "./lib/stack-credits.mts";
 import { refusedSettings, settingsEndpoint, settingsProblem, settingsReads } from "./lib/stack-settings.mts";
 import { isDeepStrictEqual } from "node:util";
@@ -19,9 +19,11 @@ async function prepare() {
   // Each of these adds one fixed list to a saved cache, once.
   const once = net === "sepolia" && process.argv[4] === "--settings" ? { list: settingsReads(), problem: settingsProblem, refused: refusedSettings }
     : net === "amoy" && process.argv[4] === "--credits-code" ? { list: creditsReads(), problem: creditsProblem, refused: refusedCredits }
-    : net === "amoy" && process.argv[4] === "--credits-slots" ? { list: creditSlotReads(), problem: creditSlotsProblem, refused: refusedCredits } : undefined;
+    : net === "amoy" && process.argv[4] === "--credits-slots" ? { list: creditSlotReads(), problem: creditSlotsProblem, refused: refusedCredits }
+    : net === "amoy" && process.argv[4] === "--trade-tolerance" ? { list: toleranceReads(), problem: toleranceProblem, refused: refusedTolerance,
+      prove: async (row: [Read, unknown]) => (await import("./lib/stack-forks.mts")).proveUnsaved(cacheFolder(path!), row) } : undefined;
   if ((net !== "amoy" && net !== "sepolia") || !path || process.argv.length !== (trades || once ? 5 : 4) || process.execArgv.length ||
-      Object.keys(process.env).some(k => k !== "__CF_USER_TEXT_ENCODING") || process.stdin.isTTY) throw Error();
+      Object.keys(process.env).some(k => k !== "__CF_USER_TEXT_ENCODING" && !(k === "PATH" && once && "prove" in once)) || process.stdin.isTTY) throw Error();
   const stage = (step: string) => { if (trades || once) failure = "Cache preparation failed at " + step; };
   stage("cache directory");
   const folder = cacheFolder(path);
@@ -152,6 +154,11 @@ async function prepare() {
     const problem = once.problem(rows);
     stage("contracts (" + problem + ")");
     if (problem) throw Error();
+    if ("prove" in once && once.prove) {
+      // The fork takes the value from memory. Nothing is saved until the deployed code reads the same one.
+      stage("the value on the fork");
+      await once.prove(rows[2]!);
+    }
     stage("cache recheck (cache changed)");
     if (source !== readFileSync(join(folder, net + ".json"), "utf8")) throw Error();
     rows = [...previous, ...rows.slice(2)];

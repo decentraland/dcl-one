@@ -23,6 +23,44 @@ const fixtureConstants = [
   "0x000f3df6d732807ef1319fb7b8bb8522d0beac02",
 ];
 
+// What the local cases say in public, one exact text for one file: public contracts, storage slots and events, and code that only
+// looks like a signature's value.
+const publicTexts: Record<string, string[]> = {
+  "lib/stack-credits.mts": [
+    '"0x7ad72b9f944ea9793cf4055d88f81138cc2c63a0"',
+    '"0xad2542b52072559863dcfcfd3d04c7f9c27b74598e3da125624e54a9eb871aa"',
+    '"0x5c19454b44b4df0b8b565696e7bc2c96f9fbb886957b8f894cbcf2354dde490f"',
+    '"0x6c951072980beb250efda65b7613c760c49581fe6961776af0a4bf2d9bf12638"',
+    '"0x5e98eefe832b6359c94d8da5ab8ba534f65978761e34b6167f04f0ad43cbb5b8"',
+    '"0xf5fea78853e2d309fc38f20d53b1f4fee28634d642a673c3bf77beb7816f694a"',
+    '"0x4bb366f04576df20f62f14c6ee24fc33ef1fb2eacf45957e90183d646c5b2b9e"',
+    "{ id: string; signature: Hex }",
+  ],
+  "lib/stack-credits.test.mts": [
+    '"0x0000000000000000000000000000000000000000"',
+    '"0xb65fd692d15c30c3adcacdd5ccf80e1facecfc7c"',
+    '"0xe36abc9ec616c83caaa386541380829106149d68"',
+    '"0x84c682b1b862859730446bca5b853a5693aefc84"',
+    '"0xc9a9c416fbfd424d09e3f905142799abb10c2fa7"',
+    '"0x5e359ebd4cc379f46020fac720261dc9c1d80404"',
+    '"0xa68d6ae15d7c3b8ca4d13dbccb4762b825753f5bbafab66b88d893af0c1b7179"',
+    '"0xbf0c0494baf6ed7e1481b0ec6d3ed75f70442f3ac8d509e54e80251640471373"',
+    'customExternalCallSignature: "0x",',
+    "const signature = await (change.by ?? signer).signMessage(",
+  ],
+  "lib/stack-cases.test.mts": [
+    '"0xb65fd692d15c30c3adcacdd5ccf80e1facecfc7c"',
+    '"0xa68d6ae15d7c3b8ca4d13dbccb4762b825753f5bbafab66b88d893af0c1b7179"',
+    '"0xbf0c0494baf6ed7e1481b0ec6d3ed75f70442f3ac8d509e54e80251640471373"',
+    'customExternalCallSignature: "0x",',
+    "signature: await desk.signMessage(",
+  ],
+  "lib/stack-run.test.mts": ['"0xb65fd692d15c30c3adcacdd5ccf80e1facecfc7c"'],
+  "lib/stack-creator.mts": ["const post = (signature: Hex) =>", "checkPost(signature: Hex, input: unknown)"],
+  "lib/stack-creator.test.mts": ["const signature = await a.signTypedData(", "x.signature = zeroHash;"],
+  "lib/stack-trade-slots.test.mts": ["signature = word(9),"],
+};
+
 function refuse(file: string, line?: number): never {
   const hidden = /[\x00-\x1f]/.test(file) || file.includes(hostname()) || patterns.some(re => re.test(file));
   console.error("Review", hidden ? "a sensitive filename" : file, line ? "added line " + line : "");
@@ -42,6 +80,9 @@ function check(file: string, lines: string[]) {
       for (const hash of Object.values(anchors).flatMap(Object.values)) value = value.replace(hash, "");
     if (["lib/stack-store.mts", "uc-01h-reads.mts", "scan-stack.mts"].some(path => file === "tooling/shop-trade-journey/" + path))
       for (const id of fixtureConstants) value = value.replace('"' + id + '"', "");
+    for (const [name, texts] of Object.entries(publicTexts))
+      if (file === "tooling/shop-trade-journey/" + name || file === "tooling/shop-trade-journey/scan-stack.mts")
+        for (const text of texts) value = value.replaceAll(text, "");
     if (sensitive(value)) refuse(file, i);
   }
 }

@@ -1,6 +1,6 @@
 import { creditSlotReads, creditsReads } from "./lib/stack-credits.mts";
 import { settingsReads } from "./lib/stack-settings.mts";
-import { tradeReads } from "./lib/stack-trade-cache.mts";
+import { toleranceReads, tradeReads } from "./lib/stack-trade-cache.mts";
 import { readFileSync } from "node:fs";
 import { concat, keccak256, pad, toFunctionSelector, toHex, zeroAddress } from "viem";
 import { AMOY_COLLECTION_FACTORY, AMOY_COLLECTION_MANAGER, AMOY_MANA, SEPOLIA_MANA } from "./lib/contracts.mts";
@@ -77,7 +77,8 @@ if (import.meta.main) {
   const trades = slots || process.argv[3] === "--trades";
   const settings = process.argv[3] === "--settings";
   const credits = process.argv[3] === "--credits-code", creditSlots = process.argv[3] === "--credits-slots";
-  if ((trades || credits || creditSlots) && net !== "amoy") throw Error("Amoy only");
+  const tolerance = process.argv[3] === "--trade-tolerance";
+  if ((trades || credits || creditSlots || tolerance) && net !== "amoy") throw Error("Amoy only");
   if (settings && net !== "sepolia") throw Error("Sepolia only");
-  console.log(JSON.stringify(settings ? settingsReads() : credits ? creditsReads() : creditSlots ? creditSlotReads() : trades ? tradeReads(slots) : readsFor(net, purchase || process.argv[3] === "--relay", purchase)));
+  console.log(JSON.stringify(settings ? settingsReads() : credits ? creditsReads() : creditSlots ? creditSlotReads() : tolerance ? toleranceReads() : trades ? tradeReads(slots) : readsFor(net, purchase || process.argv[3] === "--relay", purchase)));
 }

@@ -11,18 +11,29 @@ import { buildEnvironment, cleanRevision, fingerprint, verifyBuilds } from "../b
 import { anchors, checked, hex } from "./stack-cache.mts";
 import { loginOnly } from "./stack-browser.mts";
 import { CallReverted } from "./stack-forks.mts";
+import { sellsItem, tradeCases, type TradeId } from "./stack-plan.mts";
 import { endpoint, flagsFixture, flagsSource, requireFlags } from "./stack-gateway.mts";
 import { contained, Lifetime, profile } from "./stack-life.mts";
 import { SEPOLIA_MANA } from "./contracts.mts";
 import { fixtureReads, beaconRoots, word } from "./stack-store.mts";
 
 test("the launcher refuses missing or altered local flags before starting Sites", () => {
-  for (const value of [undefined, "", flagsSource.slice(0, -1), flagsSource.replace("true", "false"), flagsSource + "x"])
-    assert.throws(() => requireFlags({ FEATURE_FLAGS_URL: value }));
-  requireFlags({ FEATURE_FLAGS_URL: flagsSource });
+  for (const store of [false, true]) {
+    const source = flagsSource(store);
+    for (const value of [undefined, "", source.slice(0, -1), source.replace("true", "false"), source + "x", flagsSource(!store)])
+      assert.throws(() => requireFlags({ FEATURE_FLAGS_URL: value }, store));
+    requireFlags({ FEATURE_FLAGS_URL: source }, store);
+  }
 });
 
-test("Sites reads the gateway flags in its network sandbox", { skip: process.platform !== "darwin" }, () => {
+test("only a case with a creator opens My Store, and every other one keeps its switches", () => {
+  const before = { flags: { "dapps-shop-marketplace-features": true }, variants: {} };
+  assert.deepEqual(flagsFixture(), before);
+  for (const id of Object.keys(tradeCases) as TradeId[])
+    assert.deepEqual(flagsFixture(sellsItem(id)), id === "UC-22a" ? { ...before, flags: { ...before.flags, "dapps-shop-my-store": true } } : before);
+});
+
+for (const store of [false, true]) test("Sites reads the gateway flags in its network sandbox" + (store ? ", with My Store" : ""), { skip: process.platform !== "darwin" }, () => {
   // Resolve the Sites aliases for this source-only test. Use the actual loader and native fetch.
   const source = `
     import { registerHooks } from "node:module";
@@ -41,8 +52,8 @@ test("Sites reads the gateway flags in its network sandbox", { skip: process.pla
       console.log(JSON.stringify(flags));
     }`;
   const out = execFileSync("/usr/bin/sandbox-exec", ["-p", profile(), process.execPath, "--input-type=module", "-e", source],
-    { cwd: new URL("../../../", import.meta.url), env: { FEATURE_FLAGS_URL: flagsSource }, timeout: 5000 });
-  assert.deepEqual(out.toString().trim().split("\n").map(row => JSON.parse(row)), [flagsFixture, flagsFixture]);
+    { cwd: new URL("../../../", import.meta.url), env: { FEATURE_FLAGS_URL: flagsSource(store) }, timeout: 5000 });
+  assert.deepEqual(out.toString().trim().split("\n").map(row => JSON.parse(row)), [flagsFixture(store), flagsFixture(store)]);
 });
 
 test("the local build ignores inherited Vite settings and refuses ignored environment files", t => {

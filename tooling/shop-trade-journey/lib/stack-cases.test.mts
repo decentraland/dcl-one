@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import assert from "node:assert/strict";
-import { decodeFunctionData, encodeFunctionData, hashTypedData, keccak256, maxUint256, pad, parseAbi, parseTransaction, toEventSelector, toFunctionSelector, toHex, type Hex } from "viem";
+import { decodeFunctionData, encodeAbiParameters, encodeFunctionData, getAddress, hashTypedData, keccak256, maxUint256, pad, parseAbi, parseAbiParameters, parseTransaction, toEventSelector, toFunctionSelector, toHex, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { envelope, exactCall, one, relayData } from "./amoy-intent.mts";
 import { CALLS } from "./asked.mts";
@@ -19,6 +19,7 @@ import { walletDeadline, walletDraft, type TradePost } from "./stack-intent.mts"
 import { failedAt, Lifetime } from "./stack-life.mts";
 import { isOffer, planFor, signsTrade, tradeCases, type TradeId } from "./stack-plan.mts";
 import { inspectRelay, terms, writeGate } from "./stack-send.mts";
+import { opening, openedSales, saleCopies, saleSeconds, sellDraft } from "./stack-creator.mts";
 import { creditHash, creditTopup, oneCredit } from "./stack-credits.mts";
 import { issued } from "./credits.mts";
 import { item, royalties, store, tradeSlots } from "./stack-store.mts";
@@ -33,7 +34,7 @@ const events = {
   items: toEventSelector("ApprovalForAll(address,address,bool)"), mana: toEventSelector("Approval(address,address,uint256)"),
   cancelled: toEventSelector("SignatureCancelled(address,bytes32)"), transfer: toEventSelector("Transfer(address,address,uint256)"),
 };
-const ids = ["UC-13a", "UC-14a", "UC-15a", "UC-16a", "UC-17a", "UC-20a", "UC-07b", "UC-21a", "UC-02a", "UC-07e"] as const;
+const ids = ["UC-13a", "UC-14a", "UC-15a", "UC-16a", "UC-17a", "UC-20a", "UC-07b", "UC-21a", "UC-22a", "UC-02a", "UC-07e"] as const;
 
 for (const id of ["UC-13a", "UC-16a"] as const) test(id + " relays only its one exact permission", async () => {
   const signer = fresh(), other = fresh(), relay = fresh(), collection = fresh().address;
@@ -242,13 +243,13 @@ function askGateway(root: string, port: number, path: string, body: unknown, fro
   });
 }
 
-const faults = ["none", "no page", "chain says open", "chain says sold", "Shop says open", "nothing granted", "relay sends another call", "wrong person", "another request", "step after the end", "Store nonce moved", "no credit", "credit asked twice", "manager pays more", "another payment reported"] as const;
+const faults = ["none", "no page", "chain says open", "chain says sold", "Shop says open", "nothing granted", "relay sends another call", "wrong person", "another request", "step after the end", "Store nonce moved", "no credit", "credit asked twice", "manager pays more", "another payment reported", "report not recorded", "report answered 500", "no report"] as const;
 const routeFaults = ["credits routes", "another amount", "card from the page", "no identity", "cancel"] as const;
 type Input = { who: "a" | "b"; input: Parameters<ReturnType<Awaited<ReturnType<typeof writeGate>>["page"]>>[1] };
 const people = () => ({ desk: fresh(), keys: { a: generatePrivateKey(), b: generatePrivateKey() }, relay: fresh(), creator: fresh().address, collector: fresh().address });
 
 /** One whole run of a case. `script` sends these inputs instead of the page's own. Returns what the guard was sent and did. */
-async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] | typeof routeFaults[number] = "none", { desk, keys, relay, creator, collector } = people(), script?: Input[]) {
+async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] | typeof routeFaults[number] = "none", { desk, keys, relay, creator: treasury, collector } = people(), script?: Input[]) {
   t.mock.timers.reset();
   t.mock.reset();
   t.mock.timers.enable({ apis: ["Date"], now });
@@ -260,7 +261,10 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] | 
   let recording = true;
   const inputs: Input[] = [], trace: string[] = [], asked: unknown[] = [];
   const actors = { a: privateKeyToAccount(keys.a), b: privateKeyToAccount(keys.b) };
-  const { collection } = item(creator, id === "UC-07b" || id === "UC-07e" ? 2 : 1), credited = end === "credited", copies = id === "UC-02a" ? 1n : 2n, cart = end === "bought", given = end === "given", turnsOff = end === "revoked", sends = turnsOff ? 3 : 1, gas = turnsOff ? 70_000n : 90_000n;
+  // In a creator's case, A is who made the collection.
+  const makes = id === "UC-22a", creator = makes ? actors.a.address : treasury;
+  let opened = false;
+  const { collection } = item(creator, id === "UC-07b" || id === "UC-07e" ? 2 : 1, makes), credited = end === "credited", copies = id === "UC-02a" ? 1n : 2n, cart = end === "bought", given = end === "given", turnsOff = end === "revoked", sends = turnsOff ? 3 : 1, gas = turnsOff ? 70_000n : 90_000n;
   const payer = holder === "a" ? "b" : "a", maker = offer || cart || credited ? payer : holder, page = fault !== "no page";
   const sells = end === "sold", taker = maker === "a" ? "b" : "a", sender = actors[sells ? taker : maker];
   for (const who of ["a", "b"] as const) {
@@ -307,10 +311,13 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] | 
     const { to, data } = args[0] as { to: Hex; data: Hex };
     const key = ("0x" + data.slice(10)) as Hex, who = data.slice(34, 74).toLowerCase();
     const open = (used: Map<string, Hex>) => { assert.ok([...used.values()].includes(key), "a key outside the signer and digest"); return stopped.has(key); };
+    if (makes && data.startsWith(toFunctionSelector("items(uint256)")))
+      return encodeAbiParameters(parseAbiParameters("string,uint256,uint256,uint256,address,string,string"), ["common", BigInt(saleCopies), 0n, one, creator, "", ""]);
     const values: Record<string, () => bigint> = {
+      "globalMinters(address)": () => BigInt(opened && who === market.slice(2).toLowerCase()),
       "signerSignatureIndex(address)": () => 0n, "contractSignatureIndex()": () => 3n, "getNonce(address)": () => fault === "Store nonce moved" && to.toLowerCase() === store.toLowerCase() && sent ? 1n : nonce(to, who),
       "ownerOf(uint256)": () => BigInt(cart || credited || ((sells || (given && fault !== "nothing granted")) && sent) ? spender : owner),
-      "balanceOf(address)": () => credited ? (to === collection ? copies * BigInt(sent) : who === manager.slice(2) ? 5n * one - BigInt(sent) * (copies * one + BigInt(fault === "manager pays more")) : 0n) : turnsOff ? to === collection ? 1n : who === owner.slice(2).toLowerCase() ? 0n : one : to === collection ? BigInt(2 * sent) : sells && sent ? 0n : cart ? 2n * one * BigInt(!sent || fault === "nothing granted") : one,
+      "balanceOf(address)": () => makes ? 0n : credited ? (to === collection ? copies * BigInt(sent) : who === manager.slice(2) ? 5n * one - BigInt(sent) * (copies * one + BigInt(fault === "manager pays more")) : 0n) : turnsOff ? to === collection ? 1n : who === owner.slice(2).toLowerCase() ? 0n : one : to === collection ? BigInt(2 * sent) : sells && sent ? 0n : cart ? 2n * one * BigInt(!sent || fault === "nothing granted") : one,
       "isApprovedForAll(address,address)": () => BigInt(granted.items), "allowance(address,address)": () => credited ? 0n : turnsOff ? allowed.get(data.slice(98).toLowerCase())! : cart ? maxUint256 - 2n * one * BigInt(sent) : granted.mana - (sells && sent ? one : 0n),
       "acceptedToken()": () => BigInt(mana), "feeOwner()": () => BigInt(collector), "fee()": () => 25000n,
       "cancelledSignatures(bytes32)": () => BigInt(open(known) && fault !== "chain says open"),
@@ -358,6 +365,11 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] | 
           logs = log(call.functionName === "approve" ? events.mana : events.items, pad(who), word(0n));
         }
         else if (call.functionName === "setApprovalForAll") { granted.items = fault !== "nothing granted"; logs = log(events.items, pad(market), word(1n)); }
+        else if (call.functionName === "setMinters") {
+          assert.deepEqual(call.args, [[getAddress(market)], [true]]);
+          opened = fault !== "nothing granted";
+          logs = [{ address: tx!.to, topics: [openedSales, pad(market)], data: word(1n) }];
+        }
         else if (call.functionName === "approve") { granted.mana = fault === "nothing granted" ? 0n : one; logs = log(events.mana, pad(market), word(one)); }
         else if (call.functionName === "safeTransferFrom") logs = moves.given(collection, owner, spender);
         else if ((call.functionName as string) === "useCredits") {
@@ -397,6 +409,7 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] | 
       if (/^\/(?:credits|shop-api\/v1\/credit-auth)/.test(req.url!)) {
         assert.ok(req.headers["x-identity-auth-chain-0"] && !req.headers["x-local-proof"]);
         posts.push(req.url!);
+        if (req.url === submittedPath) return reply({ recorded: fault === "report not recorded" ? 0 : 1 }, fault === "report answered 500" ? 500 : 200);
         return reply(req.url!.endsWith("/batch") ? await signsCredit() : { ok: true });
       }
       const found = rows.find(({ row }) => req.url === "/shop-api/v1/trades/" + row.id);
@@ -429,7 +442,7 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] | 
     const notices: string[] = [];
     const run = async () => {
       if (!page) return gate.run(port, shop);
-      const send = gate.page(port, shop, async state => { notices.push(state); });
+      const send = gate.page(port, shop, async state => { notices.push(state); }, () => now);
       const submit = (who: "a" | "b", input: Input["input"]) => { if (recording) inputs.push(structuredClone({ who, input })); return send(who, input); };
       const origin = "https://127.0.0.1:" + port, asks = (path: string, body: unknown, from: string | undefined = origin) => askGateway(root, port, path, body, from);
       let paid: ReturnType<typeof issued> | undefined;
@@ -459,7 +472,8 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] | 
       let first: { draft: ReturnType<typeof walletDraft>; post: TradePost } | undefined;
       for (const [i, part] of plan.entries()) {
         if (signsTrade(part.action)) {
-          const draft = walletDraft(order, part.action === "listing" ? "list" : part.action as "offer" | "reprice", String(now / 1000), word(BigInt(i + 1)), walletDeadline());
+          const draft = makes ? sellDraft(order, { effective: String(now / 1000), expiration: String(now / 1000 + saleSeconds), salt: word(BigInt(i + 1)) }, now)
+            : walletDraft(order, part.action === "listing" ? "list" : part.action as "offer" | "reprice", String(now / 1000), word(BigInt(i + 1)), walletDeadline());
           const typed = { ...draft.typed, types: { EIP712Domain, ...draft.typed.types } };
           const signature = await submit(who, { params: [signer.address, JSON.stringify(fault === "another request" ? { ...typed, extra: 1 } : typed)] }) as Hex;
           const post = draft.post(signature);
@@ -467,7 +481,7 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] | 
           const headers = await signedHeaders(keys[maker], "POST", "/shop-api/v1/trades", now, { signer: "dcl:marketplace", intent: "dcl:create-trade" });
           await submit(who, { headers, body: post });
         } else {
-          const call = credited ? await pageCredit(order, paid!) : turnsOff ? revocation(order, part) : !trades ? await direct(order) : !first ? permission(order) : await (sells ? acceptance : cancellation)(order, first.draft, first.post);
+          const call = credited ? await pageCredit(order, paid!) : makes ? opening(order) : turnsOff ? revocation(order, part) : !trades ? await direct(order) : !first ? permission(order) : await (sells ? acceptance : cancellation)(order, first.draft, first.post);
           const who = (fault === "wrong person") === sells ? maker : taker;
           const asked = { ...call.asked, ...(fault === "another request" && { extra: 1 }) };
           const signature = await submit(who, { params: [sender.address, JSON.stringify(asked)] }) as Hex;
@@ -477,14 +491,25 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] | 
       if (credited) {
         const report = (salt: Hex) => asks(submittedPath, { salts: [salt], txHash: gate.relay[0].hash });
         if (fault === "another payment reported") { assert.equal(await report(word(78n)), 403); }
+        else if (fault === "report not recorded" || fault === "report answered 500") assert.equal(await report(word(77n)), 403);
+        else if (fault === "no report") {
+          // The payment itself is whole. Only the last check knows that the page said nothing.
+          gate.complete();
+          await gate.reported(200);
+        }
         else if (fault === "none") {
+          assert.throws(() => gate.complete(true));
+          // The run can start to wait before the page reports.
+          const waits = gate.reported();
           assert.equal(await report(word(77n)), 200);
+          await waits;
+          gate.complete(true);
           assert.deepEqual(posts, ["/credits/topup/mock-card", batchPath, submittedPath]);
         }
       }
       if (fault === "step after the end") await submit(who, { params: [] });
       await gate.verifyTrade();
-      return gate.complete();
+      return gate.complete(fault === "none");
     };
     if (script) {
       await assert.rejects(run());
@@ -512,7 +537,7 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] | 
     if (trades) {
       assert.equal(stopped.has(rows.at(-1)!.key!), end === "cancelled");
       const [wanted] = rows.at(-1)!.row.received;
-      assert.equal("amount" in wanted ? wanted.amount : wanted.tokenId, offer ? "1" : (id === "UC-14a" ? one * 3n / 2n : one).toString());
+      assert.equal("amount" in wanted ? wanted.amount : wanted.tokenId, offer ? "1" : makes ? "200000000000000000" : (id === "UC-14a" ? one * 3n / 2n : one).toString());
       for (let i = 0; i < trades; i++) assert.equal(JSON.parse(readFileSync(join(root, "stored-trade" + (i ? "-2" : "")), "utf8")).id, rows[i].row.id);
     }
     recording = false;
@@ -524,7 +549,7 @@ async function lane(t: TestContext, id: TradeId, fault: typeof faults[number] | 
 // A cancelled state needs a cancellation, and a permission can only be missing where setup didn't give it.
 // A payment with Credits needs its page: without one there is no credit to sign with.
 const applies = (id: TradeId, fault: typeof faults[number]) => fault === "no page" ? !creditIds.includes(id) : fault === "Store nonce moved" ? id === "UC-21a" || creditIds.includes(id)
-  : ["no credit", "credit asked twice", "manager pays more", "another payment reported"].includes(fault) ? creditIds.includes(id) : creditIds.includes(id) && fault === "nothing granted" ? false : fault === "nothing granted" ? !tradeCases[id].permitted
+  : ["no credit", "credit asked twice", "manager pays more", "another payment reported", "report not recorded", "report answered 500", "no report"].includes(fault) ? creditIds.includes(id) : creditIds.includes(id) && fault === "nothing granted" ? false : fault === "nothing granted" ? !tradeCases[id].permitted
   : !(fault.startsWith("chain says") || fault === "Shop says open") || planFor(id).some(s => s.action === "remove" || s.action === "withdraw");
 for (const id of ids) for (const fault of faults.filter(f => applies(id, f))) test(id + " through the gateway / " + fault, t => lane(t, id, fault).then(() => {}));
 

@@ -16,6 +16,7 @@ const handover = Object.freeze([step("a", "transfer", transferCap)]);
 const cart = Object.freeze([step("a", "buy", cartCap)]);
 const creditItem = Object.freeze([step("a", "credits", 530_000n, true)]), creditCart = Object.freeze([step("a", "credits", 730_000n, true)]);
 const revocation = Object.freeze([step("a", "revoke-store", storeOffCap), step("a", "revoke-market", marketOffCap), step("a", "revoke-items", itemsOffCap)]);
+const firstSale = Object.freeze([step("a", "open-sales", 110_000n), step("a", "sell-new", 0n)]);
 const withdrawal = Object.freeze([step("b", "offer", 0n), step("b", "withdraw", cancelCap, true)]);
 
 // `trades` is the exact number that the Shop's book holds at the end, and `publications` how often the indexes are
@@ -39,6 +40,7 @@ export const tradeCases = Object.freeze({
   "UC-18a": trade("a", true, 1, 2, "sold"),
   "UC-20a": trade("a", false, 0, 1, "given"),
   "UC-21a": trade("a", false, 0, 1, "revoked"),
+  "UC-22a": trade("a", false, 1, 1, "open"),
 });
 export type TradeId = keyof typeof tradeCases;
 export const isTrade = (id: string | undefined): id is TradeId => id !== undefined && Object.hasOwn(tradeCases, id);
@@ -47,7 +49,11 @@ export const isTrade = (id: string | undefined): id is TradeId => id !== undefin
 export const saleFor = (id: string | undefined): TradeId | undefined => id === "UC-34a" ? "UC-18a" : undefined;
 
 /** Whether a step signs a trade for the Shop's book. Every other one is a call that the relay sends. */
-export const signsTrade = (action: string) => action === "listing" || action === "offer" || action === "reprice";
+export const signsTrade = (action: string) => action === "listing" || action === "offer" || action === "reprice" || action === "sell-new";
+/** Whether the case puts a new item of A's own collection on sale. Then A is the creator, and nobody holds a copy. */
+export const sellsItem = (id: string) => isTrade(id) && planFor(id).some(part => part.action === "sell-new");
+/** What that item costs: 0.2 USD, which the Shop shows as 2 Credits. */
+export const salePrice = 2n * 10n ** 17n;
 /** Whether the case's page asks for a permission first. */
 export const asksPermission = (id: TradeId) => planFor(id).some(part => part.action === "permit-items" || part.action === "permit-mana");
 /** How many items the local collection has. The search needs a second one to leave out, and the cart needs two to pay for. */
@@ -72,6 +78,7 @@ export function planFor(id: string) {
     case "UC-18a": return bid;
     case "UC-20a": return handover;
     case "UC-21a": return revocation;
+    case "UC-22a": return firstSale;
     default: throw Error("Unknown local payment plan");
   }
 }

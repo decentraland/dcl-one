@@ -499,6 +499,86 @@ impl Till {
     }
 }
 
+/// The local index has one collection with one item, made by the case's creator. Create writes them to the Builder's
+/// own tables when a creator publishes, and nobody published these there.
+async fn seed_builder(pool: &sqlx::PgPool) -> anyhow::Result<String> {
+    let mut tx = pool.begin().await?;
+    let creators: Vec<String> = sqlx::query_scalar(
+        "INSERT INTO builder.collections (id, name, eth_address, contract_address)
+         SELECT gen_random_uuid(), name, creator, contract_address FROM shop.collections WHERE network = 'matic'
+         RETURNING eth_address",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let [creator] = creators.as_slice() else {
+        anyhow::bail!("expected one local collection");
+    };
+    let items = sqlx::query(
+        r#"INSERT INTO builder.items (id, collection_id, eth_address, name, type, rarity, blockchain_item_id, data)
+         SELECT gen_random_uuid(), c.id, c.eth_address, i.name, 'wearable', i.rarity, i.item_id::text, '{"wearable":{"category":"hat"}}'::json
+         FROM shop.items i JOIN builder.collections c ON c.contract_address = i.contract_address
+         WHERE i.network = 'matic'"#,
+    )
+    .execute(&mut *tx)
+    .await?;
+    ensure!(items.rows_affected() == 1, "expected one local item");
+    tx.commit().await?;
+    Ok(creator.clone())
+}
+
+/// Only the two lists that My store asks for: what `creator` published, and its items.
+fn only_own_lists(app: axum::Router, creator: &str) -> axum::Router {
+    let own = format!("/builder-api/v1/{creator}");
+    let lists = [
+        format!("{own}/collections?is_published=true"),
+        format!("{own}/items"),
+    ];
+    app.layer(axum::middleware::from_fn(
+        move |req: axum::extract::Request, next: axum::middleware::Next| {
+            let own = req.method() == axum::http::Method::GET
+                && req.uri().authority().is_none()
+                && req
+                    .uri()
+                    .path_and_query()
+                    .is_some_and(|asked| lists.iter().any(|list| list == asked.as_str()));
+            async move {
+                if own {
+                    Ok(next.run(req).await)
+                } else {
+                    Err(axum::http::StatusCode::FORBIDDEN)
+                }
+            }
+        },
+    ))
+}
+
+/// The node's own Builder, over this run's database, with its writes off and none of its jobs started.
+async fn builder_reads(
+    state: &market::MarketplaceState,
+    root: &std::path::Path,
+) -> anyhow::Result<axum::Router> {
+    let blobs = Arc::new(catalyst_storage::Storage::from_config(&root.join("blobs")).await?);
+    let settings = catalyst_builder::Settings::parse(catalyst_builder::RawSettings {
+        eth_network: Some("sepolia".into()),
+        writes_enabled: false,
+        ..Default::default()
+    })?;
+    let builder = catalyst_builder::State::new(
+        state.pool.clone(),
+        blobs.clone(),
+        blobs.denylist().clone(),
+        state.http.clone(),
+        catalyst_builder::guarded_client()?,
+        Some(state.index.clone()),
+        None,
+        Arc::default(),
+        settings,
+    )?;
+    let creator = seed_builder(&state.pool).await?;
+    let app = axum::Router::new().nest("/builder-api", catalyst_builder::router(Arc::new(builder)));
+    Ok(only_own_lists(app, &creator))
+}
+
 fn trade_route(app: axum::Router, pool: sqlx::PgPool, book: SharedBook) -> axum::Router {
     app.layer(axum::middleware::from_fn(move |req, next| {
         store_trade(req, next, pool.clone(), book.clone())
@@ -729,7 +809,11 @@ async fn main() -> anyhow::Result<()> {
             input.read_exact(&mut *signer)?;
             ensure!(signer[..] != bytes[64..]);
             let settings = credits_settings(&amoy, manager, *from)?;
-            till = Some(Arc::new(Till::open(&state, settings, hex::encode(*signer))));
+            till = Some(Arc::new(Till::open(
+                &state,
+                settings,
+                hex::encode(signer.as_slice()),
+            )));
         }
         ensure!(input.read(&mut [0])? == 0);
         let ticket = hex::encode(&bytes[..32]);
@@ -800,6 +884,10 @@ async fn main() -> anyhow::Result<()> {
         till.settle(0).await?;
         shop = shop.merge(credits::shop_router(till.state.clone()));
         app = app.nest("/credits", credits::router(till.state.clone()));
+    }
+    if std::env::var("BUILDER").is_ok_and(|value| value == "1") {
+        ensure!(stores == 1);
+        app = app.merge(builder_reads(&state, &root).await?);
     }
     let app = app
         .nest("/shop-api", shop)
@@ -980,6 +1068,56 @@ fn a_case_stores_and_publishes_only_its_declared_counts() {
     ] {
         assert!(trade_counts(trades, publications).is_err());
     }
+}
+
+#[tokio::test]
+async fn the_builder_answers_only_its_creators_two_lists() -> anyhow::Result<()> {
+    use axum::http::{Method, Request, StatusCode};
+    use tower::ServiceExt;
+    let creator = format!("0x{}", "1".repeat(40));
+    let other = format!("0x{}", "2".repeat(40));
+    let all = axum::Router::new().route(
+        "/builder-api/{*path}",
+        axum::routing::any(|| async { "reached" }),
+    );
+    let app = only_own_lists(all, &creator);
+    let ask = |method: Method, path: String| {
+        let app = app.clone();
+        async move {
+            let req = Request::builder()
+                .method(method)
+                .uri(path)
+                .body(axum::body::Body::empty())?;
+            anyhow::Ok(app.oneshot(req).await?.status())
+        }
+    };
+    let own = format!("/builder-api/v1/{creator}");
+    let lists = [
+        format!("{own}/collections?is_published=true"),
+        format!("{own}/items"),
+    ];
+    for path in &lists {
+        assert_eq!(ask(Method::GET, path.clone()).await?, StatusCode::OK);
+        for method in [Method::HEAD, Method::POST, Method::PUT, Method::DELETE] {
+            assert_eq!(ask(method, path.clone()).await?, StatusCode::FORBIDDEN);
+        }
+    }
+    for path in [
+        format!("{own}/collections"),
+        format!("{own}/collections?is_published=false"),
+        format!("{own}/collections?is_published=true&page=1"),
+        format!("{own}/items?page=1"),
+        format!("{own}/items/"),
+        format!("/builder-api/v1/{other}/items"),
+        format!("/builder-api/v1/{other}/collections?is_published=true"),
+        "/builder-api/ping".into(),
+        "/builder-api/v1/curations".into(),
+        "/builder-api/v1/collections/curation".into(),
+        "/builder-api/v1/storage/contents/one".into(),
+    ] {
+        assert_eq!(ask(Method::GET, path).await?, StatusCode::FORBIDDEN);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

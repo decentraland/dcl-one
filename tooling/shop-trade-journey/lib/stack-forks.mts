@@ -1,19 +1,20 @@
 import { spawn } from "node:child_process";
-import { contained, type Lifetime } from "./stack-life.mts";
+import { contained, Lifetime } from "./stack-life.mts";
 import { once } from "node:events";
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { createConnection } from "node:net";
 import { cleanRevision } from "../build-local.mts";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { anchors, cacheFolder, hex, pins, replay, type Network } from "./stack-cache.mts";
+import { anchors, cacheFolder, hex, isPinnedHash, pins, replay, type Network, type Read } from "./stack-cache.mts";
 import { forkSource, localEndpoint } from "./stack-source.mts";
 import { writeGate } from "./stack-send.mts";
-import { isTrade, itemsOf, tradeCases, type TradeId } from "./stack-plan.mts";
+import { isTrade, itemsOf, sellsItem, tradeCases, type TradeId } from "./stack-plan.mts";
 import { signedHeaders } from "./signed.mts";
 import { walletDeadline, clockStep, tradePath } from "./stack-intent.mts";
 import { nativeBaseline, addBeacon, word, tradeSlots, fixtureReads, settingsSlots, fundProof, item, provision, type Rpc } from "./stack-store.mts";
 import { creditSlots, oneCredit, signerSlot } from "./stack-credits.mts";
+import { proveTolerance } from "./stack-trade-cache.mts";
 import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
 import { randomBytes } from "node:crypto";
 import type { Hex } from "viem";
@@ -118,6 +119,17 @@ async function start(net: Network, root: string, lookup: ReturnType<typeof repla
   return { read, rpc };
 }
 
+/** Starts one offline fork on the saved values and one more, held only in memory, and checks that the deployed code reads it. */
+export async function proveUnsaved(cache: string, [asked, value]: [Read, unknown]) {
+  const life = new Lifetime(), pinned = replay(cache, "amoy");
+  await life.run(async () => {
+    const fork = await start("amoy", life.createRoot(), (method, params) => method === asked.method && params.length === asked.params.length &&
+      String(params[0]).toLowerCase() === asked.params[0] && BigInt(String(params[1])) === BigInt(String(asked.params[1])) &&
+      (params[2] === asked.params[2] || params[2] === "latest" || isPinnedHash("amoy", params[2])) ? value : pinned(method, params), life, false);
+    await proveTolerance(fork.read);
+  });
+}
+
 function freshLane(folder: string, simulated = false) {
   if (Object.keys(process.env).some(k => k.startsWith("E2E_"))) throw Error("Unexpected wallet configuration");
   const read = (file: string) => {
@@ -168,11 +180,12 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   life.own(() => secret.fill(0));
   if (looking && proof) throw Error("A search can't have a relay");
   const items = itemsOf(looking ? "UC-35a" : trade);
-  const creator = (buying ? lane.actors.a : lane.actors.treasury).address;
-  const fresh = [...lane.addresses, item(creator, items).collection];
+  const sells = !!trade && sellsItem(trade);
+  const creator = (buying || sells ? lane.actors.a : lane.actors.treasury).address;
+  const fresh = [...lane.addresses, item(creator, items, sells).collection];
   const given = trade && tradeCases[trade];
   const holders = given && { seller: lane.actors[given.seller].address, buyer: lane.actors[given.buyer].address, permitted: given.permitted, trades: given.trades,
-    cart: given.end === "bought", gives: given.end === "revoked", credits: given.end === "credited" };
+    cart: given.end === "bought", gives: given.end === "revoked", credits: given.end === "credited", sells };
   // The key that signs the run's one credit. Like the relay's, it goes only through the Shop's private pipe.
   const creditSecret = holders?.credits ? randomBytes(32) : undefined;
   life.own(() => creditSecret?.fill(0));
@@ -213,8 +226,9 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
     holders, items);
   const { b, relay, email } = lane.actors;
   const buyer = email ?? b;
-  if (proof) await fundProof(change, holders?.buyer ?? buyer.address, relay.address, credits ? 0 : items);
+  if (proof) await fundProof(change, holders?.buyer ?? buyer.address, relay.address, credits || sells ? 0 : items);
   if (signer) await change("anvil_setStorageAt", [AMOY_CREDITS_MANAGER, signerSlot(signer), word(1)]);
+  if (sells) await proveTolerance(amoy.read);
   setup = false;
   await verify();
   if (trade) baseline = await nativeBaseline(root, amoy.read, [lane.actors.a, b].map(({ address }) => ({ address, nonce: holders?.gives && address === holders.seller ? 3 : Number(given?.permitted || (holders?.cart && address === holders.buyer)) })));

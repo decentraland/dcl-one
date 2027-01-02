@@ -13,12 +13,13 @@ import { CallReverted, readOnly, type startStore } from "./stack-forks.mts";
 import { ReadFailure, type ReadCheck, type Lifetime } from "./stack-life.mts";
 export type Store = Awaited<ReturnType<typeof startStore>>;
 
-export const flagsFixture = Object.freeze({ flags: Object.freeze({ "dapps-shop-marketplace-features": true }), variants: Object.freeze({}) });
+/** The switches that are on. `store`: also My Store, which only a case with a creator opens. */
+export const flagsFixture = (store = false) => ({ flags: { "dapps-shop-marketplace-features": true, ...(store && { "dapps-shop-my-store": true }) }, variants: {} });
 // Sites appends the requested filename. Keep that suffix in the fragment, outside the JSON.
-export const flagsSource = "data:application/json," + encodeURIComponent(JSON.stringify(flagsFixture)) + "#";
+export const flagsSource = (store = false) => "data:application/json," + encodeURIComponent(JSON.stringify(flagsFixture(store))) + "#";
 
-export function requireFlags(env: NodeJS.ProcessEnv) {
-  if (env.FEATURE_FLAGS_URL !== flagsSource) throw Error("Missing or altered local flags");
+export function requireFlags(env: NodeJS.ProcessEnv, store = false) {
+  if (env.FEATURE_FLAGS_URL !== flagsSource(store)) throw Error("Missing or altered local flags");
 }
 
 async function listen(life: Lifetime, server: Server, port = 0) {
@@ -82,7 +83,7 @@ export function endpoint(life: Lifetime, store: Pick<Store, Network>) {
   }));
 }
 
-function proxy(req: IncomingMessage, res: ServerResponse, port: number, path: string, post?: { ticket?: string; data: unknown; browser?: Store["gate"]; credit?: NonNullable<Store["gate"]> }, signed = false) {
+function proxy(req: IncomingMessage, res: ServerResponse, port: number, path: string, post?: { ticket?: string; data: unknown; browser?: Store["gate"]; credit?: NonNullable<Store["gate"]>; take?: (answer: unknown) => void | Promise<void> }, signed = false) {
   const host = "127.0.0.1";
   const identity = (signed || path === tradePath || path.split("?")[0] === "/notifications/notifications" || path === "/shop-api/v1/purchase-offers") ?
     Object.fromEntries(Object.entries(req.headers).filter(([k]) => /^x-identity-(timestamp|metadata|auth-chain-[0-2])$/.test(k))) : {};
@@ -103,13 +104,13 @@ function proxy(req: IncomingMessage, res: ServerResponse, port: number, path: st
       })().catch(error => { gate.refuse(error); res.writeHead(403).end(); });
       return;
     }
-    const credit = post?.credit;
-    if (credit) {
-      // The guard takes the one credit before the page can sign with it.
+    const { credit, take } = post ?? {};
+    if (credit && take) {
+      // The guard takes the one credit before the page can sign with it, and the Shop's answer to the page's report.
       void (async () => {
         if (headers.location || reply.statusCode !== 200) throw Error();
         const value = await body(reply);
-        await credit.credit(post.data, value);
+        await take(value);
         res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
       })().catch(error => { credit.refuse(error); res.writeHead(403).end(); });
       return;
@@ -118,7 +119,7 @@ function proxy(req: IncomingMessage, res: ServerResponse, port: number, path: st
     res.writeHead(reply.statusCode!, headers);
     reply.pipe(res);
   });
-  call.on("error", () => { post?.browser?.refuse(); post?.credit?.refuse(); res.destroy(); });
+  call.on("error", error => { post?.browser?.refuse(error); post?.credit?.refuse(error); res.destroy(); });
   if (post) call.end(JSON.stringify(post.data));
   else req.pipe(call);
 }
@@ -239,11 +240,20 @@ export async function gateway(life: Lifetime, root: string, reads: number, api: 
         const data = await body(req, 8192);
         if (card && !isDeepStrictEqual(data, { credits: creditTopup })) throw Error();
         if (path === creditPaths.submitted) gate.submitted(data);
-        return proxy(req, res, api, path, { data, credit: path === creditPaths.batch ? gate : undefined }, true);
+        return proxy(req, res, api, path, card ? { data } : { data, credit: gate,
+          take: path === creditPaths.batch ? answer => gate.credit(data, answer) : answer => gate.recorded(answer) }, true);
       } catch (error) {
         gate.refuse(error);
         return void res.writeHead(403).end();
       }
+    }
+    if (gate?.creator && /^\/builder-api(?:\/|$)/.test(path)) {
+      // The creator's own two lists, and nothing else of the Builder.
+      const own = "/builder-api/v1/" + gate.creator.toLowerCase();
+      if (!local(req) || req.method !== "GET" || ![own + "/collections?is_published=true", own + "/items"].includes(url) ||
+          (req.headers.origin && req.headers.origin !== origin) || !req.headers["x-identity-auth-chain-0"])
+        return void res.writeHead(403).end();
+      return proxy(req, res, api, url, undefined, true);
     }
     // What A reads of its own Credits is signed.
     const own = !!gate?.credits && req.method === "GET" && /^\/(?:credits|shop-api\/v1\/(?:users|credit-authorizations))\//.test(path);
@@ -257,7 +267,7 @@ export async function gateway(life: Lifetime, root: string, reads: number, api: 
       content: { commitHash: revision, healthy: true, publicUrl: origin + "/content" },
       lambdas: { healthy: true, publicUrl: origin + "/lambdas" } });
     if (path === "/lambdas/status") return void json({ currentTime: Date.now() });
-    if (path.startsWith("/feature-flags/")) return void json(flagsFixture);
+    if (path.startsWith("/feature-flags/")) return void json(flagsFixture(!!gate?.creator));
     const target = /^\/(shop-api|marketplace-api|lambdas|v1|contracts|content|price|profile-images)\//.test(path) || own ? api : web;
     if (!target && !rpc) return void res.writeHead(403).end();
     proxy(req, res, rpc ? reads : target!, rpc ? url.slice(4) : url, undefined, own);
