@@ -4,6 +4,8 @@ function step<A extends string>(actor: "a" | "b", action: A, cap: bigint, packed
 
 // Measured on the local fork: the relay's largest request plus 5%, rounded up to the next 10,000. The README has the numbers.
 const itemsCap = 110_000n, manaCap = 120_000n, cancelCap = 120_000n, transferCap = 200_000n, cartCap = 600_000n;
+// PROVISIONAL, to be measured.
+const revokeCap = 150_000n;
 const purchase = Object.freeze([step("b", "store", 130_000n), step("b", "buy", 460_000n)]);
 const resale = Object.freeze([step("a", "listing", 0n), step("b", "resale", 450_000n, true)]);
 const bid = Object.freeze([step("b", "offer", 0n), step("a", "accept", 450_000n, true)]);
@@ -13,12 +15,14 @@ const reprice = Object.freeze([step("a", "listing", 0n), step("a", "remove", can
 const removal = Object.freeze([step("a", "listing", 0n), step("a", "remove", cancelCap, true)]);
 const handover = Object.freeze([step("a", "transfer", transferCap)]);
 const cart = Object.freeze([step("a", "buy", cartCap)]);
+const revocation = Object.freeze([step("a", "revoke-store", revokeCap), step("a", "revoke-market", revokeCap), step("a", "revoke-items", revokeCap)]);
 const withdrawal = Object.freeze([step("b", "offer", 0n), step("b", "withdraw", cancelCap, true)]);
 
 // `trades` is the exact number that the Shop's book holds at the end, and `publications` how often the indexes are
 // published. `permitted`: setup gives both marketplace permissions, or neither. `seller` holds the token.
-// A case without a trade ends "given", with the token moved to the other person, or "bought", with new copies from the Store.
-export type End = "open" | "sold" | "cancelled" | "given" | "bought";
+// A case without a trade ends "given", with the token moved to the other person, "bought", with new copies
+// from the Store, or "revoked", with every permission that setup gave turned off.
+export type End = "open" | "sold" | "cancelled" | "given" | "bought" | "revoked";
 function trade(seller: "a" | "b", permitted: boolean, trades: 0 | 1 | 2, publications: 1 | 2 | 3, end: End) {
   return Object.freeze({ seller, buyer: seller === "a" ? "b" as const : "a" as const, permitted, trades, publications, end });
 }
@@ -32,6 +36,7 @@ export const tradeCases = Object.freeze({
   "UC-17a": trade("a", true, 1, 2, "cancelled"),
   "UC-18a": trade("a", true, 1, 2, "sold"),
   "UC-20a": trade("a", false, 0, 1, "given"),
+  "UC-21a": trade("a", false, 0, 1, "revoked"),
 });
 export type TradeId = keyof typeof tradeCases;
 export const isTrade = (id: string | undefined): id is TradeId => id !== undefined && Object.hasOwn(tradeCases, id);
@@ -59,6 +64,7 @@ export function planFor(id: string) {
     case "UC-17a": return withdrawal;
     case "UC-18a": return bid;
     case "UC-20a": return handover;
+    case "UC-21a": return revocation;
     default: throw Error("Unknown local payment plan");
   }
 }

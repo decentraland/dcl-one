@@ -168,7 +168,7 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   const fresh = [...lane.addresses, item(creator, items).collection];
   const given = trade && tradeCases[trade];
   const holders = given && { seller: lane.actors[given.seller].address, buyer: lane.actors[given.buyer].address, permitted: given.permitted, trades: given.trades,
-    cart: given.end === "bought" };
+    cart: given.end === "bought", gives: given.end === "revoked" };
   const slots = trade && holders && tradeSlots(trade, holders, creator);
   const root = life.createRoot();
   const clock = new Set<bigint>();
@@ -204,7 +204,7 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   if (proof) await fundProof(change, holders?.buyer ?? buyer.address, relay.address, items);
   setup = false;
   await verify();
-  if (trade) baseline = await nativeBaseline(root, amoy.read, [lane.actors.a, b].map(({ address }) => ({ address, nonce: Number(given?.permitted || (holders?.cart && address === holders.buyer)) })));
+  if (trade) baseline = await nativeBaseline(root, amoy.read, [lane.actors.a, b].map(({ address }) => ({ address, nonce: holders?.gives && address === holders.seller ? 3 : Number(given?.permitted || (holders?.cart && address === holders.buyer)) })));
   // The Shop takes one ticket for each trade, then one for each publication before the last.
   const passes = given ? Array.from({ length: given.trades + given.publications - 1 }, () => randomBytes(32)) : [];
   const tickets = passes.map(pass => pass.toString("hex"));

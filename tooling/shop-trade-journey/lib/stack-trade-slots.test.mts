@@ -135,8 +135,8 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " only serves this lan
 });
 
 test("only the case with two trades starts one block lower, to stay inside the saved block hashes", () => {
-  assert.deepEqual(Object.entries(tradeCases).map(([id, { trades }]) => [id, setupBlocks(trades)]), [["UC-07b", 68], ["UC-11b", 68], ["UC-13a", 68],
-    ["UC-14a", 67], ["UC-15a", 68], ["UC-16a", 68], ["UC-17a", 68], ["UC-18a", 68], ["UC-20a", 68]]);
+  assert.deepEqual(Object.entries(tradeCases).map(([id, { trades, end }]) => [id, setupBlocks(trades, end === "revoked")]), [["UC-07b", 68], ["UC-11b", 68], ["UC-13a", 68],
+    ["UC-14a", 67], ["UC-15a", 68], ["UC-16a", 68], ["UC-17a", 68], ["UC-18a", 68], ["UC-20a", 68], ["UC-21a", 67]]);
   assert.equal(setupBlocks(), 68);
 });
 
@@ -176,7 +176,12 @@ test("only the cart reads what its buyer allowed the Store and signed for it, an
       assert.throws(() => read(market, key), /missing/);
     }
     for (const who of [seller, creator, outsider]) for (const [to, key] of [[mana, hash(store, hash(who, 1))], [store, hash(who, 2)]] as [Hex, Hex][])
-      assert.throws(() => read(to, key), /missing/);
+      if (id !== "UC-21a" || who !== seller || to !== mana) assert.throws(() => read(to, key), /missing/);
+    // Only UC-21a reads all that its holder allowed, and the holder's nonce on MANA.
+    for (const key of [hash(store, hash(seller, 1)), hash(market, hash(seller, 1)), hash(seller, 10)]) {
+      if (id === "UC-21a") assert.equal(read(mana, key), word(0));
+      else assert.throws(() => read(mana, key), /missing/);
+    }
     if (!tradeCases[id].trades) for (const who of [seller, buyer]) assert.throws(() => slots.bind(who, word(7), word(8)), /Unexpected local order/);
   }
 });

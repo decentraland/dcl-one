@@ -11,7 +11,7 @@ import {
   parseSignature, serializeTransaction, verifyTypedData, zeroHash, parseEventLogs, erc721Abi, zeroAddress, toHex,
 } from "viem";
 import { contracts, envelope, exactCall, one, relayData, same, type Terms } from "./amoy-intent.mts";
-import { acceptance, bought, cancellation, direct, effect, handed, movements, permission, tradeState, type BoundOrder, type Call, type Kept } from "./stack-accept.mts";
+import { acceptance, bought, cancellation, direct, effect, handed, movements, permission, revocation, tradeState, type BoundOrder, type Call, type Kept } from "./stack-accept.mts";
 import { royalties } from "./stack-store.mts";
 import { admission, readStored, tradePath, validIdentity, walletDraft, type TradePost, type TradeStatus } from "./stack-intent.mts";
 import { isTrade, itemsOf, planFor, signsTrade, storeStep, tradeCases, type End, type TradeId } from "./stack-plan.mts";
@@ -135,9 +135,9 @@ export async function inspectRelay(raw: Hex, relay: Hex, step: number, sig: Hex,
 }
 
 type State = Awaited<ReturnType<typeof tradeState>>;
-// What the lane expects of the chain between two steps. `sent`: the one relayed call ran.
-type Market = { order: Terms; rates: State["rates"]; sent: boolean; kept: Kept[] };
-// The one relayed call being sent, and what the trades become once it is mined.
+// What the lane expects of the chain between two steps. `sent`: how many relayed calls ran.
+type Market = { order: Terms; rates: State["rates"]; sent: number; kept: Kept[] };
+// The relayed call being sent, and what the trades become once it is mined.
 type Deal = { action: string; call: Call; becomes?: "sold" | "cancelled" };
 
 async function marketState(lane: Lane, { order, rates, sent, kept }: Market) {
@@ -158,8 +158,8 @@ async function reconcile(lane: Lane, step: number, tx: Decoded, before: Awaited<
   const r = await read("eth_getTransactionReceipt", [tx.hash]) as Omit<TransactionReceipt, "status"> & { status: Hex };
   check(r);
   if (deal) {
-    check(market && !market.sent);
-    market.sent = true;
+    check(market && market.sent === step);
+    market.sent++;
     if (deal.becomes) {
       check(market.kept.length === 1);
       market.kept[0].status = deal.becomes;
@@ -273,7 +273,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
   let order: ReturnType<typeof admission> | undefined;
   let stored = 0, published = 0;
   const plan = planFor(trade?.id ?? (lane.buying ? "UC-01a" : "--prove-relay"));
-  const sends = trade ? 1 : plan.length;
+  const sends = trade ? plan.filter(part => !signsTrade(part.action)).length : plan.length;
   let deal: Deal | undefined, market: Market | undefined;
   const t = terms(lane.buyer.address, lane.collection);
   const ticket = randomBytes(32).toString("hex");
@@ -346,10 +346,10 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     const signer = trade.actors[maker], other = trade.actors[maker === "a" ? "b" : "a"];
     check(signer !== other);
     const terms = { ...t, id: trade.id, account: signer.address, other: other.address, token: "1", items: cartOrder.slice(0, itemsOf(trade.id)) };
-    const { marketIndex, rates, balance } = await tradeState(lane.read, terms, lane.relay, trade.creator, false);
+    const { marketIndex, rates, balance } = await tradeState(lane.read, terms, lane.relay, trade.creator, 0);
     check(balance >= plan.find(part => part.cap)!.cap * feeCap);
     terms.marketIndex = marketIndex;
-    market = { order: terms, rates, sent: false, kept: [] };
+    market = { order: terms, rates, sent: 0, kept: [] };
     const records: ReturnType<typeof readStored>[] = [];
     let call: Call | undefined;
     const status = async (i: number, value: TradeStatus) =>
@@ -447,11 +447,11 @@ export async function writeGate(life: Lifetime, lane: Lane) {
         continue;
       }
 
-      check(!market.sent && before.balance >= part.cap * feeCap);
+      check(market.sent === step && step < sends && before.balance >= part.cap * feeCap);
       const becomes = part.action === "accept" || part.action === "resale" ? "sold" as const
         : part.action === "remove" || part.action === "withdraw" ? "cancelled" as const : undefined;
       check(!becomes === !stored);
-      if (!stored) call = count.trades ? permission(terms) : await direct(terms);
+      if (!stored) call = count.trades ? permission(terms) : count.end === "revoked" ? revocation(terms, part) : await direct(terms);
       check(call);
       check(call.account === actor.address);
       if (input) same(message(input, actor.address), call.asked);
@@ -473,9 +473,9 @@ export async function writeGate(life: Lifetime, lane: Lane) {
       const receipt = await exchange(port, ca, posted);
       await accept(receipt);
       head = lastHead = minedHead;
-      if (stored || !count.trades) await publish(head);
+      if (stored || (!count.trades && last)) await publish(head);
       check((await marketState(lane, market)).height === head);
-      live("publishing");
+      live(step === sends ? "publishing" : "ready");
       phase = last ? "done" : "between";
       if (last) return receipt;
       if (page) input = yield receipt;
@@ -560,7 +560,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     complete() {
       live("done");
       check(costs.length === sends && relay.length === sends && (!count || (stored === count.trades && published === count.publications &&
-        (count.trades ? market?.kept.at(-1)?.status === count.end : market?.sent && !market.kept.length))));
+        (count.trades ? market?.kept.at(-1)?.status === count.end : market?.sent === sends && !market.kept.length))));
       return costs;
     },
     admitTrade(body: unknown, headers: Record<string, unknown>) {

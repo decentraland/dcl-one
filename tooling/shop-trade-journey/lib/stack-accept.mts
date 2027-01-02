@@ -3,7 +3,7 @@ import { CALLS } from "./asked.mts";
 import { contracts, envelope, exactCall, one, same, target, type Terms } from "./amoy-intent.mts";
 import { AMOY } from "./places.mts";
 import { isOffer, planFor, signsTrade, tradeCases, type End, type TradeId } from "./stack-plan.mts";
-import { royalties } from "./stack-store.mts";
+import { royalties, store } from "./stack-store.mts";
 import { requireTrade as check, type TradePost, type walletDraft } from "./stack-intent.mts";
 import type { Rpc } from "./stack-store.mts";
 
@@ -64,6 +64,19 @@ export async function direct(order: Terms) {
   check(plan.length === 1 && !step.packed && (action === "transfer" || action === "buy"));
   const asset = target(action), data = await exactCall(order, action, "0x");
   return { data, typed: envelope(order, asset, data, false), asked: envelope(order, asset, data, true), account: order.account, target: contracts(order)[asset],
+    cap: step.cap, packed: step.packed, check: async (input: Hex) => { check(input === data); } };
+}
+
+/** The permissions that Settings turns off, in the order of the page: what each call names, and its nonce on that contract. */
+const revoked = { "revoke-store": ["mana", store, 0], "revoke-market": ["mana", AMOY.marketplace, 1], "revoke-items": ["collection", AMOY.marketplace, 0] } as const;
+export function revocation(order: Terms, step: ReturnType<typeof planFor>[number]) {
+  check(planFor(order.id).some(part => part === step) && !step.packed && Object.hasOwn(revoked, step.action));
+  const [asset, operator, nonce] = revoked[step.action as keyof typeof revoked];
+  const t = { ...order, nonces: { ...order.nonces, [asset]: nonce } };
+  const data = asset === "collection"
+    ? encodeFunctionData({ abi: CALLS, functionName: "setApprovalForAll", args: [operator, false] })
+    : encodeFunctionData({ abi: CALLS, functionName: "approve", args: [operator, 0n] });
+  return { data, typed: envelope(t, asset, data, false), asked: envelope(t, asset, data, true), account: t.account, target: contracts(t)[asset],
     cap: step.cap, packed: step.packed, check: async (input: Hex) => { check(input === data); } };
 }
 export type Call = ReturnType<typeof permission> | Awaited<ReturnType<typeof tradeCall>>;
@@ -144,12 +157,17 @@ export function effect(logs: Log[], t: Terms, action: string, call: Call) {
     same(topics, [cancelled, pad(t.account), call.digest]);
     return check(data === "0x");
   }
+  if (Object.hasOwn(revoked, action)) {
+    const [asset, operator] = revoked[action as keyof typeof revoked];
+    same(topics, [asset === "collection" ? approvedItems : approvedMana, pad(t.account), pad(operator)]);
+    return check(data === toHex(0, { size: 32 }));
+  }
   same(topics, [action === "permit-items" ? approvedItems : approvedMana, pad(t.account), pad(AMOY.marketplace)]);
   check(BigInt(data) === (action === "permit-items" ? 1n : one));
 }
 
 export type BoundOrder = { key: Hex; tradeId: Hex };
-export type Kept = { bound: BoundOrder; status: Exclude<End, "given" | "bought"> };
+export type Kept = { bound: BoundOrder; status: Exclude<End, "given" | "bought" | "revoked"> };
 
 function reader(read: Rpc) {
   return async (to: Hex, declaration: string, ...args: Hex[]) => {
@@ -161,7 +179,7 @@ function reader(read: Rpc) {
 }
 
 /** The whole state of a cart at one block: what its buyer has, and what the Store takes of each sale. */
-async function cartState(read: Rpc, t: Terms, relay: Hex, creator: Hex, sent: boolean) {
+async function cartState(read: Rpc, t: Terms, relay: Hex, creator: Hex, sent: number) {
   const { mana, store } = contracts(t), call = reader(read);
   const before = String(await read("eth_blockNumber", []));
   const total = one * BigInt(t.items.length), a = t.account;
@@ -183,13 +201,35 @@ async function cartState(read: Rpc, t: Terms, relay: Hex, creator: Hex, sent: bo
     balance: BigInt(String(await read("eth_getBalance", [relay, "latest"]))) };
 }
 
-/** The whole state at one block. `sent`: the case's one relayed call ran. `kept`: what the contract says of each signed trade. */
-export async function tradeState(read: Rpc, t: Terms, relay: Hex, creator: Hex, sent: boolean, kept: Kept[] = []) {
+/** The whole state of someone turning their permissions off, at one block. `sent`: how many of the three are off. */
+async function permissionState(read: Rpc, t: Terms, relay: Hex, creator: Hex, sent: number) {
+  const { mana, market } = contracts(t), call = reader(read), a = t.account;
+  const before = String(await read("eth_blockNumber", []));
+  for (const [i, spender] of [store, market].entries())
+    check(await call(mana, "allowance(address,address)", a, spender) === (sent > i ? 0n : maxUint256));
+  check(await call(t.collection, "isApprovedForAll(address,address)", a, market) === BigInt(sent < 3));
+  check(await call(mana, "getNonce(address)", a) === BigInt(Math.min(sent, 2)) && await call(t.collection, "getNonce(address)", a) === BigInt(sent > 2));
+  for (const to of [store, market]) check(await call(to, "getNonce(address)", a) === 0n);
+  check(await call(t.collection, "ownerOf(uint256)", "0x01") === BigInt(a) && await call(t.collection, "balanceOf(address)", a) === 1n);
+  check(await call(mana, "balanceOf(address)", a) === 0n && await call(mana, "balanceOf(address)", t.other) === one);
+  for (const tag of ["latest", "pending"])
+    check(BigInt(String(await read("eth_getTransactionCount", [relay, tag]))) === BigInt(sent));
+  const height = String(await read("eth_blockNumber", []));
+  check(height === before);
+  // No sale, so no rate applies.
+  return { marketIndex: t.marketIndex, rates: settlement(zeroAddress, 0n, 0n, creator), height: BigInt(height),
+    balance: BigInt(String(await read("eth_getBalance", [relay, "latest"]))) };
+}
+
+/** The whole state at one block. `sent`: how many of the case's relayed calls ran. `kept`: what the contract says of each signed trade. */
+export async function tradeState(read: Rpc, t: Terms, relay: Hex, creator: Hex, sent: number, kept: Kept[] = []) {
   const [a, b] = parties(t);
   const { permitted, end } = tradeCases[t.id as TradeId];
   const step = planFor(t.id).find(part => !signsTrade(part.action))!;
   const caller = step.action === "accept" || step.action === "resale" ? t.other : t.account;
   const sold = sent && end === "sold", given = sent && end === "given";
+  check(Number.isSafeInteger(sent) && sent >= 0 && sent <= planFor(t.id).filter(part => !signsTrade(part.action)).length);
+  if (end === "revoked") return permissionState(read, t, relay, creator, sent);
   if (end === "bought") return cartState(read, t, relay, creator, sent);
   const before = String(await read("eth_blockNumber", []));
   const market = AMOY.marketplace, call = reader(read);
