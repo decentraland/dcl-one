@@ -280,6 +280,20 @@ pub(crate) fn parse_snapshots_response(
     }
 }
 
+/// The entries of a `/snapshots` answer. The caller's request timeout covers
+/// this body read.
+async fn read_snapshot_list(
+    resp: reqwest::Response,
+    server: &str,
+) -> Result<Vec<serde_json::Value>, SyncError> {
+    let body = read_body_capped(resp, MAX_SNAPSHOT_LIST_BYTES)
+        .await
+        .map_err(|e| SyncError::Other(format!("snapshot list from {server}: {e}")))?;
+    Ok(serde_json::from_slice(&body)?)
+}
+
+/// `server`'s snapshot list, asked up to `max_retries` times; an answer that
+/// ends early or cannot be read counts as a failed try.
 pub async fn fetch_snapshots(
     client: &Client,
     server: &str,
@@ -297,15 +311,16 @@ pub async fn fetch_snapshots(
         {
             Ok(resp) => {
                 if resp.status().is_success() {
-                    // The 15 s request timeout covers this body read.
-                    let body = read_body_capped(resp, MAX_SNAPSHOT_LIST_BYTES)
-                        .await
-                        .map_err(|e| {
-                            SyncError::Other(format!("snapshot list from {server}: {e}"))
-                        })?;
-                    let items: Vec<serde_json::Value> = serde_json::from_slice(&body)?;
-                    let now_ms = chrono::Utc::now().timestamp_millis();
-                    return Ok(parse_snapshots_response(&items, now_ms, server));
+                    match read_snapshot_list(resp, server).await {
+                        Ok(items) => {
+                            let now_ms = chrono::Utc::now().timestamp_millis();
+                            return Ok(parse_snapshots_response(&items, now_ms, server));
+                        }
+                        Err(e) => {
+                            warn!(url = %url, error = %e, attempt, "Snapshot list could not be read");
+                            last_error = Some(e);
+                        }
+                    }
                 } else {
                     let status = resp.status();
                     warn!(url = %url, %status, attempt, "Snapshot fetch failed");
@@ -1142,6 +1157,49 @@ mod tests {
             "numberOfEntities": 10,
             "generationTimestamp": end,
         })
+    }
+
+    /// A list that ends in the middle is asked again, whether the connection
+    /// breaks or the body only stops early.
+    #[tokio::test]
+    async fn a_snapshot_list_cut_in_the_middle_is_asked_again() {
+        use axum::body::Body;
+        use std::sync::atomic::AtomicUsize;
+        let fetch = async |broken: bool| {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let counter = asked.clone();
+            let whole = serde_json::to_vec(&[entry(GOOD_HASH, 0, 1_700_000_000_000)]).unwrap();
+            let app = axum::Router::new().route(
+                "/snapshots",
+                axum::routing::get(move || async move {
+                    if counter.fetch_add(1, Ordering::SeqCst) > 0 {
+                        return Body::from(whole);
+                    }
+                    let half = whole[..whole.len() / 2].to_vec();
+                    if broken {
+                        let cut = async {
+                            // The first half leaves before the connection breaks.
+                            tokio::task::yield_now().await;
+                            Err(std::io::Error::other("cut"))
+                        };
+                        Body::from_stream(
+                            futures::stream::iter([Ok(half)]).chain(futures::stream::once(cut)),
+                        )
+                    } else {
+                        Body::from(half)
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let server = format!("http://{}", listener.local_addr().unwrap());
+            let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let fetched = fetch_snapshots(&Client::new(), &server, 2).await.unwrap();
+            serving.abort();
+            (fetched.snapshots.len(), asked.load(Ordering::SeqCst))
+        };
+        let (broken, stopped) = tokio::join!(fetch(true), fetch(false));
+        assert_eq!(broken, (1, 2));
+        assert_eq!(stopped, (1, 2));
     }
 
     #[test]
