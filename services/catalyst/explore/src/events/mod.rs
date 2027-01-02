@@ -633,12 +633,13 @@ impl EventsComponent {
             .collect())
     }
 
+    /// The events that wait for a decision or were rejected, without the deleted ones.
     pub async fn moderation_pending(&self, limit: i64) -> Result<Vec<EventRecord>, ApiError> {
         let limit = limit.clamp(0, 500);
         let columns = list_event_columns(false);
         let rows = sqlx::query_as::<_, EventRow>(sqlx::AssertSqlSafe(format!(
             "SELECT {columns} FROM explore.event \
-             WHERE approved IS NOT TRUE OR rejected IS TRUE \
+             WHERE (approved IS NOT TRUE OR rejected IS TRUE){NOT_DELETED_SQL} \
              ORDER BY next_start_at DESC NULLS LAST, id ASC \
              LIMIT $1"
         )))
@@ -1591,6 +1592,42 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_pending_list_holds_undecided_and_rejected_events_but_no_deleted_one() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        for (id, approved, raw) in [
+            ("approved", true, json!({})),
+            ("rejected", false, json!({ "rejected": true })),
+            ("undecided", false, json!({})),
+            (
+                "rejected-deleted",
+                false,
+                json!({ "rejected": true, "deleted_by_admin": true }),
+            ),
+            (
+                "undecided-deleted",
+                false,
+                json!({ "deleted_by_user": true }),
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO explore.event (id, name, approved, raw) VALUES ($1, $1, $2, $3)",
+            )
+            .bind(id)
+            .bind(approved)
+            .bind(raw)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let events = EventsComponent::new(pool, None, None, String::new());
+        let listed = events.moderation_pending(10).await.unwrap();
+        let ids: Vec<&str> = listed.iter().map(|event| event.id.as_str()).collect();
+        assert_eq!(ids, ["rejected", "undecided"]);
     }
 
     fn lazy_live() -> std::sync::Arc<crate::places::live::Live> {

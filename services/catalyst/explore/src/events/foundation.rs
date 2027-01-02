@@ -29,13 +29,16 @@ pub const FLAG: &str = "events-decentraland-foundation-addresses";
 pub const APP: &str = "events";
 /// `server.ts`: `refreshFoundationAddresses` ran every five minutes.
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// When a read that did not answer is tried again.
+const RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The listed wallets, lowercased; empty means "no override".
 pub type Names = Arc<HashSet<String>>;
 
 struct State {
     names: Names,
-    refreshed_at: Option<Instant>,
+    /// The next read; `None` before the first one.
+    due_at: Option<Instant>,
 }
 
 pub struct Foundation {
@@ -47,7 +50,7 @@ impl Default for Foundation {
         Self {
             state: RwLock::new(State {
                 names: Arc::new(HashSet::new()),
-                refreshed_at: None,
+                due_at: None,
             }),
         }
     }
@@ -73,7 +76,7 @@ impl Foundation {
     fn replace(&self, names: HashSet<String>) {
         let mut state = self.state.write();
         state.names = Arc::new(names);
-        state.refreshed_at = Some(Instant::now());
+        state.due_at = Some(Instant::now() + REFRESH_INTERVAL);
     }
 
     /// `parseAddressesFromVariantPayload` (`:13-29`) over the flag's variant:
@@ -84,19 +87,15 @@ impl Foundation {
 
     /// Reads the stored `events` flags document once per
     /// [`REFRESH_INTERVAL`]; a missing row or a database error keeps the
-    /// current list (`:48-52`).
+    /// current list (`:48-52`), and the error is tried again after
+    /// [`RETRY_INTERVAL`].
     pub async fn refresh_if_stale(&self, pool: &PgPool) {
-        let due = {
-            let state = self.state.read();
-            state
-                .refreshed_at
-                .is_none_or(|at| at.elapsed() >= REFRESH_INTERVAL)
-        };
-        if !due {
+        let now = Instant::now();
+        if self.state.read().due_at.is_some_and(|due| now < due) {
             return;
         }
         // Mark first so concurrent readers do not all query.
-        self.state.write().refreshed_at = Some(Instant::now());
+        self.state.write().due_at = Some(now + RETRY_INTERVAL);
         let row: Result<Option<(Value,)>, sqlx::Error> =
             sqlx::query_as("SELECT document FROM explore_api.feature_flags WHERE app = $1")
                 .bind(APP)
@@ -104,7 +103,7 @@ impl Foundation {
                 .await;
         match row {
             Ok(Some((document,))) => self.apply_document(&document),
-            Ok(None) => {}
+            Ok(None) => self.state.write().due_at = Some(Instant::now() + REFRESH_INTERVAL),
             Err(error) => {
                 tracing::warn!(%error, "foundation addresses refresh failed; keeping the last list");
             }
@@ -192,5 +191,42 @@ mod tests {
         assert!(f.snapshot().is_empty());
         f.apply_document(&json!({}));
         assert!(f.snapshot().is_empty());
+    }
+
+    /// A failed read is due again after the short wait, a good one after the interval.
+    #[tokio::test]
+    async fn a_failed_read_is_tried_again_soon() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let wallet = "0xabcdef0000000000000000000000000000000001";
+        sqlx::query("INSERT INTO explore_api.feature_flags (app, document, fetched_at) VALUES ($1, $2, now())")
+            .bind(APP)
+            .bind(json!({ "variants": { FLAG: { "enabled": true, "payload": {
+                "value": format!("[\"{wallet}\"]")
+            } } } }))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let rename = async |from: &str, to: &str| {
+            let sql = format!("ALTER TABLE explore_api.{from} RENAME TO {to}");
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&pool)
+                .await
+                .unwrap();
+        };
+        let f = Foundation::default();
+        let due_in = || f.state.read().due_at.unwrap() - Instant::now();
+
+        rename("feature_flags", "away").await;
+        f.refresh_if_stale(&pool).await;
+        assert!(f.snapshot().is_empty());
+        assert!(due_in() <= RETRY_INTERVAL);
+
+        rename("away", "feature_flags").await;
+        f.state.write().due_at = Some(Instant::now());
+        f.refresh_if_stale(&pool).await;
+        assert!(f.snapshot().contains(wallet));
+        assert!(due_in() > RETRY_INTERVAL);
     }
 }
