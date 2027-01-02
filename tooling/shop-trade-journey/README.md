@@ -836,6 +836,13 @@ directory for diagnosis and prints its path. Keep the contents private.
 
 ### Local relay proof
 
+Before submitting changes to the local stack, run the Shop example tests manually.
+The default test selection skips examples.
+
+```sh
+(cd services/catalyst && cargo test -p catalyst --example shop_local)
+```
+
 This checks the two transactions needed by UC-01a. It runs without a browser and does not count as a journey pass.
 Use the cache recipe above with `uc-01h-reads.mts "$net" --relay` in place of
 `uc-01h-reads.mts "$net"`. Build from a clean checkout and use the same private exclusions as UC-01h.
@@ -896,4 +903,4 @@ The Shop produces that notice on Polygon mainnet only.
 
 The launcher prints a separate private folder for masked PNG captures. Files are
 numbered by capture, step and account. They remain after shutdown. Keep them out
-of version control. The launcher records no browser trace.
+of version control and delete the capture folder after review. The launcher records no browser trace.

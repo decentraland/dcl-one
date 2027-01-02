@@ -73,7 +73,7 @@ const asWord = (v: bigint) => toHex(v, { size: 32 });
 const hash = asWord(97n);
 const price = 1_000_000_000n;
 const used = 50_000n;
-const failures = ["wrong certificate", "redirect", "node changed", "nonce", "early", "wrong post", "repeat post", "batch", "setup", "altered",
+const failures = ["oversized", "unfinished", "wrong certificate", "redirect", "node changed", "nonce", "early", "wrong post", "repeat post", "batch", "setup", "altered",
   "repeated", "journal", "lost send", "lost reply", "wrong reply", "missing receipt", "revert", "block", "payer", "allowance",
   "no mint", "duplicate mint", "wrong item", "wrong owner", "no debit", "native debit", "buyer nonce", "relay gas", "relay nonce"];
 
@@ -139,11 +139,20 @@ test((buying ? "browser relay" : "relay proof") + " / " + fault, async t => {
     };
     if (fault === "early") assert.equal(await submit({}), 403);
     if (fault === "journal") writeFileSync(join(root, "relay-0"), "taken");
+    if (fault === "unfinished") t.mock.timers.enable({ apis: ["setTimeout"] });
     const api = createServer(async (req, res) => {
       if (req.method === "GET") {
+        if (fault === "oversized") return void res.end(" ".repeat(256_001));
+        if (fault === "unfinished") {
+          res.write("{");
+          // Leave the body open past the deadline and release the socket on shutdown.
+          setImmediate(() => t.mock.timers.tick(40_001));
+          return;
+        }
         if (fault === "redirect") return void res.writeHead(302, { location: "/next" }).end();
         return void res.end(JSON.stringify({ amoy: { MANAToken: mana, CollectionStore: store } }));
       }
+      if (req.headers["x-local-proof"] !== gate.ticket) return void res.writeHead(403).end();
       posts++;
       let text = "";
       for await (const chunk of req) text += chunk;
@@ -194,12 +203,16 @@ test((buying ? "browser relay" : "relay proof") + " / " + fault, async t => {
     }
     if (fault === "none") assert.equal((await run()).length, 2);
     else {
-      await assert.rejects(run());
+      if (fault === "oversized" || fault === "unfinished") {
+        const deadline = AbortSignal.timeout(2000);
+        const hung = new Promise((_, reject) => deadline.addEventListener("abort", () => reject(Error("still pending"))));
+        await assert.rejects(Promise.race([run(), hung]), /Local Shop (response too large|request timed out)/);
+      } else await assert.rejects(run());
       assert.throws(() => gate.complete());
       await assert.rejects(run());
     }
     signs = sign.mock.callCount();
-    const before = ["wrong certificate", "redirect", "node changed", "nonce", "early"].includes(fault);
+    const before = ["oversized", "unfinished", "wrong certificate", "redirect", "node changed", "nonce", "early"].includes(fault);
     const denied = ["wrong post", "repeat post", "batch", "setup", "altered", "journal"].includes(fault);
     const late = ["no mint", "duplicate mint", "wrong item", "wrong owner", "no debit", "none"].includes(fault);
     assert.equal(signs, before ? 0 : late ? 2 : 1);

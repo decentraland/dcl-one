@@ -312,39 +312,41 @@ async fn main() -> anyhow::Result<()> {
     let (ticket, polygon, relayer_private_key) = if let Some((write, split)) = ports {
         use std::io::Read;
         use std::os::{fd::AsFd, unix::fs::FileTypeExt};
-        let mut bytes = [0; 64];
+        let mut bytes = zeroize::Zeroizing::new([0; 64]);
         let mut input = std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
         let kind = input.metadata()?.file_type();
         ensure!(kind.is_fifo() || kind.is_socket());
-        input.read_exact(&mut bytes)?;
+        input.read_exact(&mut *bytes)?;
         ensure!(input.read(&mut [0])? == 0);
         let ticket = hex::encode(&bytes[..32]);
         let url = split_rpc(state.http.clone(), amoy.clone(), write, split, &ticket).await?;
         let relay = hex::encode(&bytes[32..]);
-        bytes.fill(0);
         (ticket, url, Some(relay))
     } else {
         (String::new(), amoy.clone(), None)
     };
-    let payments = Arc::new(
-        evm::State::new(
-            pool.clone(),
-            state.http.clone(),
-            evm::Settings {
-                polygon_rpc_url: Some(polygon),
-                collections_chain_id: 80002,
-                contract_addresses_chain_key: "amoy".into(),
-                names_signer_enabled: false,
-                meta_tx_broadcast_enabled: ports.is_some(),
-                data_writes_enabled: ports.is_some(),
-                relayer_private_key,
-                receipt_timeout: Duration::from_secs(30),
-                ops_writes_enabled: false,
-                ..evm::Settings::for_tests()
-            },
-        )?
-        .with_flags(state.dapps_flags()),
-    );
+    let mut payments = evm::State::new(
+        pool.clone(),
+        state.http.clone(),
+        evm::Settings {
+            polygon_rpc_url: Some(polygon),
+            collections_chain_id: 80002,
+            contract_addresses_chain_key: "amoy".into(),
+            names_signer_enabled: false,
+            meta_tx_broadcast_enabled: ports.is_some(),
+            data_writes_enabled: ports.is_some(),
+            relayer_private_key,
+            receipt_timeout: Duration::from_secs(30),
+            ops_writes_enabled: false,
+            ..evm::Settings::for_tests()
+        },
+    )?
+    .with_flags(state.dapps_flags());
+    // The signer now owns the parsed key. Wipe the original allocation before sharing the state.
+    if let Some(hex) = payments.settings.relayer_private_key.take() {
+        drop(zeroize::Zeroizing::new(hex));
+    }
+    let payments = Arc::new(payments);
     let rentals = Arc::new(rentals::State::new(
         pool.clone(),
         Some(state.clone()),
