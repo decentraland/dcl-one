@@ -3,7 +3,8 @@
 
 import { isEthereumItem } from "@shop/discovery/lib/pricing";
 import { rarityDescription, rarityLabel } from "@shop/discovery/lib/rarity";
-import { ShopCard, ShopCardFavorite, ShopFavoriteCardActions, ShopThumbnailImage, useThumbnailPublicBase, ShopGlyph as Icon, ChromeLink, type ShopFavoriteCardAction } from "@dcl/one-ui";
+import PreviewCard from "../../discovery/components/PreviewCard";
+import { ShopCardFavorite, ShopFavoriteCardActions, ShopThumbnailImage, useThumbnailPublicBase, ShopGlyph as Icon, ChromeLink, type ShopFavoriteCardAction } from "@dcl/one-ui";
 import { publicThumbnail, publicThumbnailSet } from "@web-core/thumbnail";
 import { ShopCatalogueCreditsAmount as CreditsAmount } from "@dcl/one-ui";
 import { useCreatorName } from "@dcl/one-ui/apps/shop/useShopProfiles";
@@ -84,7 +85,8 @@ export default function ItemCard({
   const author = useCreatorName(item.creator);
   const catIco = categoryIcon({ category: item.category });
   return (
-    <ShopCard
+    <PreviewCard
+        item={{ ...item, gender: item.gender ?? null }}
         variant="catalogue"
         name={item.name}
         aria-label={item.name}

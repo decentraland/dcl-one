@@ -466,6 +466,54 @@ test('only a single supported marketplace wearable shares its current lookup wit
   }
 });
 
+const AMOY_ITEM = 'urn:decentraland:amoy:collections-v2:0x1111111111111111111111111111111111111111:0';
+const SHOP_QUERY = `&mode=marketplace&env=dev&disableDefaultEmotes=true&urn=${AMOY_ITEM}`;
+const NODE_LOOKUP = 'https://preview.invalid/content/entities/active';
+
+for (const type of ['wearable', 'emote']) {
+  test(`a missing Amoy ${type} uses the Shop node's files before the outfit is applied`, async () => {
+    const entity = {
+      type, pointers: [AMOY_ITEM], content: [{ file: 'model.glb', hash: 'bafkreimodel' }],
+      metadata: { id: AMOY_ITEM, [type === 'wearable' ? 'data' : 'emoteDataADR74']: { category: 'hat' } },
+    };
+    const page = await preview('webgpu', false, null, async () => {}, SHOP_QUERY,
+      async (url) => ({ ok: true, json: async () => url === NODE_LOOKUP ? [entity] : [] }));
+    await page.boot();
+    const registration = page.commands.find(c => c.op === 'collectible');
+    assert.equal(registration.kind, type);
+    assert.equal(registration.urn, AMOY_ITEM);
+    assert.deepEqual(registration.files, { 'model.glb': 'https://preview.invalid/content/contents/bafkreimodel' });
+    const [outfit] = outfitOf(page.commands);
+    assert.ok(page.commands.indexOf(registration) < page.commands.indexOf(outfit));
+    if (type === 'wearable') assert.deepEqual(outfit.wearables, [AMOY_ITEM]);
+    else assert.ok(page.commands.some(c => c.op === 'emote' && c.urn === AMOY_ITEM && c.item));
+  });
+}
+
+test('a card with no item on either testnet node keeps its thumbnail', async () => {
+  const frameElement = { hasAttribute: key => key === 'data-preview-card' };
+  const page = await preview('webgpu', false, null, async () => {}, SHOP_QUERY,
+    async () => ({ ok: true, json: async () => [] }), {}, { frameElement });
+  await page.boot();
+  assert.equal(outfitOf(page.commands).length, 0);
+  assert.ok(page.messages.some(m => m.type === 'error' && m.payload.message === 'Shop item unavailable'));
+});
+
+test('the Shop node lookup is only for a testnet miss on the default peer', async () => {
+  for (const [query, found] of [
+    [SHOP_QUERY, true],
+    [SHOP_QUERY + '&peerUrl=https://peer.other.invalid', false],
+    [SHOP_QUERY.replace('amoy', 'matic'), false],
+    [SHOP_QUERY.replace('env=dev', 'env=prod'), false],
+    [SHOP_QUERY.replace('marketplace', 'builder'), false],
+  ]) {
+    const page = await preview('webgpu', false, null, async () => {}, query,
+      async () => ({ ok: true, json: async () => found ? [{ type: 'wearable', pointers: [AMOY_ITEM] }] : [] }));
+    await page.boot();
+    assert.ok(!page.fetches.some(([url]) => url === NODE_LOOKUP), query);
+  }
+});
+
 // one wearable on the catalyst, for both body shapes: the page has an item view
 const HAT = 'urn:decentraland:off-chain:base-avatars:test_hat';
 const hatFetch = async (url) => (String(url).endsWith('/content/entities/active')

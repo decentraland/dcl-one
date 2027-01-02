@@ -22,7 +22,7 @@ import { PreviewSurface } from './PreviewControls'
 
 type WebItemPreviewProps = {
   card?: boolean
-  item: CatalogItem
+  item: Pick<CatalogItem, 'name' | 'thumbnail' | 'category' | 'gender'>
   urn: string | null
   avatarShape: BodyShapeUrn | null
   /** What the page knows of the device; null until it has read it on the client. */
