@@ -172,6 +172,18 @@ const COMPONENT_REGISTRY = {
       id: Schemas.String,
     },
   ],
+  'asset-packs::LinkButtons': [
+    {
+      links: Schemas.Array(
+        Schemas.Map({
+          id: Schemas.String,
+          name: Schemas.String,
+          url: Schemas.String,
+          hidden: Schemas.Boolean,
+        }),
+      ),
+    },
+  ],
   'asset-packs::VideoControlState': [
     {
       endsAt: Schemas.Optional(Schemas.Int64),

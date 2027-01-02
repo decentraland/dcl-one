@@ -3,7 +3,10 @@ import type { AdminTools } from '../definitions';
 import { getComponents } from '../definitions';
 
 // `rewardsControl` is left out: nothing reads it, and the scripted Admin Tools no longer passes it.
-type AdminConfigInput = Omit<AdminTools, 'rewardsControl'>;
+type AdminConfigInput = Omit<AdminTools, 'rewardsControl'> & {
+  // Only the scripted Admin Tools passes this: the legacy component's schema is frozen.
+  linkButtonsControl?: { isEnabled: boolean };
+};
 type AdminConfig = DeepReadonlyObject<AdminConfigInput>;
 
 // The Admin Toolkit UI reads its configuration through this single funnel, which supports two

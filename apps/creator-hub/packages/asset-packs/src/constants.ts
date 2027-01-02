@@ -9,6 +9,7 @@ export const BaseComponentNames = {
   VIDEO_SCREEN: 'asset-packs::VideoScreen',
   REWARDS: 'asset-packs::Rewards',
   TEXT_ANNOUNCEMENTS: 'asset-packs::TextAnnouncements',
+  LINK_BUTTONS: 'asset-packs::LinkButtons',
   VIDEO_CONTROL_STATE: 'asset-packs::VideoControlState',
   SCRIPT: 'asset-packs::Script',
   PLACEHOLDER: 'asset-packs::Placeholder',
