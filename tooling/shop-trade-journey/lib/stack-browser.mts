@@ -99,11 +99,24 @@ export function listedOnly(sites: string): typeof fetch {
   };
 }
 
+/** The market pages' own Ethereum node. The transfer page asks it whether the address is a contract there. */
+export const publicEthereum = "https://ethereum-sepolia-rpc.publicnode.com";
+
 /** The public nodes that the Shop's pages read by default, each with the local one that answers instead. */
 export const localNodes = [[DEFAULT_RPC[80002], "/rpc/amoy"], [DEFAULT_RPC[11155111], "/rpc/sepolia"],
-  // The transfer page asks here whether the address is a contract on Ethereum.
-  ["https://ethereum-sepolia-rpc.publicnode.com", "/rpc/sepolia"],
+  [publicEthereum, "/rpc/sepolia"],
   [new URL("/polygon", DEFAULT_RPC[80002]).href, "/rpc/polygon"]];
+
+/** Runs in the page: a POST to one of these exact addresses goes to the local node, and each one meant for `counted` is told. */
+export function askLocally({ nodes, counted }: { nodes: string[][]; counted: string }) {
+  const fetch = window.fetch.bind(window);
+  window.fetch = (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const path = init?.method === "POST" ? nodes.find(([target]) => target === url)?.[1] : undefined;
+    if (path && url === counted) void (window as unknown as { __e2eEthereum(): Promise<void> }).__e2eEthereum();
+    return fetch(path ?? input, init);
+  };
+}
 
 /** What the search left out. The catalogue has both items, so neither an empty list nor a whole one passes. */
 export function leftOut(collection: string, listed: { contractAddress: string; itemId: string; name: string }[], suggested: string[], shown: string[]) {
@@ -172,7 +185,7 @@ export function browserTraffic(sites: string, refuse: () => void) {
 export async function visit(life: Lifetime, store: Store, port: number, progress: (step: number) => void, login?: LocalSession, run?: TradeRun, looking = false) {
   if (looking && (store.gate || login || run)) throw Error("A search can't have a relay");
   const quiet = looking ? noActions("https://127.0.0.1:" + port, error => life.abort(error)) : undefined;
-  const evidence: TradeEvidence = { answered: 0 };
+  const evidence: TradeEvidence = { answered: 0, ethereum: 0 };
   const trade = run && tradeJourney(store, port, run, evidence);
   const sites = "https://127.0.0.1:" + port;
   const root = store.root;
@@ -202,6 +215,7 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
     try { await (await opening).close(); }
     finally {
       traffic.finish();
+      console.log("Public Ethereum node requests sent to the local fork ×" + evidence.ethereum);
       if (!login) console.log("Polygon MANA balance reads answered locally ×" + evidence.answered);
     }
     if (late) throw late;
@@ -299,14 +313,8 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
     });
     if (!email) await page.addInitScript(PAGE_PROVIDER);
     // Production bundles omit the development RPC override.
-    await page.addInitScript(nodes => {
-      const fetch = window.fetch.bind(window);
-      window.fetch = (input, init) => {
-        const url = input instanceof Request ? input.url : String(input);
-        const path = nodes.find(([target]) => target === url)?.[1];
-        return fetch(path && init?.method === "POST" ? path : input, init);
-      };
-    }, localNodes);
+    await page.exposeBinding("__e2eEthereum", () => { evidence.ethereum++; });
+    await page.addInitScript(askLocally, { nodes: localNodes, counted: publicEthereum });
     return { page, context, signer: email ?? signer, mail: email?.mail, enable(value: boolean) { purchasing = value; } };
   }
   if (store.inboxes) {

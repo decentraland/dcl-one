@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { LISTED } from "./cases-browse.mts";
-import { leftOut, listedOnly, localNodes, noActions } from "./stack-browser.mts";
+import { askLocally, leftOut, listedOnly, localNodes, noActions, publicEthereum } from "./stack-browser.mts";
 import { tradePath } from "./stack-intent.mts";
 import { relayPath } from "./stack-send.mts";
 
@@ -61,4 +61,24 @@ test("the node that the market pages read on each testnet is answered locally", 
     assert.deepEqual(localNodes.filter(([from]) => from === url), [[url, local]]);
   }
   assert.equal(localNodes.length, 4);
+});
+
+test("only a POST to the exact address goes to the local fork, and the report counts it", t => {
+  const sent: string[] = [];
+  let counted = 0;
+  const page = { fetch: (input: RequestInfo | URL) => void sent.push(String(input)), __e2eEthereum: async () => { counted++; } };
+  Object.assign(globalThis, { window: page });
+  t.after(() => { Reflect.deleteProperty(globalThis, "window"); });
+  askLocally({ nodes: localNodes, counted: publicEthereum });
+  const ask = page.fetch as unknown as typeof fetch, post = { method: "POST", body: "{}" };
+  void ask(publicEthereum, post);
+  assert.deepEqual([sent.pop(), counted], ["/rpc/sepolia", 1]);
+  const others = [publicEthereum + "/", publicEthereum + "/x", publicEthereum + "?x", publicEthereum + ".example.com", publicEthereum.replace("sepolia", "holesky"),
+    "https://ethereum-rpc.publicnode.com", "https://polygon-bor-rpc.publicnode.com"];
+  for (const url of others) void ask(url, post);
+  void ask(publicEthereum);
+  assert.deepEqual(sent.splice(0), [...others, publicEthereum]);
+  // Decentraland's own nodes were answered locally before, and aren't part of this count.
+  for (const [url] of localNodes) if (url !== publicEthereum) void ask(url, post);
+  assert.deepEqual([sent, counted], [["/rpc/amoy", "/rpc/sepolia", "/rpc/polygon"], 1]);
 });

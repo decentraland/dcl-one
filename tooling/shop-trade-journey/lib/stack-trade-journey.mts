@@ -19,7 +19,7 @@ import { localPicture, loginPictures } from "./stack-purchase.mts";
 import { relayOrigin, relayPath } from "./stack-send.mts";
 import { guardedReads, tradeChain, tradeNotices, tradeRead, tradeRequest, tradeSource, tradeWallet } from "./stack-trade.mts";
 
-export type TradeEvidence = { answered: number; onStop?: () => Promise<void> };
+export type TradeEvidence = { answered: number; ethereum: number; onStop?: () => Promise<void> };
 export type TradeRun = { id: TradeId; revision: string; api: number };
 type Who = "a" | "b";
 type Window = {
@@ -191,7 +191,8 @@ export function tradeReport(id: TradeId, commit: string, c: Context, title: stri
     windows: [c.a, c.b].map(x => ({ name: x.name, role: x === c[tradeCases[id].seller] ? tradeCases[id].end === "given" ? "sender" : "seller" : tradeCases[id].end === "given" ? "receiver" : "buyer", address: "" })),
   };
   function save() {
-    run.note = scope + " " + limits + " Polygon MANA balance reads answered locally with an error ×" + evidence.answered + ".";
+    run.note = scope + " " + limits + " Polygon MANA balance reads answered locally with an error ×" + evidence.answered +
+      ". Public Ethereum node requests sent to the local fork ×" + evidence.ethereum + ".";
     saveRecord(join(folder, "run.json"), run);
     writeFileSync(join(folder, "index.html"), renderReport(run), { mode: 0o600 });
   }
