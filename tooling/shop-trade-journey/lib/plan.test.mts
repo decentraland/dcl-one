@@ -144,6 +144,8 @@ describe("the plan", () => {
     assert.deepEqual(pay.sends.filter(x => x.by === "email account").map(s => s.gas), ["allow MANA", "rent"]);
     assert.equal(pay.moves.find(m => m.from === "email account")?.mana, 1);
     assert.match(pay.stays.join(" "), /takes down its rental listing if the LAND wasn't rented.*keeps B's permission/);
+    const partly = plan("UC-27d", both({}, { allows: { market: "partly" } }))[0]!;
+    assert.ok(/only partly lets the marketplace/.test(partly.cant!) && !partly.sends.length);
     assert.match(plan("UC-27d")[0]!.stays.join(" "), /cancels its offer if it wasn't accepted.*keeps B's permission to spend any amount/);
   });
   it("counts one purchase and the exact permission left after restoring an offer", () => {
