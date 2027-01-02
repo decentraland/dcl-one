@@ -118,7 +118,9 @@ describe('bridge notifications poll', () => {
     expect(news(h.sent)).toEqual([['c', 'd']])
     expect(polls()[0]).not.toContain('from=')
 
-    signed.mockResolvedValueOnce({ notifications: [] })
+    signed.mockResolvedValue({ notifications: [] })
+    // A scheduled page refresh can fall between two incremental polls.
+    await h.tick(POLL_INTERVAL_S)
     await h.tick(POLL_INTERVAL_S)
     expect(polls()[1]).toContain(`from=${T + 5000 - POLL_LOOKBACK_MS}`)
     expect(news(h.sent)).toHaveLength(1)
@@ -134,8 +136,115 @@ describe('bridge notifications poll', () => {
     await h.tick(POLL_INTERVAL_S)
     expect(news(h.sent)).toEqual([['gift']])
     await h.tick(POLL_INTERVAL_S)
+    await h.tick(POLL_INTERVAL_S)
     expect(news(h.sent)).toEqual([['gift']])
     expect(polls()[1]).toContain(`from=${T - POLL_LOOKBACK_MS}`)
+  })
+
+  it('catches a late sale once on the next panel-sized poll without adding requests or surfacing older history', async () => {
+    const h = fakeCtx()
+    const newest = raw('newest', T)
+    const page = [newest, ...Array.from({ length: 49 }, (_, i) => raw(`read-${i}`, T - (30 + i) * 60_000, true))]
+    signed.mockResolvedValueOnce({ notifications: page })
+    await h.req({ kind: 'getNotifications' })
+
+    // The sale is inserted after world entry. Older unread history lies outside the panel.
+    const rows = [newest, raw('sale', T - 20 * 60_000), ...page.slice(1), raw('old', T - 90 * 60_000)]
+    signed.mockImplementation(async (url: string) => {
+      const q = new URL(url).searchParams
+      const matches = rows.filter(n => (!q.has('onlyUnread') || !n.read) && Number(n.timestamp) >= Number(q.get('from')))
+      return { notifications: matches.slice(0, Number(q.get('limit'))) }
+    })
+    await h.tick(POLL_INTERVAL_S)
+    expect(news(h.sent)).toEqual([])
+    await h.tick(60 - POLL_INTERVAL_S)
+    expect(news(h.sent)).toEqual([['sale']])
+    expect(backlogs(h.sent)).toEqual([false])
+    expect(signed.mock.calls[2][0]).toBe(signed.mock.calls[0][0])
+    await h.tick(60)
+    expect(news(h.sent)).toEqual([['sale']])
+    expect(signed).toHaveBeenCalledTimes(4)
+  })
+
+  it('opening the panel announces the late sale once and resets the wide poll', async () => {
+    const h = fakeCtx()
+    signed.mockResolvedValueOnce({ notifications: [raw('newest', T)] })
+    await h.req({ kind: 'getNotifications' })
+    signed.mockResolvedValueOnce({ notifications: [] })
+    await h.tick(60 - POLL_INTERVAL_S)
+    const sale = raw('already-shown', T - 20 * 60_000)
+    signed.mockResolvedValueOnce({ notifications: [sale] })
+    await h.req({ kind: 'getNotifications' })
+    expect(news(h.sent)).toEqual([['already-shown']])
+    signed.mockResolvedValueOnce({ notifications: [] })
+    await h.tick(POLL_INTERVAL_S)
+    expect(polls()).toHaveLength(2)
+    signed.mockResolvedValueOnce({ notifications: [sale, raw('read-elsewhere', T - 21 * 60_000, true)] })
+    await h.tick(60)
+    expect(signed.mock.calls[4][0]).toBe(signed.mock.calls[0][0])
+    expect(news(h.sent)).toEqual([['already-shown']])
+  })
+
+  it('counts from the panel read, even partway through a polling interval', async () => {
+    const h = fakeCtx()
+    signed.mockResolvedValue({ notifications: [raw('newest', T)] })
+    await h.req({ kind: 'getNotifications' })
+    await h.tick(POLL_INTERVAL_S - 1)
+    await h.req({ kind: 'getNotifications' })
+    await h.tick(1)
+    await h.tick(60 - POLL_INTERVAL_S)
+    expect(polls()).toHaveLength(2)
+    await h.tick(POLL_INTERVAL_S)
+    expect(signed.mock.calls[4][0]).toBe(signed.mock.calls[0][0])
+  })
+
+  it('does not toast history uncovered when a broadcast expires on a full page', async () => {
+    const h = fakeCtx()
+    identity.observe('0xa')
+    const rows = Array.from({ length: 49 }, (_, i) => raw(`read-${i}`, T - i, true))
+    const time = T - 25 * 60_000
+    signed.mockResolvedValueOnce({ notifications: [...rows, raw('b', time)] })
+    await h.req({ kind: 'getNotifications' })
+    // Ties are ordered by descending id. The original page ended at b.
+    signed.mockResolvedValue({ notifications: [...rows.slice(2), raw('c', time), raw('b', time), raw('a', time)] })
+    await h.tick(60)
+    expect(news(h.sent)).toEqual([['c']])
+    await h.req({ kind: 'getNotifications' })
+    expect(news(h.sent)).toEqual([['c']])
+    identity.observe('0xb')
+    signed.mockResolvedValueOnce({ notifications: [raw('newest', T)] })
+    await h.req({ kind: 'getNotifications' })
+    signed.mockResolvedValueOnce({ notifications: [raw('a', time)] })
+    await h.tick(60)
+    expect(news(h.sent)).toEqual([['c'], ['a']])
+  })
+
+  it('retries a failed page on the backed-off poll and drops the reply after an account switch', async () => {
+    const h = fakeCtx()
+    identity.observe('0xa')
+    signed.mockResolvedValueOnce({ notifications: [raw('newest', T)] })
+    await h.req({ kind: 'getNotifications' })
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      signed.mockRejectedValueOnce(new Error('HTTP 503'))
+      await h.tick(60)
+      expect(signed.mock.calls[1][0]).toBe(signed.mock.calls[0][0])
+      let resolvePage!: (v: unknown) => void
+      signed.mockReturnValueOnce(new Promise(r => { resolvePage = r }))
+      await h.tick(POLL_INTERVAL_S * 2)
+      expect(signed.mock.calls[2][0]).toBe(signed.mock.calls[0][0])
+      identity.observe('0xb')
+      signed.mockResolvedValueOnce({ notifications: [raw('other', T)] })
+      await h.req({ kind: 'getNotifications' })
+      resolvePage({ notifications: [raw('a-only', T - 20 * 60_000)] })
+      await h.tick(0)
+      signed.mockResolvedValueOnce({ notifications: [] })
+      await h.tick(POLL_INTERVAL_S)
+      expect(polls()).toHaveLength(1)
+      expect(news(h.sent)).toEqual([])
+    } finally {
+      errors.mockRestore()
+    }
   })
 
   it('pushes, once, what a later read of the list brings before the poll does', async () => {
@@ -252,6 +361,26 @@ describe('bridge notifications poll', () => {
     await h.tick(POLL_INTERVAL_S)
     expect(polls()).toEqual(['https://notifications.decentraland.org/notifications?onlyUnread=true&limit=50'])
     expect(news(h.sent)).toEqual([['n']])
+  })
+
+  it('keeps all 50 unread rows in the backlog when the entry list failed', async () => {
+    const h = fakeCtx()
+    signed.mockRejectedValueOnce(new Error('HTTP 503'))
+    await expect(h.req({ kind: 'getNotifications' })).rejects.toThrow('HTTP 503')
+    const rows = Array.from({ length: 50 }, (_, i) => raw(`unread-${i}`, T - i))
+    signed.mockResolvedValueOnce({ notifications: rows })
+    await h.tick(POLL_INTERVAL_S)
+    expect(news(h.sent)).toEqual([rows.map(n => n.id)])
+    expect(backlogs(h.sent)).toEqual([true])
+  })
+
+  it('keeps the ordinary unread window even when a full page of newer notices is read', async () => {
+    const h = fakeCtx()
+    signed.mockResolvedValueOnce({ notifications: Array.from({ length: 50 }, (_, i) => raw(`read-${i}`, T - i, true)) })
+    await h.req({ kind: 'getNotifications' })
+    signed.mockResolvedValueOnce({ notifications: [raw('sale', T - 60_000)] })
+    await h.tick(POLL_INTERVAL_S)
+    expect(news(h.sent)).toEqual([['sale']])
   })
 
   it('marks as a backlog the first poll after a failed list fetch, and no poll after it', async () => {
