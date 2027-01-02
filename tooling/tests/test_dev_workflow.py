@@ -61,7 +61,11 @@ class DevelopmentWorkflowTest(unittest.TestCase):
     def test_disposable_postgres_storage_requires_space_and_preserves_existing_data(self):
         rust = jobs()['rust']
         step = rust.split('      - name: Prepare memory storage for disposable PostgreSQL\n')[1].split('      - name:', 1)[0]
-        self.assertIn("github.event_name == 'pull_request' && runner.os == 'Linux' && runner.environment == 'github-hosted'", step)
+        condition = " ".join(step.split("if: >-", 1)[-1].split("run: |", 1)[0].split())
+        self.assertEqual(condition,
+                         "runner.os == 'Linux' && runner.environment == 'github-hosted' && "
+                         "(github.event_name == 'pull_request' || "
+                         "(github.event_name == 'push' && github.ref == 'refs/heads/main'))")
         self.assertLess(rust.index('Prepare memory storage'), rust.index('bash tooling/dev-test.sh rust'))
         script = textwrap.dedent(step.split('        run: |\n')[1])
         with tempfile.TemporaryDirectory() as tmp:

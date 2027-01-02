@@ -306,7 +306,10 @@ jobs:
             echo "CATALYST_TEST_ROLLOUT_BASE=$RUNNER_TEMP/rollout-base" >> "$GITHUB_ENV"
           fi
       - name: Prepare memory storage for disposable PostgreSQL
-        if: github.event_name == 'pull_request' && runner.os == 'Linux' && runner.environment == 'github-hosted'
+        if: >-
+          runner.os == 'Linux' && runner.environment == 'github-hosted' &&
+          (github.event_name == 'pull_request' ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/main'))
         run: |
           # Cloning and dropping the scratch databases touches thousands of files per test.
           # Leave existing clusters alone, including a link left by a repeated setup.
