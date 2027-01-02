@@ -92,6 +92,13 @@ fn moving(app: &App, player: Entity) -> bool {
     app.world().get::<ActivePlayerMove>(player).is_some()
 }
 
+fn moving_at(velocity: Vec3) -> AvatarMovement {
+    AvatarMovement {
+        velocity,
+        ..default()
+    }
+}
+
 #[track_caller]
 fn assert_close(actual: Vec3, expected: Vec3) {
     assert!(
@@ -236,29 +243,82 @@ fn a_move_faster_than_a_scene_may_move_the_player_reports_that_cap() {
 
 #[test]
 fn a_controller_velocity_cancels_a_timed_move_where_it_is() {
+    // a reply to a tick of the move's second frame, the first that was sent after it started, and
+    // one of its middle
+    for frames in [1, 24] {
+        let (mut app, player) = moves();
+        let controller = controller(&mut app);
+        let mut answer = request(&mut app, TARGET, Some(LOOK_AT), Some(1.0));
+        run(&mut app, frames);
+        let reached = position(&app, player);
+
+        let sent = now(&app);
+        reply(&mut app, controller, sent, moving_at(Vec3::Z * 3.0));
+        assert!(take_reported(&mut app).is_some());
+        app.update();
+
+        assert_eq!(answer.try_recv(), Ok(false));
+        // the cancelled move reports no velocity on the frame it ends
+        assert_eq!(take_reported(&mut app), None);
+        assert_eq!(position(&app, player), reached);
+        // it never turns to the target it did not reach
+        assert_close(facing(&app, player), Vec3::X);
+        // the controller's own velocity is the movement step's to apply
+        assert_eq!(velocity(&app, player), Vec3::ZERO);
+        assert!(!physics_suppressed(&app));
+        assert!(!moving(&app, player));
+    }
+}
+
+#[test]
+fn a_late_velocity_cancels_a_timed_move_before_a_newer_reply_replaces_it() {
     let (mut app, player) = moves();
+    app.add_systems(PostUpdate, end_move_by_late_reply);
+    let controller = controller(&mut app);
     let mut answer = request(&mut app, TARGET, Some(LOOK_AT), Some(1.0));
     run(&mut app, 24);
     let reached = position(&app, player);
 
-    app.world_mut()
-        .get_mut::<ActivePlayerComponent<AvatarMovement>>(player)
-        .unwrap()
-        .component
-        .velocity = Vec3::new(0.0, 0.0, 3.0);
-    assert!(take_reported(&mut app).is_some());
-    app.update();
-
-    assert_eq!(answer.try_recv(), Ok(false));
-    // the cancelled move reports no velocity on the frame it ends
-    assert_eq!(take_reported(&mut app), None);
-    assert_eq!(position(&app, player), reached);
-    // it never turns to the target it did not reach
-    assert_close(facing(&app, player), Vec3::X);
-    // the controller's own velocity is the movement step's to apply
-    assert_eq!(velocity(&app, player), Vec3::ZERO);
+    let sent = now(&app);
+    reply(&mut app, controller, sent, moving_at(Vec3::Y * 8.0));
+    app.world_mut().run_schedule(PostUpdate);
+    // in the reply's own frame, so the movement step that follows applies the velocity
     assert!(!physics_suppressed(&app));
-    assert!(!moving(&app, player));
+
+    reply(&mut app, controller, sent, moving_at(Vec3::ZERO));
+    app.update();
+    assert_eq!(answer.try_recv(), Ok(false));
+    assert_eq!(position(&app, player), reached);
+    assert_eq!(velocity(&app, player), Vec3::ZERO);
+}
+
+#[test]
+fn a_late_reply_from_before_a_timed_move_does_not_cancel_it() {
+    // how many frames after the move's first the reply comes
+    for late in [0, 3] {
+        let (mut app, player) = moves();
+        let controller = controller(&mut app);
+        let falling = || moving_at(Vec3::new(3.0, -9.0, 0.0));
+        let sent = now(&app);
+        reply(&mut app, controller, sent, falling());
+
+        // the scene was sent the tick of the move's first frame before the move started
+        let mut answer = request(&mut app, TARGET, Some(LOOK_AT), Some(1.0));
+        let sent = now(&app);
+        run(&mut app, late);
+        reply(&mut app, controller, sent, falling());
+        app.update();
+        assert!(moving(&app, player), "late by {late}");
+
+        // told of the move, the scene asks for no velocity
+        for _ in 0..60 {
+            let sent = now(&app);
+            reply(&mut app, controller, sent, moving_at(Vec3::ZERO));
+            app.update();
+        }
+        assert_eq!(answer.try_recv(), Ok(true));
+        assert_eq!(position(&app, player), TARGET);
+    }
 }
 
 #[test]

@@ -39,6 +39,7 @@ use ipfs::{
 
 use scene_runner::{
     initialize_scene::{PortableScenes, PARCEL_SIZE},
+    movement_scene::take_late_reply,
     permissions::Permission,
     renderer_context::RendererSceneContext,
     update_world::{
@@ -80,24 +81,24 @@ impl Plugin for AvatarMovementPlugin {
         app.init_resource::<CentralCollisions>();
         app.init_resource::<PenetrationBounds>();
         app.init_resource::<SceneDrivenAnimationFeedback>();
+        app.init_resource::<UnplayedAnimation>();
 
         app.add_systems(Update, broadcast_movement_info.in_set(SceneSets::Init));
 
         app.add_systems(
             Update,
             (
-                ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
+                pick_movement,
                 ActivePlayerComponent::<AvatarLocomotionSettings>::pick_by_priority,
                 ActivePlayerComponent::<InputModifier>::pick_by_priority,
                 update_locomotion_speeds
                     .after(ActivePlayerComponent::<AvatarLocomotionSettings>::pick_by_priority),
-                update_priority_scene.after(
-                    ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
-                ),
+                update_priority_scene.after(pick_movement),
+                add_unplayed_animation
+                    .after(pick_movement)
+                    .before(update_scene_driven_animation),
                 update_scene_driven_animation
-                    .after(
-                        ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
-                    )
+                    .after(pick_movement)
                     .before(avatar::animate::animate)
                     .before(avatar::animate::play_scene_driven_sounds),
                 find_movement_scene_clips,
@@ -109,6 +110,10 @@ impl Plugin for AvatarMovementPlugin {
         app.add_systems(
             PostUpdate,
             (
+                take_late_reply,
+                (pick_movement, keep_unplayed_animation)
+                    .chain()
+                    .run_if(late_reply_taken),
                 apply_rotation,
                 apply_ground_collider_movement,
                 resolve_collisions,
@@ -156,13 +161,26 @@ fn update_locomotion_speeds(
 
 fn update_priority_scene(
     player: Query<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
+    colliders: Query<&SceneColliderData>,
     mut updates: ResMut<SceneUpdates>,
 ) {
-    let scene = player
+    let active = player
         .single()
         .ok()
+        .filter(|active| active.scene() != Entity::PLACEHOLDER);
+    let scene = active.map(|active| active.scene());
+
+    // A reply also moves the colliders of the scene's entities, which are placed before a late one is
+    // taken. So a scene that has any, or is on parcels, keeps to the loop.
+    updates.movement_scene.entity = active
+        .filter(|active| active.scene_is_portable)
         .map(|active| active.scene())
-        .filter(|&e| e != Entity::PLACEHOLDER);
+        .filter(|scene| {
+            colliders.get(*scene).ok().is_none_or(|colliders| {
+                let of_entity = |id: &ColliderId| colliders.get_collider_entity(id).is_some();
+                !colliders.iter().any(of_entity)
+            })
+        });
 
     match scene {
         Some(scene) => {
@@ -199,6 +217,66 @@ fn find_movement_scene_clips(
         if let Some(clips) = clips {
             commands.entity(entity).try_insert(clips);
         }
+    }
+}
+
+/// The scene and the animation of a late reply. `SceneSets::PostLoop` plays it a frame later, when a
+/// newer reply can have replaced it, and a clip's seek, fade and sounds come in one reply only.
+#[derive(Resource, Default)]
+struct UnplayedAnimation(Option<(Entity, MovementAnimation)>);
+
+/// Picks the player's movement, in `SceneSets::PostLoop` and again by a late reply. Both run the one
+/// cached system: a second one would take a movement the first has already seen for a new one.
+pub fn pick_movement(world: &mut World) {
+    let pick = ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority;
+    world.run_system_cached(pick).unwrap();
+}
+
+/// Whether the player's scene has replied since the last pick.
+fn late_reply_taken(
+    player: Query<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
+    scenes: Query<&RendererSceneContext>,
+) -> bool {
+    player.single().is_ok_and(|active| {
+        let scene = scenes.get(active.scene);
+        scene.is_ok_and(|context| context.last_update_frame != active.scene_last_update)
+    })
+}
+
+fn keep_unplayed_animation(
+    player: Single<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
+    mut unplayed: ResMut<UnplayedAnimation>,
+) {
+    let animation = player.component.animation.clone();
+    unplayed.0 = animation.map(|animation| (player.scene, animation));
+}
+
+/// Adds to the animation of a reply received in the loop what the late one before it left unplayed:
+/// the sounds it lacks and, for the same clip, the seek and the fade. A reply with no animation plays
+/// none of it.
+fn add_unplayed_animation(
+    mut player: Query<&mut ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
+    mut unplayed: ResMut<UnplayedAnimation>,
+    frame: Res<FrameCount>,
+) {
+    let (Some((scene, mut late)), Ok(mut active)) = (unplayed.0.take(), player.single_mut()) else {
+        return;
+    };
+    // with no newer reply the late one is still the player's, and plays whole
+    if active.scene != scene || active.scene_last_update != frame.0 {
+        return;
+    }
+    if let Some(animation) = active.component.animation.as_mut() {
+        if animation.src == late.src {
+            animation.playback_time = animation.playback_time.or(late.playback_time);
+            // used only if the clip starts now, and then the late reply is what started it
+            animation.transition_seconds = late.transition_seconds;
+        }
+        // a scene can hold one list over replies, which plays once; `merge_riders` in `comms` and
+        // `PendingSceneAnim::take_due` in `avatar` merge replaced animations too, but keep both
+        // lists, as a sender leaves such repeats out
+        late.sounds.retain(|late| !animation.sounds.contains(late));
+        animation.sounds.splice(..0, late.sounds);
     }
 }
 
@@ -430,8 +508,15 @@ impl FromConfig for AvatarLocomotionSettings {
     }
 }
 
+/// The most sounds one reply plays; the rest of its list is dropped. The default movement scene
+/// lists a few at most, and the list's length is the scene's choice, so it bounds the work on them.
+const MAX_SOUNDS: usize = 32;
+
 impl From<PbAvatarMovement> for AvatarMovement {
-    fn from(value: PbAvatarMovement) -> Self {
+    fn from(mut value: PbAvatarMovement) -> Self {
+        if let Some(animation) = value.animation.as_mut() {
+            animation.sounds.truncate(MAX_SOUNDS);
+        }
         Self {
             velocity: value.velocity.unwrap_or_default().world_vec_to_vec3(),
             orientation: value.orientation,
@@ -469,6 +554,13 @@ pub struct ActivePlayerComponent<C: Component> {
 impl<C: Component> ActivePlayerComponent<C> {
     pub fn scene(&self) -> Entity {
         self.scene
+    }
+
+    /// Whether the scene tick that produced `component` was sent after `time` (engine dispatch
+    /// clock). A tick of the frame that starts at `time` was not: it left before that frame's
+    /// `SceneSets::RestrictedActions`, so the scene knew nothing of what they did.
+    pub fn sent_after(&self, time: f64) -> bool {
+        self.initiated_at > time
     }
 }
 
@@ -774,14 +866,12 @@ fn finite_push(vector: Option<Vector3>) -> Vector3 {
 // was initiated before the most recent movePlayerTo placement — such a tick read a
 // pre-teleport transform: its velocity was for where the player was, and applying its
 // orientation would clobber an imposed facing.
-// Strict `>` (here as `<=` to suppress) treats a same-frame dispatch as stale, since
-// `last_sent` is captured before the restricted-action runs and shares the frame's timestamp.
 fn movement_suppressed(
     movement_control: &EngineMovementControl,
     movement: &ActivePlayerComponent<AvatarMovement>,
 ) -> bool {
     movement_control.avatar_physics_suppressed()
-        || movement.initiated_at <= movement_control.accept_movement_after
+        || !movement.sent_after(movement_control.accept_movement_after)
 }
 
 // Movement pipeline step 1 (see the PBAvatarMovement proto comment): set the avatar
@@ -2329,6 +2419,9 @@ mod tests {
         assert!(app.world().get::<LocalFilePathsClip>(player).is_none());
     }
 }
+
+#[cfg(test)]
+mod late_reply_tests;
 
 #[cfg(test)]
 mod scene_reach_tests;
