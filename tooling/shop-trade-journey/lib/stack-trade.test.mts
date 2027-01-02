@@ -1,5 +1,6 @@
 import { readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { ReadFailure } from "./stack-life.mts";
 import { tradeReport, type TradeEvidence } from "./stack-trade-journey.mts";
 import type { Context, Step } from "./scenarios.mts";
 import { test } from "node:test";
@@ -137,3 +138,51 @@ test("a stop on the local sign-in page saves a masked picture and a failed step"
     rmSync(dirname(dirname(report.folder)), { recursive: true, force: true });
   }
 });
+
+for (const fault of ["slow", "read refused", "aborted", "stop during picture", "wrong origin", "still on login", "last picture"]) {
+  test("sign-in pictures with " + fault, async () => {
+    const evidence: TradeEvidence = { answered: 0 };
+    const limits: (number | undefined)[] = [];
+    let url = fault === "wrong origin" ? "https://192.0.2.1/shop" : sites + "/shop";
+    const page = {
+      url: () => url, getByText() {}, locator() { return {}; },
+      async screenshot({ timeout }: { timeout?: number }) {
+        limits.push(timeout);
+        if (limits.length === 1) {
+          if (fault === "slow") throw Object.assign(Error("private detail"), { name: "TimeoutError" });
+          if (fault === "read refused") throw new ReadFailure("browser balance", "before login");
+          if (fault === "aborted") throw new DOMException("interrupted", "AbortError");
+          if (fault === "stop during picture") await evidence.onStop!();
+        } else if (fault === "last picture") throw Error("strict capture");
+        return Buffer.from("masked");
+      },
+    };
+    const c = { sites, a: { name: "A", page }, b: { name: "B", page: { url: () => "about:blank" } } } as unknown as Context;
+    const step = { part: "given", actor: "A", name: "Sign in" } as Step;
+    const report = tradeReport("UC-11b", "fixture", c, "Listing", [step], evidence);
+    try {
+      const result = report.record(step, async s => {
+        await s.shot("Before pressing Sign in");
+        assert.notEqual(fault, "stop during picture", "the click must not go ahead");
+        url = sites + "/auth/login";
+        await s.shot("Wallet choice");
+        await s.screen();
+        if (fault !== "still on login") url = sites + "/shop/overview";
+      }, true);
+      if (fault === "slow") await result;
+      else await assert.rejects(result, fault === "read refused" ? /Unexpected local read/ :
+        fault === "aborted" ? /interrupted/ : fault === "stop during picture" ? /Local trade refused/ :
+        fault === "last picture" ? /strict capture/ : /Unexpected capture page/);
+      const [row] = JSON.parse(readFileSync(join(report.folder, "run.json"), "utf8")).steps;
+      assert.equal(row.ok, fault === "slow");
+      if (fault === "slow") {
+        assert.deepEqual(limits, [1500, undefined]);
+        assert.equal(row.shots.length, 1);
+        assert.equal(row.notes.at(-1), "A sign-in picture couldn't be taken");
+        assert.doesNotMatch(JSON.stringify(row), /private detail/);
+      } else if (fault === "wrong origin") assert.equal(limits.length, 0);
+    } finally {
+      rmSync(dirname(dirname(report.folder)), { recursive: true, force: true });
+    }
+  });
+}

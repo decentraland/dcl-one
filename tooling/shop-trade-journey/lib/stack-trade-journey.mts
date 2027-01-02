@@ -13,7 +13,7 @@ import { nothingElse, opensBell, panelOf, watchBell, type Context, type Person, 
 import { throughSite } from "./stack-email.mts";
 import type { Store } from "./stack-gateway.mts";
 import { requireTrade as check, tradePath } from "./stack-intent.mts";
-import { captureMask } from "./stack-purchase.mts";
+import { localPicture, loginPictures } from "./stack-purchase.mts";
 import { relayOrigin, relayPath } from "./stack-send.mts";
 import { guardedReads, tradeChain, tradeNotices, tradeRead, tradeRequest, tradeSource, tradeWallet, type TradeId } from "./stack-trade.mts";
 
@@ -183,23 +183,22 @@ export function tradeReport(id: TradeId, commit: string, c: Context, title: stri
       run.steps.push(row);
       save();
       const current = actor === "B" ? c.b : c.a;
-      async function capture(x: Person, timeout?: number) {
-        const url = new URL(x.page.url());
-        check(url.origin === c.sites && (url.pathname.startsWith("/shop") ||
-          (signingIn && x === current && ["/auth/login", "/auth/quick-setup"].includes(url.pathname))));
+      let stopped = false;
+      function missed(note: string) { row.notes.push(note); save(); }
+      async function capture(x: Person, when: "before" | "stop" | "step" = "step") {
+        const png = await localPicture(x.page, c.sites, false, signingIn && when !== "step" ? missed : undefined,
+          when === "stop" ? 1500 : undefined);
+        if (when === "before") check(!stopped);
+        if (!png) return;
         const file = String(++count).padStart(3, "0") + "-" + x.name + ".png";
-        const png = await x.page.screenshot({ timeout, animations: "disabled", maskColor: "#292337",
-          style: "iframe, input, textarea { visibility: hidden !important }",
-          mask: [x.page.getByText(captureMask), x.page.locator('[aria-label^="Account: "]')] });
         writeFileSync(join(folder, file), png, { mode: 0o600, flag: "wx" });
         row.shots.push({ window: x.name, file });
         if (signingIn || stopped) save();
       }
       const refuse = (): never => { throw Error("Unexpected payment or permission"); };
-      let stopped = false;
       evidence.onStop = async () => {
         stopped = true;
-        await capture(current, 1500);
+        await capture(current, "stop");
       };
       let dialog = "";
       try {
@@ -225,9 +224,11 @@ export function tradeReport(id: TradeId, commit: string, c: Context, title: stri
               throw Error("Local observation timed out");
             },
             permission: refuse, permissions: () => 0, dispatched: refuse, sent: refuse,
+            ...(signingIn && loginPictures(() => capture(current, "before"))),
           });
+          if (signingIn && !stopped) await capture(current);
         } finally {
-          for (const x of [current, current === c.a ? c.b : c.a])
+          if (!signingIn) for (const x of [current, current === c.a ? c.b : c.a])
             if (!stopped && x.page.url() !== "about:blank") await capture(x);
         }
         check(!stopped && row.shots.length);
