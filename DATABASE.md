@@ -6461,6 +6461,27 @@ while an older binary runs, the feed is a scan. A `migrate` that stops between
 the two leaves the old index, valid and under the same name, so `schema
 status` does not report it: run `migrate` again itself.
 
+`place_positions_path_gin` answers which places hold a parcel: the head counts of
+the lists sorted by most active, the POI sync, an event's place and
+`explore.local_visits`. `fastupdate` is off, because a lookup of many parcels reads
+the pending list once for each. With 24,333 made-up places on a local PostgreSQL 18,
+the head count of 300 parcels takes, by the places written since the last vacuum:
+
+| places written | `fastupdate` on | off |
+| --- | --- | --- |
+| 100 | 11 ms | 10 ms |
+| 2,400 | 42 ms | 10 ms |
+| 8,000 | 115 to 130 ms | 10 ms |
+| 24,333 | 90 ms, a scan of the table | 12 ms |
+
+A write costs the same within the noise: 1,000 places take 34 to 38 ms with it on
+and 36 to 39 ms with it off. The index keeps its name and is in
+`CONCURRENT_INDEXES`, so a migration drops the one with a pending list and builds
+this one (35 ms for those rows) beside the readers and the writers. Until the
+build ends the lookups scan the table, about 100 ms each. Run `catalyst schema
+migrate` explicitly: `schema status` compares an index by name and validity, so
+with nothing else pending it reports no work.
+
 ## Place catalogue mirror starts and derived-row reads
 
 **Historical catalogues.** The server no longer schedules imports of places,
