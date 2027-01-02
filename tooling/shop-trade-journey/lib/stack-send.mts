@@ -6,15 +6,15 @@ import { writeFileSync, readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
-  type Hex, type PrivateKeyAccount, type TransactionReceipt, type TransactionSerialized,
+  hashTypedData, type Hex, type PrivateKeyAccount, type TransactionReceipt, type TransactionSerialized,
   encodeFunctionData, keccak256, maxUint256, parseAbi, parseTransaction, recoverTransactionAddress,
   parseSignature, serializeTransaction, verifyTypedData, zeroHash, parseEventLogs, erc721Abi, zeroAddress, toHex,
 } from "viem";
 import { contracts, envelope, exactCall, one, relayData, same, type Terms } from "./amoy-intent.mts";
-import { acceptance, movements, tradeState, type BoundOrder } from "./stack-accept.mts";
+import { acceptance, cancellation, effect, movements, permission, tradeState, type BoundOrder, type Call, type Kept } from "./stack-accept.mts";
 import { royalties } from "./stack-store.mts";
-import { admission, readStored, tradePath, validIdentity, walletDraft, type TradePost } from "./stack-intent.mts";
-import { planFor, storeStep } from "./stack-plan.mts";
+import { admission, readStored, tradePath, validIdentity, walletDraft, type TradePost, type TradeStatus } from "./stack-intent.mts";
+import { isTrade, planFor, signsTrade, storeStep, tradeCases, type TradeId } from "./stack-plan.mts";
 import type { Lifetime } from "./stack-life.mts";
 import type { Rpc } from "./stack-store.mts";
 
@@ -32,7 +32,7 @@ function check(value: unknown): asserts value {
 }
 
 export type TradeInput = { params: unknown[] } | { headers: Record<string, string>; body: unknown };
-type AfterPublication = (state: "open" | "sold") => Promise<void>;
+type AfterPublication = (state: Kept["status"]) => Promise<void>;
 
 function message(input: TradeInput, signer: Hex) {
   check("params" in input && Array.isArray(input.params) && input.params.length === 2);
@@ -44,8 +44,10 @@ function message(input: TradeInput, signer: Hex) {
 type Lane = {
   browserTrade?: boolean;
   trade?: {
-    id: "UC-11b" | "UC-18a"; seller: PrivateKeyAccount; creator: Hex; ticket: string; firstPass: string; deadline: number;
-    bind(signer: Hex, digest: Hex, salt: Hex, listingHash?: Hex): BoundOrder;
+    id: TradeId; actors: Record<"a" | "b", PrivateKeyAccount>; creator: Hex; deadline: number;
+    // One ticket for each trade that the case stores, and one for each publication before the last.
+    tickets: string[]; passes: string[];
+    bind(signer: Hex, digest: Hex, salt: Hex, listingHash?: Hex, price?: bigint): BoundOrder;
     headers(actor: "a" | "b"): Promise<Record<string, string>>;
     tick(id: string, effective: number, active: () => boolean): Promise<bigint>;
   };
@@ -129,17 +131,21 @@ export async function inspectRelay(raw: Hex, relay: Hex, step: number, sig: Hex,
   return { hash: keccak256(raw), price, limit: tx.gas, to: target.toLowerCase(), data: tx.data };
 }
 
-type Deal = { bound: BoundOrder; order: Terms; proof: Awaited<ReturnType<typeof acceptance>>; rates: Awaited<ReturnType<typeof tradeState>>["rates"] };
+type State = Awaited<ReturnType<typeof tradeState>>;
+// What the lane expects of the chain between two steps. `sent`: the one relayed call ran.
+type Market = { order: Terms; rates: State["rates"]; sent: boolean; kept: Kept[] };
+// The one relayed call being sent, and what the trades become once it is mined.
+type Deal = { action: string; call: Call; becomes?: "sold" | "cancelled" };
 
-async function marketState(lane: Lane, deal: Deal, sold: boolean) {
+async function marketState(lane: Lane, { order, rates, sent, kept }: Market) {
   check(lane.trade);
-  const state = await tradeState(lane.read, deal.order, lane.relay, lane.trade.creator, sold, deal.bound);
-  check(state.marketIndex === deal.order.marketIndex && isDeepStrictEqual(state.rates, deal.rates));
+  const state = await tradeState(lane.read, order, lane.relay, lane.trade.creator, sent, kept);
+  check(state.marketIndex === order.marketIndex && isDeepStrictEqual(state.rates, rates));
   return state;
 }
 
 type Decoded = Awaited<ReturnType<typeof inspect>>;
-async function reconcile(lane: Lane, step: number, tx: Decoded, before: Awaited<ReturnType<typeof snapshot>>, deal?: Deal) {
+async function reconcile(lane: Lane, step: number, tx: Decoded, before: Awaited<ReturnType<typeof snapshot>>, deal?: Deal, market?: Market) {
   const { read, buyer, collection, relay } = lane;
   // Anvil can return the hash before its autominer publishes the block.
   for (let i = 0; i < 100 && BigInt(String(await read("eth_blockNumber", []))) === before.height; i++)
@@ -148,7 +154,15 @@ async function reconcile(lane: Lane, step: number, tx: Decoded, before: Awaited<
   check(block.transactions.length === 1 && block.transactions[0] === tx.hash);
   const r = await read("eth_getTransactionReceipt", [tx.hash]) as Omit<TransactionReceipt, "status"> & { status: Hex };
   check(r);
-  const after = deal ? await marketState(lane, deal, true) : await snapshot(lane, step + 1);
+  if (deal) {
+    check(market && !market.sent);
+    market.sent = true;
+    if (deal.becomes) {
+      check(market.kept.length === 1);
+      market.kept[0].status = deal.becomes;
+    }
+  }
+  const after = market ? await marketState(lane, market) : await snapshot(lane, step + 1);
   const mined = await read("eth_getTransactionByHash", [tx.hash]) as {
     hash: Hex; from: Hex; to: Hex; input: Hex; nonce: Hex; blockHash: Hex; blockNumber: Hex;
   };
@@ -161,8 +175,11 @@ async function reconcile(lane: Lane, step: number, tx: Decoded, before: Awaited<
   const used = BigInt(r.gasUsed), price = BigInt(r.effectiveGasPrice);
   check(used > 0n && used <= tx.limit && price > 0n && price <= tx.price && before.balance - after.balance === used * price);
   const cost = { used: String(used), limit: String(tx.limit), price: String(price), maximum: String(tx.price) };
-  if (deal) {
-    movements(r.logs, deal.order, deal.rates, deal.proof);
+  if (deal && market) {
+    if (deal.becomes === "sold") {
+      check("digest" in deal.call);
+      movements(r.logs, market.order, market.rates, deal.call);
+    } else effect(r.logs, market.order, deal.action, deal.call);
     await lane.verify();
     return cost;
   }
@@ -243,14 +260,19 @@ export async function publishHead(port: number, ticket: string, height: bigint) 
 
 export async function writeGate(life: Lifetime, lane: Lane) {
   const { trade } = lane;
-  check(!trade || (!lane.buying && ["UC-11b", "UC-18a"].includes(trade.id)));
-  const order = trade ? admission(trade.ticket) : undefined;
+  check(!trade || (!lane.buying && isTrade(trade.id)));
+  const count = trade && tradeCases[trade.id];
+  const passes = trade ? [...trade.passes, lane.publication] : [];
+  check(!trade || !count || (trade.tickets.length === count.trades && passes.length === count.publications &&
+    new Set([...trade.tickets, ...passes]).size === count.trades + count.publications));
+  let order: ReturnType<typeof admission> | undefined;
+  let stored = 0, published = 0;
   const plan = planFor(trade?.id ?? (lane.buying ? "UC-01a" : "--prove-relay"));
   const sends = trade ? 1 : plan.length;
-  let deal: Deal | undefined;
+  let deal: Deal | undefined, market: Market | undefined;
   const t = terms(lane.buyer.address, lane.collection);
   const ticket = randomBytes(32).toString("hex");
-  let step = 0, phase = "ready", minedHead = 0n;
+  let step = 0, phase = "ready", minedHead = 0n, lastHead = 0n;
   let sig: Hex, posted: unknown, confirmed: Hex | undefined;
   const costs: Awaited<ReturnType<typeof reconcile>>[] = [];
   const close = () => { if (server.listening) server.close(); };
@@ -274,8 +296,8 @@ export async function writeGate(life: Lifetime, lane: Lane) {
         Array.isArray(call.params) && call.params.length === 1 && typeof call.params[0] === "string");
       const raw = call.params[0] as TransactionSerialized;
       check(!!trade === !!deal);
-      const tx = deal ? await inspectRelay(raw, lane.relay, step, sig, deal.proof) : await inspect(raw, lane.relay, t, step, sig);
-      const before = deal ? await marketState(lane, deal, false) : await snapshot(lane, step);
+      const tx = deal ? await inspectRelay(raw, lane.relay, step, sig, deal.call) : await inspect(raw, lane.relay, t, step, sig);
+      const before = market ? await marketState(lane, market) : await snapshot(lane, step);
       check(before.balance >= tx.price * tx.limit);
       await lane.verify();
       live("checking");
@@ -284,7 +306,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
       const journal = lane.root + "/relay-" + step;
       writeFileSync(journal, tx.hash + "\n", { mode: 0o600, flag: "wx", flush: true });
       check(await lane.send(raw) === tx.hash);
-      const cost = await reconcile(lane, step, tx, before, deal);
+      const cost = await reconcile(lane, step, tx, before, deal, market);
       live("reserved");
       minedHead = before.height + 1n;
       costs.push(cost);
@@ -303,115 +325,156 @@ export async function writeGate(life: Lifetime, lane: Lane) {
   const bound = server.address();
   check(bound && typeof bound !== "string");
   const relay: { hash: Hex }[] = [];
-  // A browser resumes the same proof four times, once for each signature and its corresponding POST.
+  // A browser resumes the same proof twice a step, once for the signature and once for its POST.
   async function* runTrade(port: number, api: number, ca: Buffer, page?: { first: TradeInput; notices: AfterPublication }):
       AsyncGenerator<Hex | Record<string, unknown>, Record<string, unknown>, TradeInput> {
     check(!!page === !!lane.browserTrade);
-    check(trade && order);
+    check(trade && count);
     phase = "checking trade";
     const book = (await exchange(port, ca)).amoy as Record<string, string>;
-    const { market, mana } = contracts(t);
-    check(book.MarketplaceV5.toLowerCase() === market.toLowerCase() && book.MANAToken.toLowerCase() === mana.toLowerCase() &&
+    const targets = contracts(t);
+    check(book.MarketplaceV5.toLowerCase() === targets.market.toLowerCase() && book.MANAToken.toLowerCase() === targets.mana.toLowerCase() &&
       book.RoyaltiesManager.toLowerCase() === royalties.toLowerCase());
-    const actors = { a: trade.seller, b: lane.buyer };
-    const [create, take] = plan;
-    const signer = actors[create.actor], caller = actors[take.actor];
-    check(signer !== caller && (create.action === "listing" || create.action === "offer"));
-    const terms = { ...t, id: trade.id, account: signer.address, other: caller.address, token: "1" };
+    // Every trade of a case has one signer. The other person only accepts.
+    const maker = plan.find(part => signsTrade(part.action))!.actor;
+    const signer = trade.actors[maker], other = trade.actors[maker === "a" ? "b" : "a"];
+    check(signer !== other);
+    const terms = { ...t, id: trade.id, account: signer.address, other: other.address, token: "1" };
     const { marketIndex, rates, balance } = await tradeState(lane.read, terms, lane.relay, trade.creator, false);
-    check(balance >= take.cap * feeCap);
+    check(balance >= plan.find(part => part.cap)!.cap * feeCap);
     terms.marketIndex = marketIndex;
-    await lane.verify();
-    live("checking trade");
-    const request = page && message(page.first, signer.address);
-    const effective = page ? request.message.checks.effective : String(Math.floor(Date.now() / 1000));
-    const salt = page ? request.message.checks.salt : toHex(randomBytes(32));
-    const draft = walletDraft(terms, create.action === "listing" ? "list" : "offer", effective, salt, trade.deadline);
-    if (page) {
-      const { EIP712Domain } = envelope(terms, "market", "0x", true).types;
-      same(request, { ...draft.typed, types: { EIP712Domain, ...draft.typed.types } });
-    }
-    const signed = await signer.signTypedData(draft.typed as never);
-    live("checking trade");
-    let post: TradePost, headers: Record<string, string>, proof: Awaited<ReturnType<typeof acceptance>>;
-    let stage = "signed body";
-    try {
-      if (page) {
-        const input = yield signed;
-        check("body" in input);
-        post = input.body as TradePost;
-        draft.checkPost(signed, post);
-        stage = "identity headers";
-        headers = input.headers;
-      } else {
-        post = draft.post(signed);
-        stage = "identity headers";
-        headers = await trade.headers(create.actor);
-      }
-      validIdentity(headers, post.signer);
-      stage = "acceptance";
-      proof = await acceptance(terms, draft, post);
-      stage = "reservation";
+    market = { order: terms, rates, sent: false, kept: [] };
+    const records: ReturnType<typeof readStored>[] = [];
+    let call: Call | undefined;
+    const status = async (i: number, value: TradeStatus) =>
+      records[i].check(await exchange(port, ca, undefined, tradePath + "/" + records[i].id), value);
+    // After each publication the Shop says of every stored trade what the contract says.
+    const publish = async (height: bigint) => {
+      const pass = passes[published++];
+      check(pass && pass !== ticket && market?.kept.length);
+      await lane.verify();
+      live("publishing");
+      await publishHead(api, pass, height);
+      for (const [i, kept] of market.kept.entries()) await status(i, kept.status);
+      if (page) await page.notices(market.kept.at(-1)!.status);
+      live("publishing");
+    };
+    let input = page?.first, head = 0n;
+
+    for (const [index, part] of plan.entries()) {
+      const last = index + 1 === plan.length;
+      const actor = trade.actors[part.actor];
+      // A refusal is final, so no step may set its phase over one.
+      live(index ? "between" : "checking trade");
+      phase = "checking trade";
+      const before = await marketState(lane, market);
+      check(!head || before.height === head);
+      await lane.verify();
       live("checking trade");
-      order.reserve(post, headers);
-    } catch {
-      console.error("Local trade refused at " + stage);
-      throw Error("Local trade refused");
+      if (signsTrade(part.action)) {
+        check(actor === signer && stored < count.trades);
+        const request = input && message(input, signer.address);
+        const effective = request ? request.message.checks.effective : String(Math.floor(Date.now() / 1000));
+        const salt = request ? request.message.checks.salt : toHex(randomBytes(32));
+        const draft = walletDraft(terms, part.action === "listing" ? "list" : part.action as "offer" | "reprice", effective, salt, trade.deadline);
+        if (request) {
+          const { EIP712Domain } = envelope(terms, "market", "0x", true).types;
+          same(request, { ...draft.typed, types: { EIP712Domain, ...draft.typed.types } });
+        }
+        const signed = await signer.signTypedData(draft.typed as never);
+        live("checking trade");
+        let post: TradePost, headers: Record<string, string>;
+        let stage = "signed body";
+        try {
+          if (page) {
+            input = yield signed;
+            check("body" in input);
+            post = input.body as TradePost;
+            draft.checkPost(signed, post);
+            stage = "identity headers";
+            headers = input.headers;
+          } else {
+            post = draft.post(signed);
+            stage = "identity headers";
+            headers = await trade.headers(part.actor);
+          }
+          validIdentity(headers, post.signer);
+          stage = "acceptance";
+          check(await verifyTypedData({ ...draft.typed, address: signer.address, signature: signed } as never));
+          const next = plan[index + 1];
+          if (next) call = await (count.end === "sold" ? acceptance : cancellation)(terms, draft, post);
+          stage = "reservation";
+          live("checking trade");
+          order = admission(trade.tickets[stored]);
+          order.reserve(post, headers);
+        } catch {
+          console.error("Local trade refused at " + stage);
+          throw Error("Local trade refused");
+        }
+        phase = "storing";
+        const created = await exchange(port, ca, post, tradePath, headers);
+        const record = readStored(created, post);
+        live("storing");
+        order.stored();
+        check(records.every(r => r.id !== record.id));
+        const hash = keccak256(signed), digest = hashTypedData(draft.typed as never);
+        writeFileSync(lane.root + "/stored-trade" + (stored ? "-" + (stored + 1) : ""), JSON.stringify({ id: record.id, hash }),
+          { flag: "wx", flush: true, mode: 0o600 });
+        stored++;
+        records.push(record);
+        await status(records.length - 1, "unknown");
+        await lane.verify();
+        live("storing");
+        const bound = trade.bind(signer.address, digest, draft.typed.message.checks.salt as Hex,
+          page && part.action !== "offer" ? hash : undefined, part.action === "reprice" ? one * 3n / 2n : one);
+        phase = "ticking";
+        head = lastHead = await trade.tick(record.id, Number(effective), () => !life.closing && phase === "ticking");
+        live("ticking");
+        market.kept.push({ bound, status: "open" });
+        phase = "publishing";
+        await publish(head);
+        check((await marketState(lane, market)).height === head);
+        live("publishing");
+        phase = last ? "done" : "between";
+        if (last) return created;
+        if (page) input = yield created;
+        continue;
+      }
+
+      check(!market.sent && before.balance >= part.cap * feeCap);
+      const becomes = part.action === "accept" || part.action === "resale" ? "sold" as const
+        : part.action === "remove" || part.action === "withdraw" ? "cancelled" as const : undefined;
+      check(!becomes === !stored);
+      if (!stored) call = permission(terms);
+      check(call);
+      check(call.account === actor.address);
+      if (input) same(message(input, actor.address), call.asked);
+      await call.check(call.data);
+      deal = { action: part.action, call, becomes };
+      await lane.verify();
+      live("checking trade");
+      sig = await actor.signTypedData({ ...call.typed, primaryType: "MetaTransaction" });
+      live("checking trade");
+      posted = { transactionData: { from: actor.address, params: [call.target, relayData(actor.address, call.data, sig, part.packed)] } };
+      if (page) {
+        input = yield sig;
+        check("body" in input && !Object.keys(input.headers).length);
+        same(input.body, posted);
+        posted = input.body;
+        live("checking trade");
+      }
+      phase = "signed";
+      const receipt = await exchange(port, ca, posted);
+      await accept(receipt);
+      head = lastHead = minedHead;
+      if (stored) await publish(head);
+      check((await marketState(lane, market)).height === head);
+      live("publishing");
+      phase = last ? "done" : "between";
+      if (last) return receipt;
+      if (page) input = yield receipt;
     }
-    phase = "storing";
-    const created = await exchange(port, ca, post, tradePath, headers);
-    const record = readStored(created, post);
-    live("storing");
-    order.stored();
-    writeFileSync(lane.root + "/stored-trade", JSON.stringify({ id: record.id, hash: proof.orderHash }),
-      { flag: "wx", flush: true, mode: 0o600 });
-    const status = async (value: "unknown" | "open" | "sold") =>
-      record.check(await exchange(port, ca, undefined, tradePath + "/" + record.id), value);
-    await status("unknown");
-    await lane.verify();
-    live("storing");
-    const bound = trade.bind(terms.account, proof.digest, draft.typed.message.checks.salt as Hex,
-      page && trade.id === "UC-11b" ? proof.orderHash : undefined);
-    phase = "ticking";
-    const height = await trade.tick(record.id, Number(effective), () => !life.closing && phase === "ticking");
-    live("ticking");
-    phase = "indexing trade";
-    await lane.verify();
-    live("indexing trade");
-    await publishHead(api, trade.firstPass, height);
-    await status("open");
-    if (page) {
-      await page.notices("open");
-      live("indexing trade");
-      const input = yield created;
-      const wanted = envelope({ ...terms, account: caller.address }, "market", proof.data, true);
-      same(message(input, caller.address), wanted);
-    }
-    deal = { bound, order: terms, proof, rates };
-    const before = await marketState(lane, deal, false);
-    check(before.height === height && before.balance >= take.cap * feeCap);
-    await proof.check(proof.data);
-    await lane.verify();
-    live("indexing trade");
-    sig = await caller.signTypedData({ ...proof.typed, primaryType: "MetaTransaction" });
-    live("indexing trade");
-    posted = { transactionData: { from: caller.address, params: [market, relayData(caller.address, proof.data, sig, take.packed)] } };
-    if (page) {
-      const input = yield sig;
-      check("body" in input && !Object.keys(input.headers).length);
-      same(input.body, posted);
-      posted = input.body;
-      live("indexing trade");
-    }
-    phase = "signed";
-    const receipt = await exchange(port, ca, posted);
-    await accept(receipt, api);
-    await status("sold");
-    await page?.notices("sold");
-    check((await marketState(lane, deal, true)).height === minedHead);
-    live("checking sale");
-    phase = "done";
-    return receipt;
+    throw Error("Local trade refused");
   }
 
   async function sign(port: number, params?: unknown[]) {
@@ -438,7 +501,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
   async function accept(reply: unknown, api?: number) {
     live("mined");
     check(confirmed && isDeepStrictEqual(reply, { ok: true, txHash: confirmed }));
-    if ((lane.buying || trade) && step + 1 === sends) {
+    if (lane.buying && step + 1 === sends) {
       phase = "publishing";
       check(api && lane.publication !== ticket);
       await lane.verify();
@@ -447,7 +510,7 @@ export async function writeGate(life: Lifetime, lane: Lane) {
       live("publishing");
     }
     relay.push({ hash: confirmed });
-    phase = ++step === sends ? (trade ? "checking sale" : "done") : "ready";
+    phase = ++step === sends ? (trade ? "publishing" : "done") : "ready";
   }
   return {
     port: bound.port, ticket, refuse, relay, browserTrade: lane.browserTrade,
@@ -458,14 +521,15 @@ export async function writeGate(life: Lifetime, lane: Lane) {
         try {
           const i = index;
           index = -1;
-          check(i >= 0 && i < 4 && plan[Math.floor(i / 2)].actor === who && ("params" in input) === (i % 2 === 0));
+          check(i >= 0 && i < 2 * plan.length && plan[Math.floor(i / 2)].actor === who && ("params" in input) === (i % 2 === 0));
           if (i === 0) {
             live("ready");
             proof = runTrade(port, api, readFileSync(lane.root + "/cert"), { first: input, notices });
           }
           const result = await (i ? proof.next(input) : proof.next());
-          check(!!result.done === (i === 3));
-          live(["checking trade", "indexing trade", "indexing trade", "done"][i]);
+          const last = i + 1 === 2 * plan.length;
+          check(!!result.done === last);
+          live(last ? "done" : i % 2 ? "between" : "checking trade");
           index = i + 1;
           return result.value;
         } catch { refuse(); throw Error("Local trade request refused"); }
@@ -483,11 +547,16 @@ export async function writeGate(life: Lifetime, lane: Lane) {
     },
     async verifyTrade() {
       live("done");
-      check(deal && (await marketState(lane, deal, true)).height === minedHead);
+      check(market && (await marketState(lane, market)).height === lastHead);
       await lane.verify();
       live("done");
     },
-    complete() { live("done"); check(costs.length === sends && relay.length === sends); return costs; },
+    complete() {
+      live("done");
+      check(costs.length === sends && relay.length === sends && (!count || (stored === count.trades && published === count.publications &&
+        market?.kept.at(-1)?.status === count.end)));
+      return costs;
+    },
     admitTrade(body: unknown, headers: Record<string, unknown>) {
       try {
         live("storing");

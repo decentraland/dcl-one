@@ -4,7 +4,8 @@ import { encodeAbiParameters, encodePacked, keccak256, toHex, type Hex } from "v
 import { AMOY_TRADE_CONTRACTS } from "./contracts.mts";
 import { AMOY } from "./places.mts";
 import { hex, pins } from "./stack-cache.mts";
-import { committee, fixtureReads, item, store, tradeSlots, word } from "./stack-store.mts";
+import { committee, fixtureReads, item, store, tradeSlots, word, setupBlocks } from "./stack-store.mts";
+import { tradeCases } from "./stack-plan.mts";
 
 const actor = (n: number) => toHex(n, { size: 20 });
 const [seller, buyer, creator, outsider] = [1, 2, 3, 4].map(actor);
@@ -131,4 +132,33 @@ for (const id of ["UC-11b", "UC-18a"] as const) test(id + " only serves this lan
   if (bid) deny(market, hash(trade(salt, signer, asset, units), 9));
   for (const other of [trade(word(9), caller, asset, units),
     trade(salt, caller, outsider, units), trade(salt, caller, asset, units + 1n)]) deny(market, hash(other, 9));
+});
+
+test("only the case with two trades starts one block lower, to stay inside the saved block hashes", () => {
+  assert.deepEqual(Object.entries(tradeCases).map(([id, { trades }]) => [id, setupBlocks(trades)]), [["UC-11b", 68], ["UC-13a", 68],
+    ["UC-14a", 67], ["UC-15a", 68], ["UC-16a", 68], ["UC-17a", 68], ["UC-18a", 68]]);
+  assert.equal(setupBlocks(), 68);
+});
+
+test("only the case that gives the MANA permission reads the buyer's nonce on the token, and only UC-14a binds two orders", () => {
+  const fresh = [creator, buyer, seller, collection];
+  for (const id of ["UC-11b", "UC-13a", "UC-14a", "UC-15a", "UC-16a", "UC-17a", "UC-18a"] as const) {
+    const slots = tradeSlots(id, { seller, buyer }, creator);
+    const lookup = fixtureReads("amoy", fresh, missing, undefined, true, true, undefined, slots);
+    const read = (to: Hex, slot: Hex) => lookup("eth_getStorageAt", [to, slot, pin]);
+    if (id === "UC-16a") assert.equal(read(mana, hash(buyer, 10)), word(0));
+    else assert.throws(() => read(mana, hash(buyer, 10)), /missing/);
+    for (const who of [seller, creator, outsider]) assert.throws(() => read(mana, hash(who, 10)), /missing/);
+    const signer = ["UC-16a", "UC-17a", "UC-18a"].includes(id) ? buyer : seller;
+    slots.bind(signer, word(7), word(8));
+    assert.throws(() => slots.bind(signer, word(7), word(8)));
+    if (id === "UC-14a") {
+      const price = 3n * 10n ** 18n / 2n;
+      const key = hash(slots.bind(signer, word(9), word(10), word(11), price).key, 5);
+      assert.equal(read(market, key), word(0));
+      const prior = keccak256(encodePacked(["bytes32", "address"], [word(10), buyer]));
+      assert.equal(read(market, hash(keccak256(encodePacked(["bytes32", "address", "uint256"], [prior, mana, price])), 9)), word(0));
+    }
+    assert.throws(() => slots.bind(signer, word(12), word(13)), /Unexpected local order/);
+  }
 });

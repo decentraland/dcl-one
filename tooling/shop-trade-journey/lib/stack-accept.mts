@@ -1,37 +1,63 @@
 import { type Hex, type Log, encodeFunctionData, hashTypedData, keccak256, maxUint256, pad, toEventSelector, toFunctionSelector, toHex, zeroAddress } from "viem";
 import { CALLS } from "./asked.mts";
-import { envelope, exactCall, one, same, type Terms } from "./amoy-intent.mts";
+import { contracts, envelope, exactCall, one, same, type Terms } from "./amoy-intent.mts";
 import { AMOY } from "./places.mts";
-import { planFor } from "./stack-plan.mts";
+import { isOffer, planFor, signsTrade, tradeCases, type TradeId } from "./stack-plan.mts";
 import { royalties } from "./stack-store.mts";
 import { requireTrade as check, type TradePost, type walletDraft } from "./stack-intent.mts";
 import type { Rpc } from "./stack-store.mts";
 
-export async function acceptance(order: Terms, draft: ReturnType<typeof walletDraft>, auth: TradePost) {
-  const { signature } = auth;
-  const [, step] = planFor(order.id);
-  const action = step.action;
-  check((action === "accept" || action === "resale") && step.packed);
-  const t = { ...order, account: order.other, other: order.account, orderHash: keccak256(signature) };
+type Draft = ReturnType<typeof walletDraft>;
+const bare = (v: { assetType: string; contractAddress: Hex; value: string }, beneficiary: Hex) => ({
+  assetType: BigInt(v.assetType), contractAddress: v.contractAddress, value: BigInt(v.value), beneficiary, extra: "0x" as const,
+});
+
+/** One relayed call on the signed trade: the other person's `accept`, or its own signer's `cancelSignature`. */
+async function tradeCall(order: Terms, draft: Draft, auth: TradePost, step: ReturnType<typeof planFor>[number]) {
+  const { signature } = auth, { action } = step;
+  const cancel = action === "remove" || action === "withdraw";
+  check((cancel || action === "accept" || action === "resale") && step.packed);
+  const t = { ...order, ...(!cancel && { account: order.other, other: order.account }), orderHash: keccak256(signature) };
   draft.check(draft.typed);
   draft.checkPost(signature, auth);
   const { checks: c, sent, received } = draft.typed.message;
-  const asset = (v: typeof sent[number], beneficiary: Hex) => ({
-    assetType: BigInt(v.assetType), contractAddress: v.contractAddress, value: BigInt(v.value), beneficiary, extra: "0x" as const,
-  });
   const trade = {
-    signer: order.account, signature, sent: [asset(sent[0], t.account)], received: [asset(received[0], order.account)],
+    signer: order.account, signature, sent: [bare(sent[0], t.account)], received: [bare(received[0], order.account)],
     checks: { ...c, salt: c.salt as Hex, uses: BigInt(c.uses), expiration: BigInt(c.expiration), effective: BigInt(c.effective),
       contractSignatureIndex: BigInt(c.contractSignatureIndex), signerSignatureIndex: BigInt(c.signerSignatureIndex), allowedProof: [] },
   };
-  const data = encodeFunctionData({ abi: CALLS, functionName: "accept", args: [[trade]] });
+  const data = encodeFunctionData({ abi: CALLS, functionName: cancel ? "cancelSignature" : "accept", args: [[trade]] });
   const validate = async (input: Hex) => {
     check(input === data && await exactCall(t, action, input) === input);
   };
   await validate(data);
-  return { data, typed: envelope(t, "market", data, false), account: t.account, target: AMOY.marketplace,
+  return { data, typed: envelope(t, "market", data, false), asked: envelope(t, "market", data, true), account: t.account, target: AMOY.marketplace,
     cap: step.cap, packed: step.packed, check: validate, digest: hashTypedData(draft.typed as never), orderHash: t.orderHash };
 }
+
+export async function acceptance(order: Terms, draft: Draft, auth: TradePost) {
+  check(tradeCases[order.id as TradeId]?.end === "sold");
+  return tradeCall(order, draft, auth, planFor(order.id)[1]);
+}
+
+export async function cancellation(order: Terms, draft: Draft, auth: TradePost) {
+  const step = planFor(order.id)[1];
+  check(step.action === "remove" || step.action === "withdraw");
+  return tradeCall(order, draft, auth, step);
+}
+
+/** The permission that the page asks for before the signature: the seller's for its items, or the buyer's for exactly 1 MANA. */
+export function permission(order: Terms) {
+  const [step] = planFor(order.id);
+  check((step.action === "permit-items" || step.action === "permit-mana") && !step.packed);
+  const asset = step.action === "permit-items" ? "collection" as const : "mana" as const;
+  const data = asset === "collection"
+    ? encodeFunctionData({ abi: CALLS, functionName: "setApprovalForAll", args: [AMOY.marketplace, true] })
+    : encodeFunctionData({ abi: CALLS, functionName: "approve", args: [AMOY.marketplace, one] });
+  return { data, typed: envelope(order, asset, data, false), asked: envelope(order, asset, data, true), account: order.account, target: contracts(order)[asset],
+    cap: step.cap, packed: step.packed, check: async (input: Hex) => { check(input === data); } };
+}
+export type Call = ReturnType<typeof permission> | Awaited<ReturnType<typeof tradeCall>>;
 
 export function settlement(collector: Hex, fee: bigint, royalty: bigint, recipient: Hex) {
   return { collector, fee, royalty, payee: recipient, share: one * royalty / 1_000_000n };
@@ -39,8 +65,9 @@ export function settlement(collector: Hex, fee: bigint, royalty: bigint, recipie
 const transfer = toEventSelector("Transfer(address,address,uint256)");
 export const traded = toEventSelector("Traded(address,bytes32,bytes32,(address,bytes,(uint256,uint256,uint256,bytes32,uint256,uint256,bytes32,bytes32[],(address,bytes4,bytes,bool)[]),(uint256,address,uint256,address,bytes)[],(uint256,address,uint256,address,bytes)[]))");
 
+// The token's holder, and who has the MANA.
 function parties(t: Terms) {
-  return t.id === "UC-11b" ? [t.account, t.other] : [t.other, t.account];
+  return isOffer(t.id as TradeId) ? [t.other, t.account] : [t.account, t.other];
 }
 
 export function movements(logs: Log[], t: Terms, rates: ReturnType<typeof settlement>, proof: Awaited<ReturnType<typeof acceptance>>) {
@@ -69,10 +96,37 @@ export function movements(logs: Log[], t: Terms, rates: ReturnType<typeof settle
   check(copies === 1 && spent === one && !owed.size);
 }
 
-export type BoundOrder = { key: Hex; tradeId: Hex };
+const approvedItems = toEventSelector("ApprovalForAll(address,address,bool)");
+const approvedMana = toEventSelector("Approval(address,address,uint256)");
+const cancelled = toEventSelector("SignatureCancelled(address,bytes32)");
 
-export async function tradeState(read: Rpc, t: Terms, relay: Hex, creator: Hex, sold: boolean, bound?: BoundOrder) {
+/** A permission or a cancellation moves nothing, and writes its one event on the contract it was sent to. */
+export function effect(logs: Log[], t: Terms, action: string, call: Call) {
+  check(logs.every(l => l.address.toLowerCase() === call.target.toLowerCase()) && !logs.some(l => l.topics[0] === transfer));
+  const events = logs.filter(l => [approvedItems, approvedMana, cancelled, traded].includes(l.topics[0]!));
+  check(events.length === 1);
+  const [{ topics, data }] = events;
+  if (action === "remove" || action === "withdraw") {
+    // MarketplaceV5 names the trade's digest here, and the signature's hash only in Traded.
+    check("digest" in call);
+    same(topics, [cancelled, pad(t.account), call.digest]);
+    return check(data === "0x");
+  }
+  same(topics, [action === "permit-items" ? approvedItems : approvedMana, pad(t.account), pad(AMOY.marketplace)]);
+  check(BigInt(data) === (action === "permit-items" ? 1n : one));
+}
+
+export type BoundOrder = { key: Hex; tradeId: Hex };
+export type Kept = { bound: BoundOrder; status: "open" | "sold" | "cancelled" };
+
+/** The whole state at one block. `sent`: the case's one relayed call ran. `kept`: what the contract says of each signed trade. */
+export async function tradeState(read: Rpc, t: Terms, relay: Hex, creator: Hex, sent: boolean, kept: Kept[] = []) {
   const [a, b] = parties(t);
+  const { permitted, end } = tradeCases[t.id as TradeId];
+  const step = planFor(t.id).find(part => !signsTrade(part.action))!;
+  const caller = step.action === "accept" || step.action === "resale" ? t.other : t.account;
+  const sold = sent && end === "sold";
+  const before = String(await read("eth_blockNumber", []));
   const market = AMOY.marketplace;
   const call = async (to: Hex, declaration: string, ...args: Hex[]) => {
     const data = toFunctionSelector(declaration) + args.map(v => pad(v).slice(2)).join("");
@@ -82,19 +136,24 @@ export async function tradeState(read: Rpc, t: Terms, relay: Hex, creator: Hex, 
   };
   for (const who of [a, b]) {
     check(await call(market, "signerSignatureIndex(address)", who) === 0n);
-    check(await call(market, "getNonce(address)", who) === BigInt(sold && who === t.other));
+    check(await call(market, "getNonce(address)", who) === BigInt(sent && permitted && who === caller));
   }
+  if (step.action === "permit-items") check(await call(t.collection, "getNonce(address)", a) === BigInt(sent));
+  if (step.action === "permit-mana") check(await call(AMOY.mana, "getNonce(address)", b) === BigInt(sent));
   const marketIndex = Number(await call(market, "contractSignatureIndex()"));
   check(Number.isSafeInteger(marketIndex));
   check(await call(t.collection, "ownerOf(uint256)", "0x01") === BigInt(sold ? b : a));
   check(await call(AMOY.mana, "balanceOf(address)", b) === (sold ? 0n : one));
-  check(await call(AMOY.mana, "allowance(address,address)", b, market) === maxUint256 - (sold ? one : 0n));
-  if (!sold) check(await call(t.collection, "isApprovedForAll(address,address)", a, market) === 1n);
-  check(!sold || bound);
-  if (bound) {
-    check(await call(market, "cancelledSignatures(bytes32)", bound.key) === 0n);
-    check(await call(market, "signatureUses(bytes32)", bound.key) === BigInt(sold));
-    check(await call(market, "usedTradeIds(bytes32)", bound.tradeId) === BigInt(sold));
+  check(await call(AMOY.mana, "allowance(address,address)", b, market) ===
+    (permitted ? maxUint256 - (sold ? one : 0n) : sent && step.action === "permit-mana" ? one : 0n));
+  if (!sold) check(await call(t.collection, "isApprovedForAll(address,address)", a, market) ===
+    BigInt(permitted || (sent && step.action === "permit-items")));
+  check(!sold || kept.length);
+  // Cancelled, sold and open differ here, read under the signer and the digest. The signature's own hash is never a key.
+  for (const { bound, status } of kept) {
+    check(await call(market, "cancelledSignatures(bytes32)", bound.key) === BigInt(status === "cancelled"));
+    check(await call(market, "signatureUses(bytes32)", bound.key) === BigInt(status === "sold"));
+    check(await call(market, "usedTradeIds(bytes32)", bound.tradeId) === BigInt(status === "sold"));
   }
   check(await call(market, "manaAddress()") === BigInt(AMOY.mana));
   check(await call(market, "royaltiesManager()") === BigInt(royalties));
@@ -106,7 +165,8 @@ export async function tradeState(read: Rpc, t: Terms, relay: Hex, creator: Hex, 
   check(fee + royalty < 1_000_000n && collector !== zeroAddress &&
     new Set([a,b,creator,collector,relay].map(v => v.toLowerCase())).size === 5);
   for (const tag of ["latest", "pending"])
-    check(BigInt(String(await read("eth_getTransactionCount", [relay, tag]))) === BigInt(sold));
-  return { marketIndex, rates: settlement(collector, fee, royalty, recipient),
-    height: BigInt(String(await read("eth_blockNumber", []))), balance: BigInt(String(await read("eth_getBalance", [relay, "latest"]))) };
+    check(BigInt(String(await read("eth_getTransactionCount", [relay, tag]))) === BigInt(sent));
+  const height = String(await read("eth_blockNumber", []));
+  check(height === before);
+  return { marketIndex, rates: settlement(collector, fee, royalty, recipient), height: BigInt(height), balance: BigInt(String(await read("eth_getBalance", [relay, "latest"]))) };
 }

@@ -321,10 +321,27 @@ async fn book_size(pool: &sqlx::PgPool, count: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn trade_route(app: axum::Router, pool: sqlx::PgPool, proof: Option<String>) -> axum::Router {
-    let proof = Arc::new(tokio::sync::Mutex::new(proof));
+/// The trades and the publications a case declares. Every other count is refused.
+fn trade_counts(trades: &str, publications: &str) -> anyhow::Result<(usize, usize)> {
+    match (trades, publications) {
+        ("1", "1") => Ok((1, 1)),
+        ("1", "2") => Ok((1, 2)),
+        ("2", "3") => Ok((2, 3)),
+        _ => anyhow::bail!("unexpected trade counts"),
+    }
+}
+
+/// The unused one-use tickets, one for each trade the case stores, and how many were used.
+#[derive(Default)]
+struct Book {
+    tickets: std::collections::VecDeque<String>,
+    stored: i64,
+}
+type SharedBook = Arc<tokio::sync::Mutex<Book>>;
+
+fn trade_route(app: axum::Router, pool: sqlx::PgPool, book: SharedBook) -> axum::Router {
     app.layer(axum::middleware::from_fn(move |req, next| {
-        store_trade(req, next, pool.clone(), proof.clone())
+        store_trade(req, next, pool.clone(), book.clone())
     }))
 }
 
@@ -332,32 +349,34 @@ async fn store_trade(
     mut req: axum::extract::Request,
     next: axum::middleware::Next,
     pool: sqlx::PgPool,
-    proof: Arc<tokio::sync::Mutex<Option<String>>>,
+    book: SharedBook,
 ) -> Result<axum::response::Response, axum::http::StatusCode> {
     use axum::http::{Method, StatusCode};
     if req.method() != Method::POST || req.uri().path() != "/shop-api/v1/trades" {
         return Ok(next.run(req).await);
     }
-    let mut slot = proof.try_lock().map_err(|_| StatusCode::FORBIDDEN)?;
+    let mut book = book.try_lock().map_err(|_| StatusCode::FORBIDDEN)?;
     if req.uri().authority().is_some()
         || req.uri().query().is_some()
-        || slot.is_none()
+        || book.tickets.is_empty()
         || req.headers().get_all("x-local-proof").iter().count() != 1
         || req
             .headers_mut()
             .remove("x-local-proof")
             .as_ref()
             .and_then(|v| v.to_str().ok())
-            != slot.as_deref()
+            != book.tickets.front().map(String::as_str)
     {
         return Err(StatusCode::FORBIDDEN);
     }
-    slot.take();
+    book.tickets.pop_front();
+    let prior = book.stored;
+    book.stored += 1;
     let (parts, body) = req.into_parts();
     let bytes = axum::body::to_bytes(body, 8192)
         .await
         .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
-    book_size(&pool, 0)
+    book_size(&pool, prior)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let res = next
@@ -369,7 +388,7 @@ async fn store_trade(
     if res.status() != StatusCode::CREATED {
         return Ok(res);
     }
-    book_size(&pool, 1)
+    book_size(&pool, prior + 1)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let (parts, body) = res.into_parts();
@@ -439,7 +458,11 @@ async fn main() -> anyhow::Result<()> {
     let base = format!("http://127.0.0.1:{port}");
     let amoy = format!("{base}/amoy");
     let eth = format!("{base}/sepolia");
-    let trades = std::env::var("TRADES").is_ok_and(|v| v == "1");
+    let counts = match std::env::var("TRADES") {
+        Ok(count) => Some(trade_counts(&count, &std::env::var("PUBLICATIONS")?)?),
+        Err(_) => None,
+    };
+    let trades = counts.is_some();
     ensure!(!trades || purchase);
     let links = if trades {
         let n = self::port(&std::env::var("GATEWAY_PORT")?)?;
@@ -511,36 +534,46 @@ async fn main() -> anyhow::Result<()> {
     if purchase {
         check_publication(&state, &amoy).await?;
     }
-    let mut store_proof = None;
-    let mut first_pass = None;
-    let (ticket, publication, polygon, relayer_private_key) = if let Some((write, split)) = ports {
+    let mut book = Book::default();
+    let mut passes = std::collections::VecDeque::new();
+    let (ticket, polygon, relayer_private_key) = if let Some((write, split)) = ports {
         use std::io::Read;
         use std::os::{fd::AsFd, unix::fs::FileTypeExt};
         let mut bytes = zeroize::Zeroizing::new([0; 96]);
         let mut input = std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
         let kind = input.metadata()?.file_type();
         ensure!(kind.is_fifo() || kind.is_socket());
-        if trades {
-            let mut extra = zeroize::Zeroizing::new([0; 64]);
-            input.read_exact(&mut *extra)?;
-            store_proof = Some(hex::encode(&extra[..32]));
-            first_pass = Some(hex::encode(&extra[32..]));
+        if let Some((stored, published)) = counts {
+            for i in 0..stored + published - 1 {
+                let mut extra = zeroize::Zeroizing::new([0; 32]);
+                input.read_exact(&mut *extra)?;
+                let list = if i < stored {
+                    &mut book.tickets
+                } else {
+                    &mut passes
+                };
+                list.push_back(hex::encode(*extra));
+            }
         }
         input.read_exact(&mut *bytes)?;
         ensure!(input.read(&mut [0])? == 0);
         let ticket = hex::encode(&bytes[..32]);
         let url = split_rpc(state.http.clone(), amoy.clone(), write, split, &ticket).await?;
         let publication = hex::encode(&bytes[32..64]);
-        ensure!(ticket != publication);
-        if let (Some(t), Some(p)) = (&store_proof, &first_pass) {
-            ensure!(
-                t != p && t != &ticket && p != &ticket && t != &publication && p != &publication
-            );
+        if purchase {
+            passes.push_back(publication);
         }
+        let all: std::collections::HashSet<_> = book
+            .tickets
+            .iter()
+            .chain(&passes)
+            .chain([&ticket])
+            .collect();
+        ensure!(all.len() == book.tickets.len() + passes.len() + 1);
         let relay = hex::encode(&bytes[64..]);
-        (ticket, publication, url, Some(relay))
+        (ticket, url, Some(relay))
     } else {
-        (String::new(), String::new(), amoy.clone(), None)
+        (String::new(), amoy.clone(), None)
     };
     let mut payments = evm::State::new(
         pool.clone(),
@@ -606,28 +639,23 @@ async fn main() -> anyhow::Result<()> {
     } else {
         app
     };
-    let app = trade_route(app, state.pool.clone(), store_proof);
-    let publication = Arc::new(tokio::sync::Mutex::new((
-        purchase.then_some(publication),
-        first_pass,
-    )));
+    let book = Arc::new(tokio::sync::Mutex::new(book));
+    let app = trade_route(app, state.pool.clone(), book.clone());
+    let passes = Arc::new(tokio::sync::Mutex::new(passes));
     let app = app.layer(axum::middleware::from_fn(
         move |req: axum::extract::Request, next: axum::middleware::Next| {
             let ticket = ticket.clone();
             let state = state.clone();
             let holdings = holdings.clone();
-            let publication = publication.clone();
+            let passes = passes.clone();
+            let book = book.clone();
             let amoy = amoy.clone();
             async move {
                 use axum::http::{Method, StatusCode};
                 if req.uri().path().starts_with("/local/") {
                     let fail = |_| StatusCode::SERVICE_UNAVAILABLE;
-                    let mut passes = publication.try_lock().map_err(fail)?;
-                    let ticket = passes
-                        .1
-                        .take()
-                        .or_else(|| passes.0.take())
-                        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+                    let mut passes = passes.try_lock().map_err(fail)?;
+                    let ticket = passes.pop_front().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
                     let (parts, body) = req.into_parts();
                     let bytes = axum::body::to_bytes(body, 64)
                         .await
@@ -636,7 +664,11 @@ async fn main() -> anyhow::Result<()> {
                         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
                     let run = async {
                         if trades {
-                            book_size(&state.pool, 1).await?;
+                            // Each publication follows a stored trade, and the last one follows them all.
+                            let book = book.try_lock()?;
+                            ensure!(book.stored > 0);
+                            ensure!(!passes.is_empty() || book.tickets.is_empty());
+                            book_size(&state.pool, book.stored).await?;
                         }
                         ensure!(fork_head(&state, &amoy).await? == head);
                         publish(&state, &holdings, ChainNet::Matic, &amoy).await?;
@@ -699,6 +731,27 @@ async fn main() -> anyhow::Result<()> {
     }
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+#[test]
+fn a_case_stores_and_publishes_only_its_declared_counts() {
+    for (trades, publications, counts) in
+        [("1", "1", (1, 1)), ("1", "2", (1, 2)), ("2", "3", (2, 3))]
+    {
+        assert_eq!(trade_counts(trades, publications).ok(), Some(counts));
+    }
+    for (trades, publications) in [
+        ("0", "1"),
+        ("1", "0"),
+        ("1", "3"),
+        ("2", "1"),
+        ("2", "2"),
+        ("3", "4"),
+        ("", ""),
+        ("01", "1"),
+    ] {
+        assert!(trade_counts(trades, publications).is_err());
+    }
 }
 
 #[test]
@@ -1093,7 +1146,14 @@ mod trade_tests {
                 state.set_marketplace_features(true);
                 let app =
                     axum::Router::new().nest("/shop-api", market::market_router(state.clone()));
-                let app = trade_route(app, pool.clone(), Some("trade".into()));
+                let app = trade_route(
+                    app,
+                    pool.clone(),
+                    Arc::new(tokio::sync::Mutex::new(Book {
+                        tickets: ["trade".into()].into(),
+                        stored: 0,
+                    })),
+                );
                 let signer = if bid { &buyer } else { &owner };
                 let mut bad = signed(signer, &nft, bid)?;
                 bad.headers_mut().remove("x-local-proof");

@@ -9,6 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { anchors, cacheFolder, hex, pins, replay, type Network } from "./stack-cache.mts";
 import { forkSource, localEndpoint } from "./stack-source.mts";
 import { writeGate } from "./stack-send.mts";
+import { isTrade, tradeCases, type TradeId } from "./stack-plan.mts";
 import { signedHeaders } from "./signed.mts";
 import { walletDeadline, clockStep, tradePath } from "./stack-intent.mts";
 import { nativeBaseline, addBeacon, tradeSlots, fixtureReads, fundProof, item, provision, type Rpc } from "./stack-store.mts";
@@ -149,21 +150,22 @@ export function requireEmailStore(store: Awaited<ReturnType<typeof startStore>>)
 
 type Options = { cache: string; exclusions: string; revision: string };
 export async function startStore(opts: Options, life: Lifetime, proof = false, buying = false, simulated = false,
-    trade?: "UC-11b" | "UC-18a", browserTrade = false) {
+    trade?: TradeId, browserTrade = false) {
   if (Object.keys(opts).sort().join() !== "cache,exclusions,revision") throw Error("Invalid stack options");
   if (!opts.revision || opts.revision !== cleanRevision()) throw Error("Wrong stack revision");
   if (browserTrade && !trade) throw Error("Missing browser trade");
   if (simulated && !buying) throw Error("Local purchase required");
   if (buying && !proof) throw Error("The purchase needs the guarded relay");
-  if (trade !== undefined && (!proof || buying || !["UC-11b", "UC-18a"].includes(trade))) throw Error("Invalid local trade");
+  if (trade !== undefined && (!proof || buying || !isTrade(trade))) throw Error("Invalid local trade");
   const deadline = trade ? walletDeadline() : 0;
   const { lane, secret, inboxes } = freshLane(opts.exclusions, simulated);
   if (!proof) secret.fill(0);
   life.own(() => secret.fill(0));
   const creator = (buying ? lane.actors.a : lane.actors.treasury).address;
   const fresh = [...lane.addresses, item(creator).collection];
-  const holders = { seller: lane.actors.a.address, buyer: lane.actors.b.address };
-  const slots = trade && tradeSlots(trade, holders, creator);
+  const given = trade && tradeCases[trade];
+  const holders = given && { seller: lane.actors[given.seller].address, buyer: lane.actors[given.buyer].address, permitted: given.permitted, trades: given.trades };
+  const slots = trade && holders && tradeSlots(trade, holders, creator);
   const root = life.createRoot();
   const clock = new Set<bigint>();
   const finality = buying || !!trade;
@@ -192,29 +194,32 @@ export async function startStore(opts: Options, life: Lifetime, proof = false, b
   await sepolia.rpc("anvil_mine", ["0xc", "0x1"]);
   const collection = await provision(amoy.read, change, creator, lane.actors.curator.address,
     owners => disposableWallets(lane.env, owners),
-    trade ? holders : undefined);
+    holders);
   const { b, relay, email } = lane.actors;
   const buyer = email ?? b;
-  if (proof) await fundProof(change, buyer.address, relay.address);
+  if (proof) await fundProof(change, holders?.buyer ?? buyer.address, relay.address);
   setup = false;
   await verify();
-  if (trade) baseline = await nativeBaseline(root, amoy.read, [lane.actors.a, b].map(({ address }) => ({ address, nonce: 1 })));
-  const passes = trade ? [randomBytes(32), randomBytes(32)] : [];
-  let ticked = false;
+  if (trade) baseline = await nativeBaseline(root, amoy.read, [lane.actors.a, b].map(({ address }) => ({ address, nonce: Number(given?.permitted) })));
+  // The Shop takes one ticket for each trade, then one for each publication before the last.
+  const passes = given ? Array.from({ length: given.trades + given.publications - 1 }, () => randomBytes(32)) : [];
+  const tickets = passes.map(pass => pass.toString("hex"));
+  let ticking = () => false;
+  const advance = clockStep(root, amoy.rpc, second => addBeacon(clock, second), () => ticking(), given?.trades);
   const publication = randomBytes(32).toString("hex");
   const gate = proof ? await writeGate(life, {
     root, buyer, relay: relay.address, collection, buying, browserTrade, publication, verify, read: amoy.read,
     trade: trade && slots && {
       bind: slots.bind,
-      id: trade, seller: lane.actors.a, creator, deadline, ticket: passes[0].toString("hex"), firstPass: passes[1].toString("hex"),
+      id: trade, actors: { a: lane.actors.a, b: lane.actors.b }, creator, deadline,
+      tickets: tickets.slice(0, given!.trades), passes: tickets.slice(given!.trades),
       headers: actor => signedHeaders(inboxes[actor], "POST", tradePath, Date.now(),
         { signer: "dcl:marketplace", intent: "dcl:create-trade" }),
       async tick(id, effective, active) {
-        if (ticked || setup || !active()) throw Error("Local clock refused");
-        ticked = true;
+        if (setup || !active()) throw Error("Local clock refused");
         await verify();
-        const tick = clockStep(root, amoy.rpc, second => addBeacon(clock, second), active);
-        const height = await tick(id, effective);
+        ticking = active;
+        const height = await advance(id, effective);
         await verify();
         return height;
       },

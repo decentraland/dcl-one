@@ -1,5 +1,6 @@
 import { createHash, X509Certificate } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
+import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import type { LocalSession } from "../local.mts";
 import { denyBalance, laneCertificate } from "./stack-gateway.mts";
 import { chromium, type Page, type Request } from "playwright-core";
@@ -8,7 +9,9 @@ import { initiate, complete } from "./email-login.mts";
 import { relayPath } from "./stack-send.mts";
 import { tradeJourney, type TradeEvidence, type TradeRun } from "./stack-trade-journey.mts";
 import { purchaseJourney } from "./stack-purchase.mts";
+import { LISTED, LOOKING } from "./cases-browse.mts";
 import { BUY_NEW } from "./cases-new.mts";
+import { tradeRead } from "./stack-trade.mts";
 import type { Context } from "./scenarios.mts";
 import type { StepTools } from "./evidence.mts";
 import { DEFAULT_RPC, PAGE_PROVIDER } from "./wallet.mts";
@@ -60,6 +63,39 @@ export function walletBalance(req: Request, page: Page, sites: string, account: 
   } catch (error) {
     throw error instanceof ReadFailure ? error : fail(check);
   }
+}
+
+/** A search signs and sends nothing. Any wallet request, even a passive one, or any write stops the run. */
+export function noActions(sites: string, stop: (error: Error) => void) {
+  const seen = { wallet: 0, sends: 0 };
+  return {
+    wallet(): never {
+      seen.wallet++;
+      const error = Error("Wallet request during a search");
+      stop(error);
+      throw error;
+    },
+    reads(method: string, url: URL) {
+      if (tradeRead(sites, method, url)) return true;
+      seen.sends++;
+      stop(Error("Write during a search"));
+      return false;
+    },
+    finish() {
+      console.log("Wallet requests", seen.wallet, "sends", seen.sends);
+      if (seen.wallet || seen.sends) throw Error("The search asked for an action");
+    },
+  };
+}
+
+/** The one read that the search's steps make outside the browser. */
+export function listedOnly(sites: string): typeof fetch {
+  const send = globalThis.fetch;
+  return async (input, init) => {
+    if (input !== sites + "/shop-api/v1/items?" + LISTED || (init?.method ?? "GET") !== "GET" || init?.body)
+      throw Error("Unexpected read during a search");
+    return send(input, { ...init, redirect: "error" });
+  };
 }
 
 // Request events include redirects that routing alone does not see. An exact login candidate
@@ -115,7 +151,9 @@ export function browserTraffic(sites: string, refuse: () => void) {
   };
 }
 
-export async function visit(life: Lifetime, store: Store, port: number, progress: (step: number) => void, login?: LocalSession, run?: TradeRun) {
+export async function visit(life: Lifetime, store: Store, port: number, progress: (step: number) => void, login?: LocalSession, run?: TradeRun, looking = false) {
+  if (looking && (store.gate || login || run)) throw Error("A search can't have a relay");
+  const quiet = looking ? noActions("https://127.0.0.1:" + port, error => life.abort(error)) : undefined;
   const evidence: TradeEvidence = { answered: 0 };
   const trade = run && tradeJourney(store, port, run, evidence);
   const sites = "https://127.0.0.1:" + port;
@@ -169,6 +207,7 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
       const req = route.request();
       if (!traffic.inspect(req, simulated)) return route.abort().catch(() => {});
       const url = new URL(req.url());
+      if (quiet && !quiet.reads(req.method(), url)) return route.abort().catch(() => {});
       if (!login && url.pathname.startsWith("/rpc/polygon")) {
         try {
           const json = walletBalance(req, page, sites, store.lane.actors[who].address, signer.signed());
@@ -227,6 +266,7 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
     });
     const signer = loginOnly(store.lane.actors[who]);
     if (!email) await page.exposeBinding("__e2eWallet", async ({ frame }, { method, params }) => {
+      if (quiet) return quiet.wallet();
       try {
         const url = new URL(frame.url());
         if (frame !== page.mainFrame() || url.origin !== sites) throw Error();
@@ -260,14 +300,25 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
   const { page, context, signer } = await open("a");
   const c = { a: { page, name: "A", wallet: signer.wallet }, sites, gas: false,
     item: { contract: store.collection, itemId: "0" } } as Context;
-  const steps = BUY_NEW.find(test => test.id === "UC-01h")!.steps(c);
+  const steps = (looking ? LOOKING.find(test => test.id === "UC-35a") : BUY_NEW.find(test => test.id === "UC-01h"))!.steps(c);
   const tools = { async shot() {}, async screen() {} } as unknown as StepTools;
-  for (const [index, step] of steps.entries()) {
-    await store.verify();
-    progress(index + 1);
-    console.log(step.name);
-    await step.run(tools);
+  const previous = getCACertificates(), original = globalThis.fetch;
+  if (looking) {
+    setDefaultCACertificates([readFileSync(root + "/cert", "utf8")]);
+    globalThis.fetch = listedOnly(sites);
   }
-  if (!signer.signed() || steps.length !== 3) throw Error("Incomplete login");
+  try {
+    for (const [index, step] of steps.entries()) {
+      await store.verify();
+      progress(index + 1);
+      console.log(step.name);
+      await step.run(tools);
+    }
+  } finally {
+    globalThis.fetch = original;
+    setDefaultCACertificates(previous);
+  }
+  if (signer.signed() === looking || steps.length !== 3) throw Error(looking ? "Unexpected login" : "Incomplete login");
   await context.close();
+  quiet?.finish();
 }

@@ -9,6 +9,7 @@ import { checkWall } from "./lib/linux-wall.mts";
 import { contained, Lifetime, localFailure, profile } from "./lib/stack-life.mts";
 import { endpoint, gateway, flagsSource, requireFlags } from "./lib/stack-gateway.mts";
 import { emailSession, localClient, localLabel, serverLock } from "./lib/stack-email.mts";
+import { isTrade, tradeCases } from "./lib/stack-plan.mts";
 import { visit } from "./lib/stack-browser.mts";
 
 export type LocalSession = ReturnType<typeof emailSession>;
@@ -22,10 +23,12 @@ try {
     const client = id === "UC-01i" ? localClient() : undefined;
     const buying = id === "UC-01a" || !!client;
     if (client) console.log(localLabel, "with a local buyer and 1 local MANA. The staged 5 MANA check is separate.");
-    const journey = id === "UC-11b" || id === "UC-18a" ? id : undefined;
-    const trade = journey ?? (id === "--prove-11b" ? "UC-11b" : id === "--prove-18a" ? "UC-18a" : undefined);
+    const journey = isTrade(id) ? id : undefined;
+    const named = id?.replace("--prove-", "UC-");
+    const trade = journey ?? (isTrade(named) ? named : undefined);
     const proof = id === "--prove-relay" || buying || !!trade;
-    if ((!proof && id !== "UC-01h") || !exclusions || process.argv.length !== 6) throw Error();
+    const looking = id === "UC-35a";
+    if ((!proof && !looking && id !== "UC-01h") || !exclusions || process.argv.length !== 6) throw Error();
     stage = "platform";
     if (process.platform === "linux") await checkWall().catch(error => { console.error(error.message); throw error; });
     else profile();
@@ -64,9 +67,9 @@ try {
       const childEnv = { ...env, SHOP_LOCAL_REVISION: revision, PORT: "0", HOST: "127.0.0.1", READ_PORT: String(port ?? ""),
           ...(name === "Sites" && { FEATURE_FLAGS_URL: flagsSource }),
           ...(client && name === "Sites" && { THIRDWEB_CLIENT_ID: client }),
-          ...(name === "Shop" && (id === "UC-01h" || buying || journey) && { LOCAL_PICTURE: "1" }),
+          ...(name === "Shop" && (id === "UC-01h" || looking || buying || journey) && { LOCAL_PICTURE: "1" }),
           ...(gate && { WRITE_PORT: String(extra[0]), SPLIT_PORT: String(extra[1]), ...((buying || trade) && { PURCHASE: "1" }),
-            ...(trade && { TRADES: "1", GATEWAY_PORT: String(gatewayPort) }) }) };
+            ...(trade && { TRADES: String(tradeCases[trade].trades), PUBLICATIONS: String(tradeCases[trade].publications), GATEWAY_PORT: String(gatewayPort) }) }) };
       if (name === "Sites") requireFlags(childEnv);
       const child = spawn(...contained(port === undefined ? [] : [port, ...extra], args[0], ...args.slice(1)), {
         cwd: dir, env: childEnv, stdio: ["pipe", "pipe", "pipe"],
@@ -97,7 +100,7 @@ try {
       if (reserved) await new Promise<void>(resolve => reserved.close(() => resolve()));
       const port = await gateway(life, store.root, reads, api, undefined, revision, store.gate, undefined, gatewayPort);
       const costs = await store.gate.run(port, api);
-      console.log(trade ? "Mined local acceptance" : "Mined approval and purchase", "(gas used, limit, price and maximum in wei)", costs);
+      console.log(trade ? "Mined local call" : "Mined approval and purchase", "(gas used, limit, price and maximum in wei)", costs);
       return;
     }
     const web = await start("Sites", [process.execPath, "scripts/serve/main.mts", "build/server/index.js"],
@@ -110,7 +113,7 @@ try {
     stage = id;
     const login = client ? emailSession(local, port, client) : undefined;
     try {
-      await visit(life, store, port, step => { stage = id + " step " + step; }, login, journey && { id: journey, api, revision });
+      await visit(life, store, port, step => { stage = id + " step " + step; }, login, journey && { id: journey, api, revision }, looking);
     } finally {
       if (client) console.log("mainnet balance refused ×" + local.refused);
       console.log("local thumbnail stand-in ×" + local.pictures);
