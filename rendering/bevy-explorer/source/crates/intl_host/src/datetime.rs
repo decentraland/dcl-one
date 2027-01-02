@@ -12,6 +12,7 @@
 //!
 //! `jiff` says what the clock reads in a time zone at an instant. ICU4X then names the zone.
 
+use crate::data::{Data, ZONES};
 use crate::locale::{self, Keyword, Service};
 use crate::text::{joined, pieces_json, quoted, read, Object, Options, Piece, Runs};
 use crate::{unknown, Defaults, Failure};
@@ -22,9 +23,8 @@ use icu::datetime::options::{Alignment, Length, SubsecondDigits, TimePrecision, 
 use icu::datetime::pattern::{DateTimePattern, FixedCalendarDateTimeNames};
 use icu::datetime::DateTimeFormatter;
 use icu::locale::Locale;
-use icu::time::zone::iana::IanaParserExtended;
 use icu::time::zone::models::AtTime;
-use icu::time::zone::{IanaParser, UtcOffset};
+use icu::time::zone::UtcOffset;
 use icu::time::{DateTime, Time, TimeZone, TimeZoneInfo, ZonedDateTime};
 use serde_json::value::RawValue;
 use std::collections::HashMap;
@@ -110,10 +110,10 @@ fn zone(name: &str) -> Result<Zone, Failure> {
         return Ok(Zone {
             name: "UTC".to_owned(),
             rules: jiff::tz::TimeZone::UTC,
-            id: IanaParser::new().parse("UTC"),
+            id: ZONES.as_borrowed().parse("UTC").time_zone,
         });
     }
-    let parsed = IanaParserExtended::new().parse(name);
+    let parsed = ZONES.as_borrowed().parse(name);
     if parsed.time_zone == TimeZone::UNKNOWN {
         return Err(invalid());
     }
@@ -759,7 +759,7 @@ impl DateTimeFormat {
         let used = locale::used(&resolved.base, &[&calendar, &numbering, &cycle_used]);
         let reported = locale::reported(&resolved.base, &[&calendar, &numbering, &cycle]);
         let make = |field_set: CompositeFieldSet| {
-            DateTimeFormatter::try_new((&used).into(), field_set).or_else(|_| {
+            DateTimeFormatter::try_new_unstable(&Data, (&used).into(), field_set).or_else(|_| {
                 // a calendar ICU4X cannot format in is answered in the Gregorian one
                 let gregorian = Keyword::resolve(
                     &locale::resolve(&[], defaults, Service::DateTime),
@@ -768,7 +768,7 @@ impl DateTimeFormat {
                     |_| true,
                 );
                 let used = locale::used(&resolved.base, &[&gregorian, &numbering, &cycle_used]);
-                DateTimeFormatter::try_new((&used).into(), field_set)
+                DateTimeFormatter::try_new_unstable(&Data, (&used).into(), field_set)
             })
         };
         let formatter = make(field_set).map_err(Failure::data)?;
@@ -803,10 +803,22 @@ impl DateTimeFormat {
             }
         }
         let names = match calendar_kind {
-            AnyCalendarKind::Gregorian => Some(Box::new(
-                FixedCalendarDateTimeNames::<Gregorian, CompositeFieldSet>::try_new((&used).into())
-                    .map_err(Failure::data)?,
-            )),
+            AnyCalendarKind::Gregorian => {
+                let mut names =
+                    FixedCalendarDateTimeNames::<Gregorian, CompositeFieldSet>::try_new_unstable(
+                        &Data,
+                        (&used).into(),
+                    )
+                    .map_err(Failure::data)?;
+                // these two before any pattern: `load_for_pattern` of ICU4X 2.2 takes a
+                // locale's names of zones for those every locale shares, and leaves what is
+                // loaded as it is
+                names
+                    .load_time_zone_location_names(&Data)
+                    .and_then(|names| names.load_time_zone_exemplar_city_names(&Data))
+                    .map_err(Failure::data)?;
+                Some(Box::new(names))
+            }
             _ => None,
         };
         let widths = match styled {
@@ -914,7 +926,7 @@ impl DateTimeFormat {
                 time: when.time,
                 zone: when.zone,
             };
-            if let Ok(formatter) = names.include_for_pattern(pattern) {
+            if let Ok(formatter) = names.load_for_pattern(&Data, pattern) {
                 let _ = formatter.format(&gregorian).try_write_to_parts(&mut runs);
                 written = true;
             }

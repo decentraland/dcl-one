@@ -318,6 +318,25 @@ fn collation_and_case() {
     );
 }
 
+// A name made of the place's, in the locale's own words for both.
+#[test]
+fn zones_named_by_their_place() {
+    let named = |zone: &str| {
+        let options = format!(
+            r#"{{"hour":"numeric","minute":"2-digit","timeZoneName":"shortGeneric","timeZone":"{zone}"}}"#
+        );
+        text(
+            "DateTimeFormat",
+            r#"["af"]"#,
+            &options,
+            "format",
+            &format!("[{NOVEMBER}]"),
+        )
+    };
+    assert_eq!(named("America/New_York"), "13:05 New York-tyd");
+    assert_eq!(named("Asia/Kolkata"), "23:35 Indië-tyd");
+}
+
 #[test]
 fn supported_locales() {
     let supported = ask(

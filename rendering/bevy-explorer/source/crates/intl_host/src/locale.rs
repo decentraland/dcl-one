@@ -8,8 +8,9 @@
 //! a script or region is kept when the data, or what ICU4X knows about likely subtags, says it
 //! belongs with the language.
 
+use crate::data::{Data, CANONICALIZER, EXPANDER};
 use crate::{Defaults, Failure};
-use icu::locale::{Locale, LocaleCanonicalizer, LocaleExpander};
+use icu::locale::Locale;
 use icu_provider::prelude::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -101,7 +102,6 @@ pub(crate) fn well_formed(tag: &str) -> bool {
 
 /// The canonical forms of the locales a scene asked for, each once, in its order.
 pub(crate) fn canonical_list(tags: &[String]) -> Result<Vec<Locale>, Failure> {
-    const CANONICALIZER: LocaleCanonicalizer = LocaleCanonicalizer::new_extended();
     let mut locales: Vec<Locale> = Vec::new();
     for tag in tags {
         if !well_formed(tag) {
@@ -152,11 +152,7 @@ fn found<M: DataMarker>(provider: &impl DataProvider<M>, tag: &str, attributes: 
 /// Where ICU4X finds a locale's month names. Every language ICU4X has data for has its own:
 /// the root's are placeholders.
 fn month_names(tag: &str) -> Found {
-    found::<icu::datetime::provider::names::DatetimeNamesMonthGregorianV1>(
-        &icu::datetime::provider::Baked,
-        tag,
-        "3",
-    )
+    found::<icu::datetime::provider::names::DatetimeNamesMonthGregorianV1>(&Data, tag, "3")
 }
 
 fn here<M: DataMarker>(provider: &impl DataProvider<M>, tag: &str) -> bool {
@@ -178,22 +174,15 @@ fn regional(
     region: icu::locale::subtags::Region,
     service: Service,
 ) -> bool {
-    const EXPANDER: LocaleExpander = LocaleExpander::new_extended();
     let with_region = format!("{tag}-{}", region.as_str());
     match service {
         // plural rules are by language, but for the few regions with rules of their own
-        Service::Plural => here::<icu::plurals::provider::PluralsCardinalV1>(
-            &icu::plurals::provider::Baked,
-            &with_region,
-        ),
+        Service::Plural => here::<icu::plurals::provider::PluralsCardinalV1>(&Data, &with_region),
         // so is collation, and V8 has these besides
         Service::Collator => {
             language == "zh"
                 || with_region == "en-US"
-                || here::<icu::collator::provider::CollationMetadataV1>(
-                    &icu::collator::provider::Baked,
-                    &with_region,
-                )
+                || here::<icu::collator::provider::CollationMetadataV1>(&Data, &with_region)
         }
         _ => {
             // CLDR knows the locale when some data is its own, or comes from a parent other
@@ -205,15 +194,12 @@ fn regional(
                 Found::Nowhere => false,
             };
             let day_periods = found::<icu::datetime::provider::names::DatetimeNamesDayperiodV1>(
-                &icu::datetime::provider::Baked,
+                &Data,
                 &with_region,
                 "3",
             );
-            let symbols = found::<icu::decimal::provider::DecimalSymbolsV1>(
-                &icu::decimal::provider::Baked,
-                &with_region,
-                "",
-            );
+            let symbols =
+                found::<icu::decimal::provider::DecimalSymbolsV1>(&Data, &with_region, "");
             if own(month_names(&with_region)) || own(day_periods) || own(symbols) {
                 return true;
             }
@@ -269,11 +255,7 @@ pub(crate) fn available(locale: &Locale, service: Service) -> Option<Locale> {
 /// Whether ICU4X has a named collation for a locale (`phonebk` for `de`).
 pub(crate) fn collation(base: &Locale, name: &str) -> bool {
     !matches!(
-        found::<icu::collator::provider::CollationTailoringV1>(
-            &icu::collator::provider::Baked,
-            &base.to_string(),
-            name
-        ),
+        found::<icu::collator::provider::CollationTailoringV1>(&Data, &base.to_string(), name),
         Found::Nowhere
     )
 }
@@ -412,7 +394,7 @@ pub(crate) fn numbering_system(name: &str) -> bool {
         ..Default::default()
     };
     let response: Result<DataResponse<icu::decimal::provider::DecimalDigitsV1>, _> =
-        icu::decimal::provider::Baked.load(request);
+        Data.load(request);
     response.is_ok()
 }
 
@@ -424,7 +406,7 @@ pub(crate) fn default_numbering_system(locale: &Locale) -> String {
         ..Default::default()
     };
     let response: Result<DataResponse<icu::decimal::provider::DecimalSymbolsV1>, _> =
-        icu::decimal::provider::Baked.load(request);
+        Data.load(request);
     response
         .map(|response| response.payload.get().numsys().to_owned())
         .unwrap_or_else(|_| "latn".to_owned())

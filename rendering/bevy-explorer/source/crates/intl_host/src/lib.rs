@@ -6,6 +6,7 @@
 //! [`Host::answer`] is that function. It keeps the formatters it makes, so that a scene
 //! formatting or comparing in a loop builds each formatter once.
 
+mod data;
 mod datetime;
 mod locale;
 mod number;

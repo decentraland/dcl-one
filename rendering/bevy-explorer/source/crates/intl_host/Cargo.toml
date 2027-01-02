@@ -11,8 +11,31 @@ workspace = true
 [dependencies]
 icu = { workspace = true }
 icu_provider = { workspace = true }
+icu_provider_adapters = { workspace = true }
+icu_provider_blob = { workspace = true }
 fixed_decimal = { workspace = true }
 writeable = { workspace = true }
 jiff = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+
+# the same ICU4X with its tables, which `build.rs` writes to the file this crate carries
+[build-dependencies]
+icu = { version = "~2.2", features = ["datagen", "unstable"] }
+icu_provider = { version = "2.2", features = ["baked", "export"] }
+icu_provider_blob = { version = "~2.2", features = ["export"] }
+icu_calendar_data = "~2.2"
+icu_casemap_data = "~2.2"
+icu_collator_data = "~2.2"
+icu_datetime_data = "~2.2"
+icu_decimal_data = "~2.2"
+icu_experimental_data = "~0.5"
+icu_list_data = "~2.2"
+icu_locale_data = "~2.2"
+icu_normalizer_data = "~2.2"
+icu_plurals_data = "~2.2"
+icu_time_data = "~2.2"
+# the macros of those tables name these
+icu_pattern = "0.4"
+zerotrie = "0.2"
+zerovec = "0.11"

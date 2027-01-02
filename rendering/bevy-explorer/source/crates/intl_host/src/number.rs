@@ -9,6 +9,7 @@
 //! the number is formatted through one, found again in the result, and what stands before and
 //! after it is kept. That leaves the digits, grouping and sign to the code here.
 
+use crate::data::Data;
 use crate::locale::{self, Keyword, Service};
 use crate::text::{joined, pieces_json, quoted, read, Object, Options, Piece, Runs, Text};
 use crate::{unknown, Defaults, ErrorKind, Failure};
@@ -657,16 +658,18 @@ impl NumberFormat {
             "min2" => GroupingStrategy::Min2,
             _ => GroupingStrategy::Auto,
         });
-        let decimal =
-            DecimalFormatter::try_new((&used).into(), decimal_options).map_err(Failure::data)?;
-        let plain =
-            DecimalFormatter::try_new((&used).into(), Default::default()).map_err(Failure::data)?;
+        let decimal = DecimalFormatter::try_new_unstable(&Data, (&used).into(), decimal_options)
+            .map_err(Failure::data)?;
+        let plain = DecimalFormatter::try_new_unstable(&Data, (&used).into(), Default::default())
+            .map_err(Failure::data)?;
 
         let (style_formatter, piece) = match (style, currency.as_deref(), unit) {
             ("percent", _, _) => {
-                let inner = DecimalFormatter::try_new((&used).into(), decimal_options)
-                    .map_err(Failure::data)?;
-                let formatter = PercentFormatter::try_new_with_decimal_formatter(
+                let inner =
+                    DecimalFormatter::try_new_unstable(&Data, (&used).into(), decimal_options)
+                        .map_err(Failure::data)?;
+                let formatter = PercentFormatter::try_new_with_decimal_formatter_unstable(
+                    &Data,
                     (&used).into(),
                     inner,
                     Default::default(),
@@ -677,8 +680,9 @@ impl NumberFormat {
             ("currency", Some(code), _) => {
                 let code = CurrencyCode(code.parse().map_err(Failure::data)?);
                 let style = if currency_display == "name" {
-                    let formatter = LongCurrencyFormatter::try_new((&used).into(), &code)
-                        .map_err(Failure::data)?;
+                    let formatter =
+                        LongCurrencyFormatter::try_new_unstable(&Data, (&used).into(), &code)
+                            .map_err(Failure::data)?;
                     Style::CurrencyName {
                         formatter: Box::new(formatter),
                     }
@@ -688,8 +692,9 @@ impl NumberFormat {
                     } else {
                         CurrencyWidth::Short
                     };
-                    let formatter = CurrencyFormatter::try_new((&used).into(), width.into())
-                        .map_err(Failure::data)?;
+                    let formatter =
+                        CurrencyFormatter::try_new_unstable(&Data, (&used).into(), width.into())
+                            .map_err(Failure::data)?;
                     Style::Currency {
                         formatter: Box::new(formatter),
                         code,
@@ -704,7 +709,7 @@ impl NumberFormat {
                     "narrow" => UnitWidth::Narrow,
                     _ => UnitWidth::Short,
                 };
-                match UnitsFormatter::try_new((&used).into(), unit, width.into()) {
+                match UnitsFormatter::try_new_unstable(&Data, (&used).into(), unit, width.into()) {
                     Ok(formatter) => (Style::Unit(Box::new(formatter)), "unit"),
                     Err(_) => (Style::Bare, "unit"),
                 }
@@ -714,9 +719,17 @@ impl NumberFormat {
         let notation_formatter = match notation {
             "compact" => {
                 let formatter = if compact_display == "long" {
-                    CompactDecimalFormatter::try_new_long((&used).into(), decimal_options.into())
+                    CompactDecimalFormatter::try_new_long_unstable(
+                        &Data,
+                        (&used).into(),
+                        decimal_options.into(),
+                    )
                 } else {
-                    CompactDecimalFormatter::try_new_short((&used).into(), decimal_options.into())
+                    CompactDecimalFormatter::try_new_short_unstable(
+                        &Data,
+                        (&used).into(),
+                        decimal_options.into(),
+                    )
                 };
                 Notation::Compact(Box::new(formatter.map_err(Failure::data)?))
             }
