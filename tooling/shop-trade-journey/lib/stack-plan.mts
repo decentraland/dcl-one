@@ -40,6 +40,9 @@ export const tradeCases = Object.freeze({
 export type TradeId = keyof typeof tradeCases;
 export const isTrade = (id: string | undefined): id is TradeId => id !== undefined && Object.hasOwn(tradeCases, id);
 
+/** The sale that a case needs before its browser opens. The run makes it with that sale's own guard. */
+export const saleFor = (id: string | undefined): TradeId | undefined => id === "UC-34a" ? "UC-18a" : undefined;
+
 /** Whether a step signs a trade for the Shop's book. Every other one is a call that the relay sends. */
 export const signsTrade = (action: string) => action === "listing" || action === "offer" || action === "reprice";
 /** Whether the case's page asks for a permission first. */

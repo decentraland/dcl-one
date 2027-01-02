@@ -9,6 +9,7 @@ import { hexToString, type Hex } from "viem";
 import { initiate, complete } from "./email-login.mts";
 import { relayPath } from "./stack-send.mts";
 import { tradeJourney, type TradeEvidence, type TradeRun } from "./stack-trade-journey.mts";
+import { bellJourney, type StoredNotice } from "./stack-bells.mts";
 import { purchaseJourney } from "./stack-purchase.mts";
 import { cards, LISTED, LOOKING } from "./cases-browse.mts";
 import { BUY_NEW } from "./cases-new.mts";
@@ -77,13 +78,13 @@ export function onlyReads(req: Pick<Request, "method" | "postData">) {
 
 const forks = new Map([["/rpc/amoy", "Amoy"], ["/rpc/sepolia", "Ethereum"]]);
 
-/** A search signs and sends nothing. Any wallet request, even a passive one, or any write stops the run. */
-export function noActions(sites: string, stop: (error: Error) => void) {
+/** A search signs and sends nothing. Any wallet request, even a passive one, or any write stops the run. The bells' login has its own wallet. */
+export function noActions(sites: string, stop: (error: Error) => void, doing = "during a search") {
   const seen = { wallet: 0, sends: 0 };
   return {
     wallet(): never {
       seen.wallet++;
-      const error = Error("Wallet request during a search");
+      const error = Error("Wallet request " + doing);
       stop(error);
       throw error;
     },
@@ -91,12 +92,12 @@ export function noActions(sites: string, stop: (error: Error) => void) {
       // The path of a fork says nothing of what the request does there.
       if (tradeRead(sites, req.method(), url) && (!forks.has(url.pathname) || onlyReads(req))) return true;
       seen.sends++;
-      stop(Error("Write during a search"));
+      stop(Error("Write " + doing));
       return false;
     },
     finish() {
       console.log("Wallet requests", seen.wallet, "sends", seen.sends);
-      if (seen.wallet || seen.sends) throw Error("The search asked for an action");
+      if (seen.wallet || seen.sends) throw Error("The page asked for an action " + doing);
     },
   };
 }
@@ -194,9 +195,12 @@ export function browserTraffic(sites: string, refuse: () => void) {
   };
 }
 
-export async function visit(life: Lifetime, store: Store, port: number, progress: (step: number) => void, login?: LocalSession, run?: TradeRun, looking = false) {
+export async function visit(life: Lifetime, store: Store, port: number, progress: (step: number) => void, login?: LocalSession, run?: TradeRun, looking = false,
+    bells?: () => StoredNotice[]) {
   if (looking && (store.gate || login || run)) throw Error("A search can't have a relay");
-  const quiet = looking ? noActions("https://127.0.0.1:" + port, error => life.abort(error)) : undefined;
+  if (bells && (looking || login || run || !store.gate)) throw Error("The bells need a finished sale");
+  const quiet = looking || bells ? noActions("https://127.0.0.1:" + port, error => { store.gate?.refuse(); life.abort(error); },
+    bells && "while reading the bells") : undefined;
   const evidence: TradeEvidence = { answered: 0, ethereum: 0 };
   const trade = run && tradeJourney(store, port, run, evidence);
   const sites = "https://127.0.0.1:" + port;
@@ -251,7 +255,6 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
       const req = route.request();
       if (!traffic.inspect(req, simulated)) return route.abort().catch(() => {});
       const url = new URL(req.url());
-      if (quiet && !quiet.reads(req, url)) return route.abort().catch(() => {});
       if (!login && url.pathname.startsWith("/rpc/polygon")) {
         try {
           const json = walletBalance(req, page, sites, store.lane.actors[who].address, signer.signed());
@@ -266,6 +269,7 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
           return route.abort().catch(() => {});
         }
       }
+      if (quiet && !quiet.reads(req, url)) return route.abort().catch(() => {});
       const fork = forks.get(url.pathname);
       if (fork && !onlyReads(req)) {
         store.gate?.refuse();
@@ -316,7 +320,7 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
     });
     const signer = loginOnly(store.lane.actors[who]);
     if (!email) await page.exposeBinding("__e2eWallet", async ({ frame }, { method, params }) => {
-      if (quiet) return quiet.wallet();
+      if (looking) return quiet!.wallet();
       try {
         const url = new URL(frame.url());
         if (frame !== page.mainFrame() || url.origin !== sites) throw Error();
@@ -334,6 +338,11 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
     await page.exposeBinding("__e2eEthereum", () => { evidence.ethereum++; });
     await page.addInitScript(askLocally, { nodes: localNodes, counted: publicEthereum });
     return { page, context, signer: email ?? signer, mail: email?.mail, enable(value: boolean) { purchasing = value; } };
+  }
+  if (bells) {
+    await bellJourney(store, port, await open("a"), await open("b"), bells, progress);
+    quiet!.finish();
+    return;
   }
   if (store.inboxes) {
     if (trade) await trade.run(await open("a"), await open("b"), progress);

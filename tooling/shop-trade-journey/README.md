@@ -898,6 +898,17 @@ signed-out visitor. The run has no relay. Any wallet request, even one that
 only reads the accounts, and any write stops it. Its catalogue has two items. The run passes only if
 the search suggests and lists the one it looks for and leaves the other one out.
 
+### Local notifications (UC-34a)
+
+With the cache of the trade cases, `local.mts UC-34a` runs the case that opens both bells. It has two phases. First it makes
+the sale of UC-18a without a browser, with that sale's own guard: B offers and A accepts, with one trade stored and two
+publications. Then it opens the browser, where A and B may only sign in, once each. Any other signature and any write,
+also marking a notification as read, stop the run.
+
+The sale leaves three notifications: Bid Received and Item Sold for A, and Bid Accepted for B. The run passes only if the
+bell, the signed inbox and the local database hold exactly those, each once and for the right person.
+It doesn't cover how long a notification takes to arrive, or the other kinds.
+
 ### Local relay proof
 
 Before submitting changes to the local stack, run the Shop example tests manually.
