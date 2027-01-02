@@ -1546,10 +1546,17 @@ describe("when an email account takes its listing down on the web Shop", () => {
       await screen.findByTestId("shop-remove-pending");
       cleanup();
       network = "confirms";
-      mountShop({ path: page, who: "web2", wallet, host, routes });
+      // Advance the receipt poll after reopening the blocked dialog. Keep the normal clock for both outcomes.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        mountShop({ path: page, who: "web2", wallet, host, routes });
+        await vi.waitFor(() => expect(screen.getByTestId("shop-remove-blocked")).toBeInTheDocument());
+        await act(() => vi.advanceTimersByTimeAsync(5_000));
+      } finally {
+        vi.useRealTimers();
+      }
       await waitFor(() => expect(screen.getByTestId("shop-remove")).toHaveTextContent(text));
       expect(relayedCalls()).toEqual(["cancelOrder"]);
-      // Two mounts and a real wait between the dialog's looks at the receipt.
     }, 20_000);
 
     it("should remove only the one chosen when it has an order on each book", async () => {
