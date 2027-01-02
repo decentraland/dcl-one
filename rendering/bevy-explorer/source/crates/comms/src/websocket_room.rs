@@ -69,7 +69,8 @@ pub fn start_ws_room(
     mut room_events: EventReader<StartWsRoom>,
     current_profile: Res<CurrentUserProfile>,
 ) {
-    if let Some(ev) = room_events.read().last() {
+    // one per room: a preview's realm room and its scene room can start in the same frame
+    for ev in room_events.read() {
         info!("starting ws-room protocol");
         let (sender, receiver) = tokio::sync::mpsc::channel(1000);
 
@@ -87,7 +88,7 @@ pub fn start_ws_room(
         }
 
         let Ok(mut entity) = commands.get_entity(ev.entity) else {
-            return;
+            continue;
         };
         entity.try_remove::<WebSocketConnection>();
         entity.try_insert((
@@ -167,14 +168,17 @@ fn reconnect_websocket(
             recovery.failure = None;
         }
         if let Some((receiver, error)) = connection.0.complete() {
-            transport.receiver = Some(receiver);
             let error = error
                 .downcast_ref::<AdmissionError>()
                 .cloned()
                 .unwrap_or(AdmissionError::new(FailureKind::Transient));
             commands.entity(entity).try_remove::<WebSocketConnection>();
             if refreshable && !error.terminal() {
+                // The fresh address brings its own channel (`start_ws_room`): with this one
+                // handed back, a dial could start on it and outlive the refresh.
                 commands.entity(entity).try_insert(NeedsAdapter);
+            } else {
+                transport.receiver = Some(receiver);
             }
             warn!(?entity, kind = ?error.kind, "websocket room disconnected");
             recovery.fail(time.elapsed_secs_f64(), error);
@@ -332,7 +336,7 @@ async fn websocket_room_handler_inner(
                     from_alias,
                     body,
                     unreliable: next.unreliable,
-                    recipients: Vec::new(),
+                    recipients: next.recipient.identities(),
                 })),
             };
             let mut buf = Vec::default();
@@ -450,6 +454,82 @@ async fn websocket_room_handler_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_room_asked_for_in_a_frame_starts() {
+        let mut app = App::new();
+        app.init_resource::<CurrentUserProfile>()
+            .add_event::<StartWsRoom>()
+            .add_systems(Update, start_ws_room);
+        let context = app.world_mut().spawn_empty().id();
+        let rooms = [(); 2].map(|()| app.world_mut().spawn_empty().id());
+        for (entity, address) in rooms.into_iter().zip(["realm", "scene"]) {
+            app.world_mut().send_event(StartWsRoom {
+                entity,
+                address: format!("wss://rooms.example/{address}"),
+                context,
+            });
+        }
+        app.update();
+        for (entity, address) in rooms.into_iter().zip(["realm", "scene"]) {
+            assert!(app.world().get::<Transport>(entity).is_some(), "{address}");
+            assert_eq!(
+                app.world()
+                    .get::<WebsocketRoomTransport>(entity)
+                    .unwrap()
+                    .address,
+                format!("wss://rooms.example/{address}")
+            );
+        }
+    }
+
+    /// A room that asks for a fresh address gets a fresh channel with it. Handed its old one
+    /// back, it could dial on that and keep the dial after the refresh replaced the channel.
+    #[test]
+    fn a_dropped_room_keeps_its_channel_only_when_it_redials_the_same_address() {
+        for refreshable in [false, true] {
+            let mut app = App::new();
+            app.init_resource::<Time>()
+                .add_systems(Update, reconnect_websocket);
+            let (_sender, receiver) = tokio::sync::mpsc::channel(1);
+            let task = IoTaskPool::get_or_init(bevy::tasks::TaskPool::new)
+                .spawn(async move { (receiver, anyhow::anyhow!("socket closed")) });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !task.is_finished() && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            let mut room = app.world_mut().spawn((
+                WebsocketRoomTransport {
+                    address: "wss://rooms.example/scene".into(),
+                    receiver: None,
+                },
+                WebSocketConnection(task),
+                ConnectionHealth::default(),
+                RoomRecovery::default(),
+            ));
+            if refreshable {
+                room.insert(CredentialRequest {
+                    method: "POST",
+                    url: "https://rooms.example/adapter".into(),
+                    metadata: "{}".into(),
+                });
+            }
+            let room = room.id();
+            app.update();
+
+            assert!(app.world().get::<WebSocketConnection>(room).is_none());
+            assert_eq!(app.world().get::<NeedsAdapter>(room).is_some(), refreshable);
+            assert_eq!(
+                app.world()
+                    .get::<WebsocketRoomTransport>(room)
+                    .unwrap()
+                    .receiver
+                    .is_some(),
+                !refreshable,
+                "refreshable: {refreshable}"
+            );
+        }
+    }
 
     #[test]
     fn direct_websocket_reconnect_preserves_backoff_until_stable() {

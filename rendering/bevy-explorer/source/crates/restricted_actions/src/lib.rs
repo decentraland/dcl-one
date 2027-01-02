@@ -3222,6 +3222,7 @@ mod scene_message_tests {
                 realm_name: "realm".to_owned(),
                 realm_about_url: String::new(),
                 scene_id: hash.to_owned(),
+                authoritative_multiplayer: false,
             },
             "livekit:test".to_owned(),
             room,

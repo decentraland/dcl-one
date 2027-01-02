@@ -952,6 +952,7 @@ mod tests {
                 realm_name: "realm".into(),
                 realm_about_url: about_url.into(),
                 scene_id: scene_id.into(),
+                authoritative_multiplayer: false,
             });
             app.update();
             let world = app.world_mut();

@@ -192,14 +192,30 @@ impl RoomState {
     }
 }
 
+/// Whether a room's transport is connected: a socket room says so with its health, a LiveKit
+/// room with its marker.
+#[derive(QueryData)]
+pub struct RoomLink {
+    socket: Option<&'static ConnectionHealth>,
+    #[cfg(feature = "livekit")]
+    livekit: Has<crate::livekit::room::Connected>,
+}
+
+impl RoomLinkItem<'_> {
+    pub fn is_connected(&self) -> bool {
+        let connected = self.socket.is_some_and(ConnectionHealth::is_connected);
+        #[cfg(feature = "livekit")]
+        let connected = connected || self.livekit;
+        connected
+    }
+}
+
 /// The same lifecycle reading for socket and LiveKit rooms, including admission failures.
 #[derive(QueryData)]
 pub struct RoomStatus {
     pub recovery: &'static RoomRecovery,
     pub suspended: Has<RoomSuspended>,
-    pub socket: Option<&'static ConnectionHealth>,
-    #[cfg(feature = "livekit")]
-    pub connected: Has<crate::livekit::room::Connected>,
+    pub link: RoomLink,
     #[cfg(feature = "livekit")]
     pub connecting: Has<crate::livekit::room::Connecting>,
     #[cfg(feature = "livekit")]
@@ -220,14 +236,11 @@ impl RoomStatusItem<'_> {
             Some(FailureKind::CredentialsRequired) => return RoomState::CredentialsRequired,
             _ => {}
         }
-        if self.socket.is_some_and(ConnectionHealth::is_connected) {
+        if self.link.is_connected() {
             return RoomState::Connected;
         }
         #[cfg(feature = "livekit")]
         {
-            if self.connected {
-                return RoomState::Connected;
-            }
             if self.reconnecting {
                 return RoomState::Reconnecting;
             }
@@ -303,22 +316,11 @@ impl Plugin for RoomConnectionPlugin {
 }
 
 pub(crate) fn observe_stable_connections(
-    mut rooms: Query<(
-        Entity,
-        &mut RoomRecovery,
-        Option<&ConnectionHealth>,
-        Has<RoomSuspended>,
-    )>,
-    #[cfg(feature = "livekit")] connected_rooms: Query<(), With<crate::livekit::room::Connected>>,
+    mut rooms: Query<(&mut RoomRecovery, RoomLink, Has<RoomSuspended>)>,
     time: Res<Time>,
 ) {
-    for (entity, mut recovery, health, suspended) in &mut rooms {
-        let connected = health.is_some_and(ConnectionHealth::is_connected);
-        #[cfg(feature = "livekit")]
-        let connected = connected || connected_rooms.contains(entity);
-        #[cfg(not(feature = "livekit"))]
-        let _ = entity;
-        let healthy = connected && !suspended && recovery.failure.is_none();
+    for (mut recovery, link, suspended) in &mut rooms {
+        let healthy = link.is_connected() && !suspended && recovery.failure.is_none();
         recovery
             .retry
             .observe_connection(healthy, time.elapsed_secs_f64());
@@ -452,6 +454,31 @@ fn request_credentials(
     }
 }
 
+/// Whether an answer names the other kind of room than the one the entity already runs. The
+/// two kinds keep different components on it, so such an answer starts on a fresh entity.
+fn answer_changes_transport(kind: AdapterKind, current: Option<&crate::Transport>) -> bool {
+    use crate::TransportType;
+    current.is_some_and(|transport| {
+        !matches!(
+            (kind, &transport.transport_type),
+            (AdapterKind::Livekit, TransportType::Livekit)
+                | (AdapterKind::Websocket, TransportType::WebsocketRoom)
+        )
+    })
+}
+
+/// Whether a credential answer may name a room of this kind. A realm's answer names any room
+/// but another sign-in. Every other room is LiveKit, except the scene room of a local preview,
+/// which the preview's own server may carry on a ws-room.
+fn credential_names_allowed_room(kind: AdapterKind, realm: bool, preview_scene: bool) -> bool {
+    match kind {
+        AdapterKind::SignedLogin => false,
+        AdapterKind::Livekit => true,
+        AdapterKind::Websocket => realm || preview_scene,
+        AdapterKind::Archipelago | AdapterKind::Offline => realm,
+    }
+}
+
 pub(crate) fn finish_credentials(
     mut commands: Commands,
     mut manager: AdapterManager,
@@ -464,13 +491,25 @@ pub(crate) fn finish_credentials(
         Has<RealmAdapter>,
         Has<RoomSuspended>,
         Has<BanRecheck>,
+        Option<&CredentialRequest>,
+        Option<&crate::Transport>,
     )>,
     time: Res<Time>,
     wallet: Res<Wallet>,
     mut admission: ResMut<crate::SceneAdmission>,
 ) {
-    for (entity, mut task, mut recovery, context, scene, realm, suspended, rechecking) in
-        &mut requests
+    for (
+        entity,
+        mut task,
+        mut recovery,
+        context,
+        scene,
+        realm,
+        suspended,
+        rechecking,
+        request,
+        transport,
+    ) in &mut requests
     {
         // An identity conflict (another device took the session over) outlasts a refresh that
         // was already asked for.
@@ -488,12 +527,32 @@ pub(crate) fn finish_credentials(
         match result.and_then(|adapter| {
             let (kind, _) =
                 parse_adapter(&adapter).map_err(|_| AdmissionError::new(FailureKind::Invalid))?;
-            if kind == AdapterKind::SignedLogin || (!realm && kind != AdapterKind::Livekit) {
+            let preview_scene = !common::structs::server_mode()
+                && scene.is_some_and(|scene| {
+                    common::structs::names_local_file_paths(&scene.scene.scene_id)
+                });
+            if !credential_names_allowed_room(kind, realm, preview_scene) {
                 return Err(AdmissionError::new(FailureKind::Invalid));
             }
-            Ok(adapter)
+            Ok((kind, adapter))
         }) {
-            Ok(adapter) => {
+            Ok((kind, adapter)) => {
+                // Only a local preview's scene room is answered with either kind.
+                let entity = match (scene, context, request) {
+                    (Some(scene), Some(context), Some(request))
+                        if answer_changes_transport(kind, transport) =>
+                    {
+                        commands.entity(entity).try_despawn();
+                        commands
+                            .spawn(crate::scene_room_parts(
+                                scene.clone(),
+                                context.0,
+                                request.clone(),
+                            ))
+                            .id()
+                    }
+                    _ => entity,
+                };
                 if let Some(scene) = scene {
                     admission.observe(
                         crate::SceneAdmission::allowed(&scene.scene.scene_id)
@@ -811,8 +870,10 @@ mod tests {
                             realm_name: "realm".into(),
                             realm_about_url: String::new(),
                             scene_id: "scene".into(),
+                            authoritative_multiplayer: false,
                         },
                         is_world: world,
+                        realm_served: false,
                     },
                     RoomAccessScope(AccessScope::Scene("scene".into())),
                 ))
@@ -917,8 +978,10 @@ mod tests {
                             realm_name: "realm".into(),
                             realm_about_url: String::new(),
                             scene_id: "scene".into(),
+                            authoritative_multiplayer: false,
                         },
                         is_world: false,
+                        realm_served: false,
                     },
                 ))
                 .id();
@@ -1030,8 +1093,10 @@ mod tests {
                         realm_name: "realm".into(),
                         realm_about_url: "https://realm/about".into(),
                         scene_id: "scene".into(),
+                        authoritative_multiplayer: false,
                     },
                     is_world: false,
+                    realm_served: false,
                 },
                 RoomAccessScope(AccessScope::Scene("scene".into())),
                 crate::SceneRoomModeration::default(),
@@ -1113,8 +1178,10 @@ mod tests {
                         realm_name: "realm".into(),
                         realm_about_url: String::new(),
                         scene_id: "scene".into(),
+                        authoritative_multiplayer: false,
                     },
                     is_world: false,
+                    realm_served: false,
                 },
             ))
             .id();
@@ -1175,8 +1242,10 @@ mod tests {
                             realm_name: "realm".into(),
                             realm_about_url: String::new(),
                             scene_id: "old".into(),
+                            authoritative_multiplayer: false,
                         },
                         is_world: false,
+                        realm_served: false,
                     });
             }
             match cancellation {
@@ -1225,6 +1294,7 @@ mod tests {
                 realm_name: "realm".into(),
                 realm_about_url: String::new(),
                 scene_id: scene.into(),
+                authoritative_multiplayer: false,
             });
             app.update();
             app.world_mut()
@@ -1319,6 +1389,7 @@ mod tests {
                 realm_name: "realm".into(),
                 realm_about_url: String::new(),
                 scene_id: "old".into(),
+                authoritative_multiplayer: false,
             });
             app.update();
             let old = app
@@ -1361,6 +1432,7 @@ mod tests {
                         realm_name: "realm".into(),
                         realm_about_url: String::new(),
                         scene_id: if replacement == "leave" { "" } else { "new" }.into(),
+                        authoritative_multiplayer: false,
                     });
                 }
             }
@@ -1376,6 +1448,236 @@ mod tests {
                 .resource::<Events<crate::livekit::StartLivekit>>()
                 .is_empty());
         }
+    }
+
+    #[test]
+    fn a_ws_room_is_a_realm_room_or_a_local_previews_scene_room() {
+        use AdapterKind::*;
+        for (kind, realm, preview_scene, allowed) in [
+            (Livekit, false, false, true),
+            (Websocket, true, false, true),
+            (Websocket, false, true, true),
+            (Websocket, false, false, false),
+            (Archipelago, true, false, true),
+            (Archipelago, false, true, false),
+            (Offline, false, true, false),
+            (SignedLogin, true, true, false),
+        ] {
+            assert_eq!(
+                credential_names_allowed_room(kind, realm, preview_scene),
+                allowed,
+                "{kind:?} realm={realm} preview_scene={preview_scene}"
+            );
+        }
+    }
+
+    #[cfg(feature = "livekit")]
+    #[test]
+    fn a_ws_room_scene_credential_starts_a_room_only_for_a_local_preview_scene() {
+        for (scene_id, allowed) in [("b64-L3Byb2plY3QtaG9zdA==", true), ("bafyscene", false)] {
+            let mut app = completion_app();
+            let context = app.world_mut().spawn_empty().id();
+            let task = completed(
+                &app,
+                Ok("ws-room:ws://127.0.0.1:8000/mini-comms/scene".to_owned()),
+            );
+            let entity = app
+                .world_mut()
+                .spawn((
+                    RoomContext(context),
+                    RoomRecovery::default(),
+                    NeedsAdapter,
+                    task,
+                    crate::SceneRoomTarget {
+                        scene: crate::SetCurrentScene {
+                            realm_name: "realm".into(),
+                            realm_about_url: String::new(),
+                            scene_id: scene_id.into(),
+                            authoritative_multiplayer: false,
+                        },
+                        is_world: false,
+                        realm_served: false,
+                    },
+                ))
+                .id();
+            app.update();
+
+            let started: Vec<_> = app
+                .world()
+                .resource::<Events<crate::websocket_room::StartWsRoom>>()
+                .iter_current_update_events()
+                .map(|event| (event.entity, event.context))
+                .collect();
+            let recovery = app.world().get::<RoomRecovery>(entity).unwrap();
+            if allowed {
+                assert_eq!(started, [(entity, context)], "{scene_id}");
+                assert_eq!(recovery.failure, None);
+                assert!(app.world().get::<NeedsAdapter>(entity).is_none());
+            } else {
+                assert!(started.is_empty(), "{scene_id}");
+                assert_eq!(recovery.failure, Some(FailureKind::Invalid));
+                assert!(app.world().get::<NeedsAdapter>(entity).is_some());
+            }
+        }
+    }
+
+    /// A refresh that names the other kind of room starts it on a fresh entity: on the old one
+    /// the first kind's components would keep asking for credentials, or redial its address.
+    #[cfg(feature = "livekit")]
+    #[test]
+    fn a_scene_room_answered_with_the_other_kind_starts_on_a_fresh_entity() {
+        use crate::TransportType;
+        const WS: &str = "ws-room:ws://127.0.0.1:8000/mini-comms/scene";
+        const LIVEKIT: &str = "livekit:wss://rooms.example?access_token=test";
+        for (running, answer, replaced) in [
+            (TransportType::Livekit, WS, true),
+            (TransportType::WebsocketRoom, LIVEKIT, true),
+            (TransportType::Livekit, LIVEKIT, false),
+            (TransportType::WebsocketRoom, WS, false),
+        ] {
+            let mut app = completion_app();
+            let context = app.world_mut().spawn_empty().id();
+            let task = completed(&app, Ok(answer.to_owned()));
+            let (sender, _receiver) = tokio::sync::mpsc::channel(1);
+            let old = app
+                .world_mut()
+                .spawn((
+                    crate::scene_room_parts(
+                        crate::SceneRoomTarget {
+                            scene: crate::SetCurrentScene {
+                                realm_name: "realm".into(),
+                                realm_about_url: String::new(),
+                                scene_id: "b64-L3Byb2plY3QtaG9zdA==".into(),
+                                authoritative_multiplayer: true,
+                            },
+                            is_world: false,
+                            realm_served: true,
+                        },
+                        context,
+                        CredentialRequest {
+                            method: "POST",
+                            url: "http://127.0.0.1:8000/get-scene-adapter".into(),
+                            metadata: "{}".into(),
+                        },
+                    ),
+                    crate::Transport {
+                        transport_type: running,
+                        sender,
+                        control: None,
+                        context,
+                    },
+                    NeedsAdapter,
+                    task,
+                ))
+                .id();
+            app.update();
+
+            let world = app.world();
+            let mut started: Vec<Entity> = world
+                .resource::<Events<crate::websocket_room::StartWsRoom>>()
+                .iter_current_update_events()
+                .map(|event| event.entity)
+                .collect();
+            started.extend(
+                world
+                    .resource::<Events<crate::livekit::StartLivekit>>()
+                    .iter_current_update_events()
+                    .map(|event| event.entity),
+            );
+            let [room] = started[..] else {
+                panic!("{answer}: one room starts, got {started:?}");
+            };
+            assert_eq!(room != old, replaced, "{answer}");
+            assert_eq!(world.get_entity(old).is_err(), replaced, "{answer}");
+            // the room it starts on is still the scene's room, and can ask again
+            assert!(
+                world
+                    .get::<crate::SceneRoomTarget>(room)
+                    .unwrap()
+                    .realm_served
+            );
+            assert_eq!(
+                world.get::<crate::SceneRoom>(room).unwrap().0,
+                "b64-L3Byb2plY3QtaG9zdA=="
+            );
+            assert_eq!(world.get::<RoomContext>(room).unwrap().0, context);
+            assert_eq!(
+                world.get::<CredentialRequest>(room).unwrap().url,
+                "http://127.0.0.1:8000/get-scene-adapter"
+            );
+            assert!(world.get::<NeedsAdapter>(room).is_none());
+            // nothing of the kind it replaced came along
+            assert_eq!(world.get::<crate::Transport>(room).is_none(), replaced);
+        }
+    }
+
+    /// A local preview's scene asks the preview's own endpoint only when it runs with a server:
+    /// any other scene keeps the room the hosted gatekeeper names.
+    #[cfg(feature = "livekit")]
+    #[test]
+    fn only_a_preview_scene_with_a_server_asks_the_previews_own_endpoint() {
+        const ABOUT: &str = "http://127.0.0.1:8000/about";
+        const OWN: &str = "http://127.0.0.1:8000/get-scene-adapter";
+        let mut realm = common::structs::CurrentRealm {
+            about_url: ABOUT.to_owned(),
+            comms: Some(common::structs::CommsConfig {
+                healthy: true,
+                protocol: "v3".to_owned(),
+                fixed_adapter: None,
+                adapter: None,
+                gatekeeper_url: Some(OWN.to_owned()),
+            }),
+            ..Default::default()
+        };
+        realm.config.local_scene_parcels = Some(vec!["0,0".to_owned()]);
+        let mut app = completion_app();
+        app.init_resource::<common::structs::AppConfig>()
+            .insert_resource(realm)
+            .init_resource::<common::structs::PreviewMode>()
+            .init_resource::<ipfs::world_access::WorldCommsSecret>()
+            .init_resource::<crate::SceneRoomConnection>()
+            .init_resource::<crate::SceneRoomAdapterOverride>()
+            .init_resource::<crate::DisableSceneRoomGatekeeper>()
+            .add_event::<crate::SetCurrentScene>()
+            .add_systems(Update, crate::connect_scene_room.before(finish_credentials));
+        app.world_mut()
+            .spawn(crate::global_crdt::GlobalCrdtState::new(None));
+        let mut asked = |scene_id: &str, authoritative_multiplayer: bool| {
+            app.world_mut().send_event(crate::SetCurrentScene {
+                realm_name: "LocalPreview".into(),
+                realm_about_url: ABOUT.into(),
+                scene_id: scene_id.into(),
+                authoritative_multiplayer,
+            });
+            app.update();
+            let (request, target) = app
+                .world_mut()
+                .query::<(&CredentialRequest, &crate::SceneRoomTarget)>()
+                .single(app.world())
+                .unwrap();
+            let metadata: serde_json::Value = serde_json::from_str(&request.metadata).unwrap();
+            (
+                request.url.clone(),
+                metadata.get("origin").cloned(),
+                target.realm_served,
+            )
+        };
+        const PREVIEW: &str = "b64-L3Byb2plY3QtaG9zdA==";
+
+        let (url, origin, realm_served) = asked(PREVIEW, false);
+        assert_eq!(url, crate::preview_gatekeeper_url());
+        assert_eq!((origin, realm_served), (None, false));
+
+        // the scene turns its server on: the room is asked for again, at the preview
+        let (url, origin, realm_served) = asked(PREVIEW, true);
+        assert_eq!(url, OWN);
+        assert_eq!(origin, Some(serde_json::json!("http://127.0.0.1:8000")));
+        assert!(realm_served);
+
+        // a deployed scene's flag moves nothing
+        let (url, origin, realm_served) = asked("bafyscene", true);
+        assert_eq!(url, crate::gatekeeper_url());
+        assert_eq!((origin, realm_served), (None, false));
     }
 
     #[cfg(feature = "livekit")]
