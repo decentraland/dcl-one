@@ -12,7 +12,7 @@ import { BUY_NEW } from "./cases-new.mts";
 import type { Context } from "./scenarios.mts";
 import type { StepTools } from "./evidence.mts";
 import { DEFAULT_RPC, PAGE_PROVIDER } from "./wallet.mts";
-import { profile, ReadFailure, type ReadCheck, type Lifetime } from "./stack-life.mts";
+import { profile, walled, ReadFailure, type ReadCheck, type Lifetime } from "./stack-life.mts";
 import type { Store } from "./stack-gateway.mts";
 
 export function loginOnly(account: Pick<Store["lane"]["actors"]["a"], "address" | "signMessage">) {
@@ -123,9 +123,11 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
   const cert = new X509Certificate(login ? laneCertificate(store, port) : readFileSync(root + "/cert"));
   const pin = createHash("sha256").update(cert.publicKey.export({ type: "spki", format: "der" })).digest("base64");
   const executablePath = root + "/browser";
-  writeFileSync(executablePath, '#!/bin/sh\nexec /usr/bin/sandbox-exec -p "$POLICY" "$CHROME" "$@"\n', { mode: 0o700 });
-  const opening = chromium.launch({ executablePath, handleSIGINT: false, handleSIGTERM: false,
-    env: { HOME: root, CHROME: chromium.executablePath(), POLICY: profile(port), PATH: process.env.PATH! },
+  const inside = walled();
+  writeFileSync(executablePath, '#!/bin/sh\nexec ' + (inside ? "" : '/usr/bin/sandbox-exec -p "$POLICY" ') + '"$CHROME" "$@"\n', { mode: 0o700 });
+  if (inside) console.log("Chromium sandbox: off, outer wall only");
+  const opening = chromium.launch({ executablePath, chromiumSandbox: false, handleSIGINT: false, handleSIGTERM: false,
+    env: { HOME: root, CHROME: chromium.executablePath(), POLICY: inside ? "" : profile(port), PATH: process.env.PATH! },
     args: ["--disable-background-networking", "--disable-component-update", "--disable-extensions",
       "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-sync", "--disable-quic", "--disable-domain-reliability", "--no-proxy-server",
       "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--ignore-certificate-errors-spki-list=" + pin] });

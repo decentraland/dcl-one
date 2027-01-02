@@ -2,6 +2,7 @@ import { type ChildProcess } from "node:child_process";
 import { closeSync, fstatSync, lstatSync, mkdtempSync, openSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { wallUp } from "./linux-wall.mts";
 
 // Each descendant inherits its parent's socket restrictions, including Chromium workers.
 export function profile(port?: number, extra: number[] = []) {
@@ -12,6 +13,15 @@ export function profile(port?: number, extra: number[] = []) {
     '(deny network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))' +
     '(deny mach-lookup (global-name "com.apple.mDNSResponder") (global-name "com.apple.dnssd.service"))' +
     ports.map(p => '(allow network-outbound (remote tcp "localhost:' + p + '"))').join("");
+}
+
+/** On Linux, one wall around the whole run takes the place of a sandbox for each child. */
+export const walled = () => process.platform === "linux" && wallUp;
+
+/** The program and arguments that start a child which reaches only these local ports. */
+export function contained(ports: number[], program: string, ...args: string[]): [string, string[]] {
+  return walled() ? [program, args]
+    : ["/usr/bin/sandbox-exec", ["-p", profile(ports[0], ports.slice(1)), program, ...args]];
 }
 
 export class Lifetime {

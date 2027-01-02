@@ -828,7 +828,8 @@ SHA-256 digests of lowercase account addresses, separated by newlines, and the S
 of that text without a trailing newline. Keep both files outside Git.
 Run with no inherited journey settings and with Anvil on PATH.
 
-The launcher runs on macOS only. It needs sandbox-exec, PostgreSQL, OpenSSL,
+The launcher runs on macOS, and on GitHub's Linux machines inside
+[the wall](#the-wall-on-linux). It needs sandbox-exec (on macOS), PostgreSQL, OpenSSL,
 Anvil and Playwright Chromium. Install the Sites and journey dependencies
 with pnpm. With the private directories prepared, run these commands from
 the root of a clean checkout.
@@ -867,6 +868,22 @@ the item. No payment, Credits administration or trace recording is enabled.
 After success the launcher stops the children and removes its own temporary
 directory. After failure or interruption it stops the children, keeps that
 directory for diagnosis and prints its path. Keep the contents private.
+
+### The wall on Linux
+
+`lib/linux-wall.sh` needs bubblewrap. Outside connections are blocked on Linux by a network-less sandbox.
+It runs only on GitHub's temporary machines.
+`checkWall()` proves it before any key or fork exists. The launcher calls it first on Linux, and then
+starts each process without a sandbox of its own. The checkout, both private directories and every program have to be
+outside `/tmp` and `/run`, which are hidden. With absolute paths, and a new empty folder in `RUN`:
+
+```sh
+sh "$PWD/tooling/shop-trade-journey/lib/linux-wall.sh" "$RUN" "$(command -v node)" "$PWD/tooling/shop-trade-journey/local.mts" UC-01h "$(git rev-parse HEAD)" "$CACHE" "$EXCLUSIONS"
+```
+
+Not covered: processes inside can reach each other and read the run's files and the machine's disk. It isn't recorded
+who tried to go outside. vsock, which reaches the machine's own host, and io_uring aren't refused. Chromium
+runs without its own sandbox, as on macOS, and the run prints it. The job must hold no secrets. `pnpm test:linux` tests the real wall. No CI job runs it yet.
 
 ### Local relay proof
 

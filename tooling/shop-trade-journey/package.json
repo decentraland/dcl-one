@@ -10,6 +10,7 @@
   "scripts": {
     "journey": "node journey.mts",
     "test": "node --test lib/*.test.mts",
+    "test:linux": "node --test linux/*.test.mts",
     "typecheck": "tsc -p ."
   },
   "dependencies": {

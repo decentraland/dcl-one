@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { profile, type Lifetime } from "./stack-life.mts";
+import { contained, type Lifetime } from "./stack-life.mts";
 import { once } from "node:events";
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { createConnection } from "node:net";
@@ -80,8 +80,7 @@ async function start(net: Network, root: string, lookup: ReturnType<typeof repla
   const source = await forkSource(net, lookup);
   life.own(source.close);
   const args = anvilArgs(net, source.url, ipc, buying);
-  const child = spawn("/usr/bin/sandbox-exec",
-    ["-p", profile(Number(new URL(source.url).port)), "anvil", ...args], {
+  const child = spawn(...contained([Number(new URL(source.url).port)], "anvil", ...args), {
     cwd: home, env: { HOME: home, PATH: process.env.PATH }, stdio: "ignore",
   });
   life.watch(child, net);
