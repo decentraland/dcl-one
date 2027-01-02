@@ -26,16 +26,22 @@ const marketSlots = [
 type Supplement = boolean | "pages";
 type Entry = { step: string; query: Read; verify?: (value: string) => void };
 
-// MockAggregator.sol at d68cea253655, solc 0.8.20, optimizer 200 runs. Only the IPFS digest
-// in the compiler metadata can vary. Multicall3 uses the complete canonical runtime.
-function runtime(feed: boolean) {
+// MockAggregator.sol at d68cea253655, solc 0.8.20, Paris, optimizer 200 runs.
+// Both fingerprints cover the complete deployed runtime including compiler metadata.
+const runtimes = {
+  MockAggregatorManaUsd: { bytes: 948, sha256: "Rtqb66V7mXRbsl0vvNX8sPF0oi4RDPLeBp6aknmw+/o=" },
+  Multicall3: { bytes: 3808, sha256: "J1bXxSuu6FystQT27h33qtaAmsjZSkoRHXaZH5DTbW4=" },
+};
+
+export function checkTradeRuntime(name: keyof typeof runtimes, bytes: number, sha256: string) {
+  const expected = runtimes[name];
+  if (bytes !== expected.bytes || sha256 !== expected.sha256) throw Error("Unexpected contract runtime");
+}
+
+function runtime(name: keyof typeof runtimes) {
   return (value: string) => {
     const code = Buffer.from(value.slice(2), "hex");
-    const hash = createHash("sha256");
-    if (feed) hash.update(code.subarray(0, -43)).update(code.subarray(-11));
-    else hash.update(code);
-    const expected = feed ? "NgcJBmxE6H0auZNaHUJ12HAMgClPBQ9HL6kHeaOfuOU=" : "J1bXxSuu6FystQT27h33qtaAmsjZSkoRHXaZH5DTbW4=";
-    if ((feed && code.length !== 923) || hash.digest("base64") !== expected) throw Error("Unexpected contract runtime");
+    checkTradeRuntime(name, code.length, createHash("sha256").update(code).digest("base64"));
   };
 }
 
@@ -58,9 +64,9 @@ function tradePlan(slots: Supplement): Entry[] {
       storage("MarketplaceV5", 14, "manaUsdAggregator", value => {
         if (value !== "0x" + amoy[feed].slice(2).toLowerCase().padStart(64, "0")) throw Error("Unexpected feed address");
       }),
-      ...account(feed, amoy[feed], runtime(true)),
+      ...account(feed, amoy[feed], runtime(feed)),
       storage(feed, 3, "decimalsResult"), storage(feed, 1, "answer"), storage(feed, 2, "updatedAtOffset"),
-      ...account("Multicall3", polygonAmoy.contracts.multicall3.address, runtime(false)),
+      ...account("Multicall3", polygonAmoy.contracts.multicall3.address, runtime("Multicall3")),
     ];
   }
   if (slots) return marketSlots.map(([slot, label]) => storage("MarketplaceV5", slot, label));

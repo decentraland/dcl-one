@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_RPC } from "./wallet.mts";
 import { digest, header, pins, hex, type Read } from "./stack-cache.mts";
-import { tradeReads, tradeEndpoint, tradeExtension } from "./stack-trade-cache.mts";
+import { checkTradeRuntime, tradeReads, tradeEndpoint, tradeExtension } from "./stack-trade-cache.mts";
 
 test("the trade supplement accepts only its exact contract reads at the Amoy pin", async () => {
   const rows = tradeReads();
@@ -94,6 +94,17 @@ test("the storage supplement admits just seven fixed MarketplaceV5 slots in orde
   assert.deepEqual(seen, [{ method: "eth_chainId", params: [] }, header("amoy"), ...plan, header("amoy")]);
 });
 
+test("the rate feed accepts only the full Paris build including its metadata", () => {
+  const feed = "MockAggregatorManaUsd";
+  const paris = "Rtqb66V7mXRbsl0vvNX8sPF0oi4RDPLeBp6aknmw+/o=";
+  const shanghai = "Dt8Jo3+LmQ7TGBpsnSjuCMPfkzQ0zB6Ry9ioO1WYmj0=";
+  checkTradeRuntime(feed, 948, paris);
+  assert.throws(() => checkTradeRuntime(feed, 923, shanghai), /runtime/);
+  assert.throws(() => checkTradeRuntime(feed, 923, paris), /runtime/);
+  assert.throws(() => checkTradeRuntime(feed, 948, shanghai), /runtime/);
+  assert.throws(() => checkTradeRuntime("Multicall3", 948, paris), /runtime/);
+});
+
 test("the trade pages request only the pinned display feed and listing checks", async () => {
   const block = hex(pins.amoy.block);
   const registry = new URL("../../../services/catalyst/shop/src/evm/addresses.json", import.meta.url);
@@ -110,7 +121,7 @@ test("the trade pages request only the pinned display feed and listing checks", 
     if (q.method === "eth_chainId") return hex(80002);
     if (q.method === "eth_getBlockByNumber") return { number: block, hash: pins.amoy.hash };
     if (q.method === "eth_getStorageAt") return "0x" + address.slice(2).padStart(64, "0");
-    return "0x1234";
+    return "0x" + "12".repeat(948);
   }, "pages");
   for (const bad of [rows.toReversed(), rows.slice(1), [...rows, rows[0]], rows.with(0, slot(feed, 14)), tradeReads(true)])
     await assert.rejects(attempt(bad, feed));
