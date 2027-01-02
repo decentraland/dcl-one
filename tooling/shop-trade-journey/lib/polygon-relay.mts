@@ -33,7 +33,7 @@ export function relayAnswer(reply: Reply): Answer | null {
     case "limited": return refused(429, "rate_limited", { not_sent: true });
     case "down": return refused(503, "unknown", { not_sent: true });
     case "minimum": return refused(400, "sale_price_too_low", { not_sent: true });
-    case "cap": return refused(400, "invalid_transaction", { message: "estimated gas 1500001 exceeds the relayer cap 1500000 (raise MAX_GAS_LIMIT if intentional)", not_sent: true });
+    case "cap": return refused(400, "relay_call_too_large", { message: "estimated gas 1500001 exceeds the relayer cap 1500000 (raise MAX_GAS_LIMIT if intentional)", not_sent: true });
     case "high": return refused(503, "high_congestion", { not_sent: true });
     case "relay_unknown": case "relay_in_flight": return refused(409, reply);
     case "gateway": return refused(504, "unknown");
@@ -146,7 +146,7 @@ export async function isolateRelay(x: Person, origin: string, id: string, sendLo
     if ((id === "11o" || id === "20l" || id === "20y") && index === 0) await waiting;
     if (id === "20p" && index === 1 && signed[0]?.nonce === 8n && signed[1]?.nonce === 9n) state.payAllowed = true;
     const answer = relayAnswer(reply);
-    if (answer?.json?.not_sent === true && !["limited", "cap"].includes(reply) &&
+    if (answer?.json?.not_sent === true && reply !== "limited" &&
         !["18h", "21i", "20i", "22e"].includes(id) && replies.length === 1) state.payAllowed = true;
     if (answer) await route.fulfill(answer);
     else await route.abort(reply === "timeout" ? "timedout" : "connectionreset").catch(() => {});

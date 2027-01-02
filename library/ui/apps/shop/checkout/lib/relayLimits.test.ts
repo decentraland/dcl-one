@@ -46,6 +46,13 @@ describe("the relay's limits, said to the buyer", () => {
     expect(relayLimitText(new GaslessUnavailableError("spent", "relayer-rejected", { error: "relay_budget_spent", retryAt: Number.MAX_SAFE_INTEGER }), NOW)).toBe("The shared fee-free limit for this operation has been reached. Try again later.");
   });
 
+  it("says that a call is too large, and that a purchase may go through with fewer items", () => {
+    const tooLarge = new GaslessUnavailableError("estimated gas over the limit", "relayer-rejected", { error: "relay_call_too_large" });
+    expect(relayLimitText(tooLarge, NOW)).toBe("This is too large for us to cover the network fee.");
+    expect(friendlyError(tooLarge, "fallback")).toBe("This is too large for us to cover the network fee.");
+    expect(friendlyError(tooLarge, "fallback", { sale: true })).toBe("This purchase is too large for us to cover the network fee, so nothing was bought. Try fewer items at a time.");
+  });
+
   it("leaves every other refusal to its own copy, and friendlyError says the limits first", () => {
     expect(relayLimitText(new GaslessUnavailableError("execution reverted", "relayer-rejected", { error: "invalid_transaction" }), NOW)).toBeNull();
     expect(relayLimitText(new Error("boom"), NOW)).toBeNull();

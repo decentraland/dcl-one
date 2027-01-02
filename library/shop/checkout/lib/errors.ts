@@ -8,6 +8,7 @@ import { isShopApiError } from "../../api/client";
 import { isRelayError, isWalletUnauthorizedError, isWrongNetworkError, noFundsForFee } from "../chain/wallet-network";
 import { chainLabel } from "../../model/chain";
 import { CURRENCY } from "./currency";
+import { TOO_LARGE_TEXT } from "./relay-refusal";
 
 type ErrLike = { code?: unknown; status?: number; message?: string; name?: string };
 
@@ -42,8 +43,9 @@ function retryWhen(retryAt: unknown, now: Date): string | null {
 /**
  * The relay's own limits, as the buyer reads them, each over a rolling 24 hours (nothing resets at midnight): the
  * account's fee-free quota is spent, or the relay's shared limit on fee-free operations that aren't sales (approvals,
- * ...) is, which is no limit of the account's. Each says when it frees up when the relay said so. Null for any other
- * refusal. Never throws: it runs while a failed purchase is still being wound down.
+ * ...) is, which is no limit of the account's. Each says when it frees up when the relay said so. A call over the relay's
+ * gas limit says just that: waiting doesn't change it. Null for any other refusal. Never throws: it runs while a failed
+ * purchase is still being wound down.
  */
 export function relayLimitText(e: unknown, now: Date = new Date()): string | null {
   const refusal = e && typeof e === "object" ? (e as Refused).refusal : undefined;
@@ -59,7 +61,7 @@ export function relayLimitText(e: unknown, now: Date = new Date()): string | nul
     return `You've used ${used} this account gets in 24 hours. ${when ? `Try again ${when}.` : "Try again later."}`;
   }
   if (refusal.error === "relay_budget_spent") return `The shared fee-free limit for this operation has been reached. ${when ? `Try again ${when}.` : "Try again later."}`;
-  return null;
+  return refusal.error === "relay_call_too_large" ? TOO_LARGE_TEXT : null;
 }
 
 /** A temporary throttle never opens a paid fallback, even after a definite refusal. */
@@ -114,6 +116,7 @@ export const ERROR_COPY = {
   reported: "This item was reported as stolen, so this can't be completed.",
   reportedUnknown: "This Estate's parcels can't be checked right now. Try again in a few minutes.",
   tooLowToRelay: "An item here is priced too low to pay in MANA with no network fee, so nothing was bought.",
+  tooLargeToRelay: "This purchase is too large for us to cover the network fee, so nothing was bought. Try fewer items at a time.",
   unavailable: "This item is not available for purchase.",
   unavailableUnknown: "This item can't be checked right now. Try again in a few minutes.",
 } as const;
@@ -128,7 +131,9 @@ export function wrongNetworkText(current: number, required: number): string {
  * unrecognised returns `fallback`.
  */
 export function friendlyError(e: unknown, fallback: string, opts: { sale?: boolean; inApp?: boolean } = {}): string {
-  if ((e as Refused | null)?.refusal?.error === "sale_price_too_low") return ERROR_COPY.tooLowToRelay;
+  const refused = (e as Refused | null)?.refusal?.error;
+  if (refused === "sale_price_too_low") return ERROR_COPY.tooLowToRelay;
+  if (opts.sale && refused === "relay_call_too_large") return ERROR_COPY.tooLargeToRelay;
   if (e instanceof AttemptError) return e.message;
   if (isRejection(e)) return ERROR_COPY.rejected;
   const limit = relayLimitText(e);

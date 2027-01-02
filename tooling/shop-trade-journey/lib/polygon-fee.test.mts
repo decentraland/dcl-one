@@ -43,6 +43,6 @@ test("fee choices stay in the right flows and never enter a paid selection", () 
     if (id.startsWith("11") || ["15e", "17d", "18g", "23d"].includes(id)) assert.ok(scenario.localOnly, id);
   }
   assert.equal(relayAnswer("limited")?.status, 429);
-  assert.equal(relayAnswer("cap")?.json?.code, "invalid_transaction");
+  assert.equal(relayAnswer("cap")?.json?.code, "relay_call_too_large");
   assert.equal(relayAnswer("minimum")?.json?.code, "sale_price_too_low");
 });

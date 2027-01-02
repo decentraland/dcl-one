@@ -12,7 +12,7 @@ import { signInNow } from "@dcl/one-ui/apps/shop/checkout/sign-in-turn";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isGaslessUnavailable, provedNotSent } from "@shop/checkout/chain/metatx";
 import { relayLimitText } from "@shop/checkout/lib/errors";
-import { HIGH_FEES_TEXT, payInstead, type PayInstead, type RefusedCall, TOO_LOW_TEXT } from "@shop/checkout/lib/relay-refusal";
+import { HIGH_FEES_TEXT, payInstead, type PayInstead, type RefusedCall, TOO_LARGE_TEXT, TOO_LOW_TEXT } from "@shop/checkout/lib/relay-refusal";
 import { chainLabel, gasTokenSymbol, type ChainId } from "@shop/model/chain";
 import { DialogBody, DialogButton, DialogCtas, DialogWarning, PHONE } from "../../checkout/components/CheckoutDialog";
 import { usePolUsd } from "../ethereum/usd";
@@ -26,13 +26,17 @@ import { NewTabLink } from "./tokenDialog";
 
 /** What the relay turned down, and why. */
 export type PayOffer = {
-  /** `too-low`: its price is under what the relay covers, and waiting doesn't change that. */
+  /** `too-low` or `too-large`: its price is under what the relay covers, or its gas over it, and waiting doesn't change that. */
   kind: PayInstead;
   /** The reason, when the relay's answer says; without one, the action's own words do. */
   why: string | null;
   /** The call to pay for, and the only one: its fee is read before its owner chooses. */
   call: RefusedCall;
 };
+
+const WHY: Partial<Record<PayInstead, string>> = { "high-fees": HIGH_FEES_TEXT, "too-low": TOO_LOW_TEXT, "too-large": TOO_LARGE_TEXT };
+/** Whether waiting doesn't change the relay's answer. */
+const stays = ({ kind }: PayOffer) => kind === "too-low" || kind === "too-large";
 
 /** What `error` lets a wallet's owner choose: null unless the relay turned down a call, says that it sent nothing, and another way may work. `unsigned`: also for a call that never got to the relay, whose wallet can't sign for it. */
 export function payOffer(error: unknown, { unsigned = false }: { unsigned?: boolean } = {}): PayOffer | null {
@@ -42,7 +46,7 @@ export function payOffer(error: unknown, { unsigned = false }: { unsigned?: bool
   const kind = refused && payInstead(refused);
   if (!kind || !refused.call) return null;
   const limit = relayLimitText(error);
-  return { kind, why: kind === "high-fees" ? HIGH_FEES_TEXT : kind === "too-low" ? TOO_LOW_TEXT : limit && `${limit} Nothing was sent.`, call: refused.call };
+  return { kind, why: WHY[kind] ?? (limit && `${limit} Nothing was sent.`), call: refused.call };
 }
 
 /** What `onFails` is handed: read as the relay's own word that the network would reject the call. */
@@ -115,11 +119,11 @@ export function usePayFee({ chainId, offer, payable, onEnds, readTimeoutMs }: { 
 
 /** Why, and what its owner can do. `inToken`: the fee's token, where no fee row names it. */
 const choiceText = (offer: PayOffer, unavailable: string, inToken = "") =>
-  offer.kind === "too-low" ? `${offer.why} You can send it from your wallet and pay the fee${inToken}.` : `${offer.why ?? unavailable} You can wait, or send it now from your wallet and pay the network fee${inToken}.`;
+  stays(offer) ? `${offer.why} You can send it from your wallet and pay the fee${inToken}.` : `${offer.why ?? unavailable} You can wait, or send it now from your wallet and pay the network fee${inToken}.`;
 
 /** Why, for a wallet that can't pay for it either. */
 function shortText(offer: PayOffer, funds: CallFee["funds"], chainId: ChainId): string {
-  if (offer.kind === "too-low") return `${offer.why} You need about ${formatEth(funds?.likelyFee ?? 0n, "up")} ${gasTokenSymbol(chainId)} on ${chainLabel(chainId)}.`;
+  if (stays(offer)) return `${offer.why} You need about ${formatEth(funds?.likelyFee ?? 0n, "up")} ${gasTokenSymbol(chainId)} on ${chainLabel(chainId)}.`;
   if (offer.kind === "high-fees") return `${offer.why} Try again later.`;
   return offer.why ?? "We can't cover the network fee right now, and nothing was sent. Try again later.";
 }
@@ -137,7 +141,7 @@ const LearnMore = () => (
   </>
 );
 
-const laterText = (offer: PayOffer, short: boolean) => (short ? "Close" : offer.kind === "too-low" ? "Cancel" : "Try again later");
+const laterText = (offer: PayOffer, short: boolean) => (short ? "Close" : stays(offer) ? "Cancel" : "Try again later");
 
 /**
  * The fee of the call `offer` is for. `onFails` runs once the network would reject the call, which paying for wouldn't

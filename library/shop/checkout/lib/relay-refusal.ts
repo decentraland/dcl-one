@@ -15,7 +15,7 @@ export type RelayTurnedDown = {
 export type RefusedCall = { chainId: number; from: string; to: string; data: `0x${string}`; signIn?: number; revision?: string | null; exit?: Exit };
 
 /** Why the relay didn't take a call that the wallet may send instead. */
-export type PayInstead = "high-fees" | "too-low" | "unavailable";
+export type PayInstead = "high-fees" | "too-low" | "too-large" | "unavailable";
 
 /**
  * Null when paying for it is never offered: the relay may have sent it, it only asked to wait, or it says the call itself
@@ -25,8 +25,10 @@ export function payInstead({ notSent, code, reason }: RelayTurnedDown): PayInste
   if (!notSent || code === "rate_limited") return null;
   if (code === "invalid_transaction" && reason !== "stale_meta_transaction_nonce") return null;
   if (code === "high_congestion") return "high-fees";
+  if (code === "relay_call_too_large") return "too-large";
   return code === "sale_price_too_low" ? "too-low" : "unavailable";
 }
 
 export const HIGH_FEES_TEXT = "Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent.";
 export const TOO_LOW_TEXT = "This is priced too low for us to cover the network fee.";
+export const TOO_LARGE_TEXT = "This is too large for us to cover the network fee.";

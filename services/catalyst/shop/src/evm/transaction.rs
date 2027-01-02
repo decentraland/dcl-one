@@ -256,6 +256,7 @@ pub enum ReservationDisposition {
 /// Whether a failed send leaves the buyer's quota slot consumed. Only an error that proves
 /// nothing went out releases it, and only those are answered with `"not_sent": true`, the
 /// evidence a client takes to sign again: `RelayReverted` (gas estimation reverted),
+/// `CallTooLarge` (the estimate is over the gas limit),
 /// `RelayerRefused` (the relayer signed nothing), `RelayerFailed` (a failure before the send, or
 /// a send the node refused while holding neither the transaction nor a receipt for it, as
 /// `signer::send_failure` reads it), `HighCongestion`, `RelayerUnavailable`, and validation.
@@ -279,6 +280,7 @@ fn is_pre_broadcast(err: &ApiError) -> bool {
             | ApiError::InvalidSalePrice(_)
             | ApiError::InvalidContractAddress(_)
             | ApiError::InvalidTransaction(_)
+            | ApiError::CallTooLarge(_)
             | ApiError::RelayReverted(_)
             | ApiError::RelayerRefused(_)
             | ApiError::HighCongestion(_)
@@ -1134,7 +1136,11 @@ impl AuthorizedRelay<'_> {
         };
         let outcome = match &result {
             Ok(_) => "hash_observed",
-            Err(ApiError::RelayerRefused(_) | ApiError::RelayReverted(_)) => "refused",
+            Err(
+                ApiError::RelayerRefused(_)
+                | ApiError::RelayReverted(_)
+                | ApiError::CallTooLarge(_),
+            ) => "refused",
             Err(ApiError::BroadcastFailed { .. }) => "failed_with_hash",
             Err(ApiError::RelayerTimeout(_)) => "timeout",
             Err(_) => "error",
@@ -1683,6 +1689,7 @@ mod tests {
     fn pre_broadcast_errors_release_the_slot() {
         for err in [
             ApiError::InvalidTransaction("bad".into()),
+            ApiError::CallTooLarge("gas over the limit".into()),
             ApiError::InvalidSchema("bad".into()),
             ApiError::InvalidContractAddress("bad".into()),
             ApiError::InvalidSalePrice("bad".into()),
@@ -1716,6 +1723,7 @@ mod tests {
     fn only_a_send_error_that_proves_nothing_went_out_frees_the_slot() {
         for err in [
             ApiError::InvalidTransaction("bad".into()),
+            ApiError::CallTooLarge("gas over the limit".into()),
             ApiError::InvalidSchema("bad".into()),
             ApiError::InvalidContractAddress("bad".into()),
             ApiError::InvalidSalePrice("bad".into()),

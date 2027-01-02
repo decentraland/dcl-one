@@ -3137,6 +3137,8 @@ enum RpcFault {
     LimitTheEstimate,
     /// The node answers the simulation with an error of its own about the call.
     RefuseTheEstimate,
+    /// The simulation needs one unit of gas more than the limit.
+    EstimateOverTheLimit,
     /// The node refuses the send ([`A_REFUSAL`]) without taking it, and the lookups of its hash
     /// answer an explicit `null`.
     RefuseTheSend,
@@ -3225,6 +3227,10 @@ async fn spawn_faulty_rpc(chain_url: String, fault: RpcFault, relayer: Address) 
                 RpcFault::RefuseTheEstimate => {
                     return rpc_error("gas required exceeds allowance (30000000)");
                 }
+                RpcFault::EstimateOverTheLimit => {
+                    let over = Settings::for_tests().max_gas_limit + 1;
+                    return result(json!(format!("{over:#x}")));
+                }
                 _ => {}
             }
         }
@@ -3248,6 +3254,7 @@ async fn spawn_faulty_rpc(chain_url: String, fault: RpcFault, relayer: Address) 
                 | RpcFault::LoseTheEstimate
                 | RpcFault::LimitTheEstimate
                 | RpcFault::RefuseTheEstimate
+                | RpcFault::EstimateOverTheLimit
                 | RpcFault::RefuseTheSend
                 | RpcFault::RefuseTheSendAndBlankTheLookup
                 | RpcFault::AnswerNonceTooLow => {}
@@ -3367,6 +3374,25 @@ async fn a_refusal_before_any_send_is_still_a_4xx_that_frees_the_slot() {
         assert_eq!(body["not_sent"], true, "{body}");
         assert_eq!(rows, 0, "the slot is released");
     }
+}
+
+/// A call over the gas limit is valid: its code tells it from an invalid one, so a wallet may send it.
+#[tokio::test]
+async fn a_call_over_the_gas_limit_says_so_and_frees_the_slot() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    if scratch_pool().await.is_none() {
+        return;
+    }
+    let ((status, body), sent, rows, _) = relay_through(RpcFault::EstimateOverTheLimit).await;
+    assert_eq!(sent, 0, "nothing reached the node");
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["ok"], false, "{body}");
+    assert_eq!(body["code"], "relay_call_too_large", "{body}");
+    assert_eq!(body["error"], "relay_call_too_large", "{body}");
+    assert_eq!(body["not_sent"], true, "{body}");
+    assert_eq!(rows, 0, "the slot is released");
 }
 
 #[test]
