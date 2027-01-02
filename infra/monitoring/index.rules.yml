@@ -112,6 +112,20 @@ groups:
         labels: {team: operators, severity: warning}
         annotations:
           summary: '{{ $labels.source }} on {{ $labels.network }} has stayed near the chain head for 30 minutes without a publication'
+      # Withheld sales have no age. An input without a fresh publication
+      # withholds them too, and has its own alert.
+      - alert: CatalystIndexSalesPublicationStale
+        expr: |
+          (catalyst_index_sales_publication_age_seconds{job="catalyst-index"}
+           unless (catalyst_index_sales_publication_age_seconds < 1500))
+          unless on (cluster, job, instance, network)
+          (catalyst_index_fold_age_seconds{source=~"nft|sales|trade_events|collections"}
+           unless (catalyst_index_fold_age_seconds < 1500))
+        for: 10m
+        labels: {team: operators, severity: warning}
+        annotations:
+          summary: 'Sales accounting on {{ $labels.network }} has had no fresh publication for 10 minutes while its inputs have one'
+          description: 'Readers refuse the sales of this network after 30 minutes, and at once while they are withheld. Check the sales-accounting job and its last error. A replay of the whole history also withholds them until its last window.'
       - alert: CatalystIndexSalesReceiptsDeferred
         expr: |
           sum by (cluster, job, network) (

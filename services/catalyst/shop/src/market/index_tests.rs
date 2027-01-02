@@ -7704,6 +7704,41 @@ async fn a_clear_above_older_events_folds_back_as_a_rewind_does() {
     assert!(folded[0].iter().any(|(table, ..)| table == "land_data"));
 }
 
+/// A rewind reads back the keys of the tokens it touched only when it keeps
+/// an event: a whole history holds millions.
+#[tokio::test]
+async fn a_rewind_reads_keys_back_only_when_it_keeps_an_event() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    seed_both_nft_networks(&db.pool).await;
+    sqlx::raw_sql(
+        "CREATE TABLE shop.test_delete (query text);
+         CREATE FUNCTION shop.log_test_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             INSERT INTO shop.test_delete VALUES (current_query());
+             RETURN NULL;
+         END $$;
+         CREATE TRIGGER log_test_delete AFTER DELETE ON shop.nft_event
+             FOR EACH STATEMENT EXECUTE FUNCTION shop.log_test_delete()",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let ix = NftIndex::new(ChainNet::Ethereum);
+    for (to, reads) in [(111, true), (-1, false)] {
+        let mut tx = db.pool.begin().await.unwrap();
+        ix.rewind(&mut tx, to).await.unwrap();
+        let queries: Vec<String> = sqlx::query_scalar("SELECT query FROM shop.test_delete")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(queries.len(), 1, "{queries:?}");
+        assert_eq!(queries[0].contains("RETURNING"), reads, "{to}: {queries:?}");
+    }
+    db.drop().await;
+}
+
 /// A network's whole history takes longer to delete than the pool lets a
 /// statement run. A recovery with no recovery point left and an operator's
 /// rebuild both finish, and neither waits longer than that for a lock.
@@ -7781,6 +7816,40 @@ async fn a_full_recovery_and_a_rebuild_outlast_the_pool_statement_timeout() {
         .execute(&db.pool)
         .await
         .unwrap();
+    // A row another session holds ends the cleanup at the lock limit, cut
+    // short here. Nothing is deleted and the request stays.
+    sqlx::raw_sql(
+        "CREATE FUNCTION shop.short_test_lock() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             PERFORM set_config('lock_timeout', '200ms', true);
+             RETURN NULL;
+         END $$;
+         CREATE TRIGGER zz_short_test_lock BEFORE DELETE ON shop.nft_event
+             FOR EACH STATEMENT EXECUTE FUNCTION shop.short_test_lock()",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let mut holder = db.pool.begin().await.unwrap();
+    sqlx::query("SELECT FROM shop.nft_event FOR UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let error = format!("{:#}", try_pass(&st, &url, &ix).await.unwrap_err());
+    assert!(
+        error.contains("the projection's cleanup for its rebuild")
+            && error.contains("lock timeout"),
+        "{error}"
+    );
+    holder.rollback().await.unwrap();
+    let kept: (i64, bool) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM shop.nft_event), rebuild_requested_at IS NOT NULL
+         FROM shop.chain_cursor WHERE indexer = 'nft' AND network = 'matic'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, (1, true));
     let rebuilt = pass(&st, &url, &ix).await;
     assert!(rebuilt.rebuilt, "{rebuilt:?}");
     assert!(publish_nft(&st, &url, &ix).await.published);

@@ -86,6 +86,12 @@ const MIRROR_PAGES: dcl_metrics::GaugeFamily<2> = dcl_metrics::GaugeFamily::new(
     None,
     &["source", "network"],
 );
+const SALES_PUBLICATION_AGE_SECONDS: dcl_metrics::GaugeFamily<1> = dcl_metrics::GaugeFamily::new(
+    "catalyst_index_sales_publication_age_seconds",
+    "Age of the sales accounting publication; NaN while the network's sales are withheld.",
+    Some(dcl_metrics::Unit::Seconds),
+    &["network"],
+);
 const SAMPLE_TIMESTAMP_SECONDS: dcl_metrics::GaugeFamily<0> = dcl_metrics::GaugeFamily::new(
     "catalyst_index_sample_timestamp_seconds",
     "Unix timestamp of the latest monitoring pass.",
@@ -106,6 +112,7 @@ pub(super) const FAMILIES: &[dcl_metrics::Descriptor] = &[
     MIRROR_AGE_LIMIT_SECONDS.descriptor,
     MIRROR_AGE_SECONDS.descriptor,
     MIRROR_PAGES.descriptor,
+    SALES_PUBLICATION_AGE_SECONDS.descriptor,
     SAMPLE_TIMESTAMP_SECONDS.descriptor,
 ];
 
@@ -142,6 +149,8 @@ struct Monitor {
     estate_registry: String,
     cursors: Vec<CursorTarget>,
     mirrors: Vec<MirrorTarget>,
+    /// The networks whose sales this process accounts for.
+    sales: Vec<ChainNet>,
 }
 
 pub(super) struct Sampler {
@@ -259,6 +268,10 @@ impl Monitor {
         Self {
             cursors,
             mirrors,
+            sales: ChainNet::ALL
+                .into_iter()
+                .filter(|&net| chain_jobs::sales_rpc_url(market, net).is_some())
+                .collect(),
             land_registry: land.land_registry.clone(),
             estate_registry: land.estate_registry.clone(),
         }
@@ -313,6 +326,10 @@ impl Monitor {
              UNION ALL SELECT 'trades', 'offchain', upstream_url, completed_at, pages_fetched
                     FROM shop.trades_mirror WHERE id = 1"
         ).fetch_all(pool).await?;
+        let sales: Vec<(String, Option<NaiveDateTime>)> =
+            sqlx::query_as("SELECT network, published_at FROM shop.sale_publication")
+                .fetch_all(pool)
+                .await?;
         // Optional during a rolling migration. Read progress first and leave
         // room to publish it even if the head table is locked or unavailable.
         let endpoints: Vec<_> = self
@@ -366,6 +383,12 @@ impl Monitor {
                 r.source == m.target.source && r.network == m.target.network && r.url == m.url
             });
             m.report(row, now);
+        }
+        for net in &self.sales {
+            let published = sales.iter().find(|(n, _)| n == net.db_name());
+            SALES_PUBLICATION_AGE_SECONDS
+                .handle([net.db_name()])
+                .set(age(now, published.and_then(|(_, at)| *at)));
         }
         SAMPLE_TIMESTAMP_SECONDS
             .handle([])
@@ -495,6 +518,59 @@ mod tests {
         *sampler.last_attempt.lock().await = None;
         sampler.refresh().await;
         assert_ne!(timestamp(), good);
+    }
+
+    #[tokio::test]
+    async fn samples_the_sales_publication_of_each_accounted_network() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let mut settings = crate::shop::market::Settings::for_tests();
+        settings.eth_rpc_url = Some("http://127.0.0.1:9/".into());
+        settings.market.indexes.sales_enabled = true;
+        let market = Arc::new(MarketplaceState::new(
+            pool.clone(),
+            http::Outbound::for_tests(),
+            settings,
+        ));
+        let monitor = Monitor::configured(&market, &land_authz::Settings::for_tests(), None);
+        let recorder = crate::comms::metrics::prometheus_builder()
+            .unwrap()
+            .build_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let sampled = async || {
+            monitor.sample(&pool).await.unwrap();
+            let text = handle.render();
+            // No RPC, no accounting.
+            assert!(!text.contains("sales_publication_age_seconds{network=\"matic\""));
+            let line = text
+                .lines()
+                .find(|l| l.starts_with("catalyst_index_sales_publication_age_seconds{"))
+                .unwrap();
+            assert!(line.contains("network=\"ethereum\""), "{line}");
+            let value: f64 = line.split_whitespace().last().unwrap().parse().unwrap();
+            value
+        };
+        assert!(sampled().await.is_nan(), "never published");
+        for (network, hours) in [("ethereum", 3), ("matic", 1)] {
+            sqlx::query(
+                "INSERT INTO shop.sale_publication (network, block_number, block_hash, input_version,
+                     input_epochs, input_revisions, late_collections, published_at)
+                 VALUES ($1, 9, '0x' || repeat('0', 64), 1, '{}', '{}', 0, timezone('UTC', now()) - $2 * interval '1 hour')",
+            )
+            .bind(network)
+            .bind(hours)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        assert!(sampled().await >= 10_800.0);
+        sqlx::query("UPDATE shop.sale_publication SET published_at = NULL")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(sampled().await.is_nan(), "withheld");
     }
 
     #[tokio::test]

@@ -10581,7 +10581,13 @@ pool's ordinary idle limit. SQL can still hold a transaction ID while account
 listings wait for older transactions to finish. Lease loss, shutdown or the
 five-minute deadline interrupt preparation. Once writing, the worker checks
 for cancellation and timeout between phases and validates its lease generation
-before commit. It lets an in-flight statement or commit finish.
+before commit. It lets an in-flight statement or commit finish. A pass that
+replaces published rows can delete the whole ledger. From the start of its
+writes it has an hour, with the statement and lock limits of an index's
+cleanup (see *Rebuild* under "Market chain index cursors"). If its process
+stops meanwhile, the delete can go on and hold back the next owner's pass, as
+described there. The inputs keep publishing during the pass. A change to what
+they had published aborts it.
 After a batch refusal, the worker starts individual
 receipt retries only within the first 120 seconds of evidence preparation.
 Hashes deferred past that budget remain unread for the five-minute retry path.
@@ -11805,7 +11811,11 @@ pass claims the projection again and acts.
   The other indexes delete before they lock that row, so the next owner
   claims. Its own cleanup then waits for the old one and fails after 60 s.
   Its passes log "the projection's cleanup for its rebuild", or "undoing the
-  reorged range" in a recovery, with a lock timeout. While such a pass waits,
+  reorged range" in a recovery, with a lock timeout. An abandoned cleanup also
+  keeps the rows of `shop.notification_cursor` that it rewound. The producers
+  of those notifications wait for it: their notices are late, not lost. So
+  does a cleanup of another index that rewinds the same producer, and its log
+  names only the lock timeout. While such a pass waits,
   find the session it waits for:
 
   ```sql

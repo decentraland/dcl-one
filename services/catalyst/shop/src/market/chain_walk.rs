@@ -1129,7 +1129,7 @@ pub async fn rewind(
 /// The limits of a transaction that deletes a projection's rows. One
 /// statement can cover a network's whole history, as the rebuild fold after
 /// it does; a lock is waited for no longer than the pool's own limit.
-async fn cleanup_limits(conn: &mut PgConnection) -> sqlx::Result<()> {
+pub(super) async fn cleanup_limits(conn: &mut PgConnection) -> sqlx::Result<()> {
     sqlx::query("SELECT set_config('statement_timeout', '3600s', true), set_config('lock_timeout', '60s', true)")
         .execute(conn)
         .await?;
