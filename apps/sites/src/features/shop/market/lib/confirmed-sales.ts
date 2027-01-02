@@ -202,9 +202,12 @@ export function rentedStands(rented: RentedHere): void {
   if (readRented().includes(rented)) writeRented(readRented().map((r) => (r === rented ? { ...r, standing: "done", until: Date.now() + CONFIRMED_FOR_MS } : r)));
 }
 
+/** Everything rented here, whoever rented it. */
+export const useRentals = (): readonly RentedHere[] => useSyncExternalStore(subscribe, readRented, () => NONE_RENTED);
+
 /** What `account` rented of that token here. */
 export function useRented(token: (Token & { chainId: number }) | null, account: string | null): RentedHere | null {
-  const all = useSyncExternalStore(subscribe, readRented, () => NONE_RENTED);
+  const all = useRentals();
   return (token && account && all.find((r) => r.account === account.toLowerCase() && isRented(r, token))) || null;
 }
 

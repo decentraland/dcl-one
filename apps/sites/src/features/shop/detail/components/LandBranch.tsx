@@ -599,6 +599,7 @@ function LandActivity({
             tokenId={tokenId}
             account={account}
             name={name}
+            owned={owner === "you"}
             locked={reported || owner === "unknown" || partOfEstate}
             empty={
               <ActivityEmpty
@@ -1372,6 +1373,7 @@ function BidList({
   contractAddress,
   tokenId,
   account,
+  owned,
   locked = false,
   empty = null,
   failed,
@@ -1381,6 +1383,8 @@ function BidList({
   contractAddress: string;
   tokenId: string;
   account: string | null;
+  /** The LAND is the account's now. An offer it accepted can stay in the list for a while after the sale. */
+  owned: boolean;
   /** The LAND's name, for the dialog that cancels an offer on it. */
   name: string;
   /** Offers are locked (the LAND was reported as stolen, the Rentals contract holds it, or a parcel is inside an estate): a bidder can still cancel, but not update or accept. */
@@ -1416,12 +1420,13 @@ function BidList({
         {rows.map((bid) => {
           const isBidder = !!account && sameAddress(account, bid.bidder);
           const isSeller = !!account && sameAddress(account, bid.seller);
+          const accepts = isSeller && owned && !locked;
           // While offers are locked a bidder can still withdraw, but nobody updates or accepts.
           const canUpdate = actions && isBidder && !bid.tradeId && !locked;
           const cancels = !actions && pays && isBidder && !!bid.tradeId;
           const gone = cancels && cancelled.has(bid.tradeId!);
           // An acceptance on its way is followed on that page, whatever locks the others.
-          const answer = isSeller && accepting === offerKey(bid) ? "View status" : !actions ? ((walletAway || ((tradesNow || tradesLater) && !!bid.tradeId)) && isSeller && !locked ? "Accept" : null) : isSeller && !locked ? "Accept" : isBidder ? "Cancel" : null;
+          const answer = isSeller && accepting === offerKey(bid) ? "View status" : !actions ? ((walletAway || ((tradesNow || tradesLater) && !!bid.tradeId)) && accepts ? "Accept" : null) : accepts ? "Accept" : isBidder ? "Cancel" : null;
           return (
             <div key={bid.id} className="shop-landtoken__bid-row">
               <div className="shop-landtoken__stat">
