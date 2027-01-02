@@ -99,6 +99,7 @@ async fn split_rpc(
     Ok(format!("http://127.0.0.1:{split}{path}"))
 }
 
+use catalyst_land_authz as land;
 use catalyst_shop::market::{
     self, chain_jobs,
     chain_walk::{self, ChainNet, Holdings, RpcSource},
@@ -119,8 +120,11 @@ async fn publish(
     for p in projections {
         ensure!(p.url.as_str() == url);
         let ix = (p.make)();
-        // The only sale in this fixture is on Amoy. Sepolia has no sale history in the cache.
-        if net == ChainNet::Ethereum && ix.indexer() == chain_walk::INDEXER_SALES {
+        // Only the cross-network bid book requires a Sepolia sales publication.
+        if net == ChainNet::Ethereum
+            && ix.indexer() == chain_walk::INDEXER_SALES
+            && state.settings.market.indexes.start_block_ethereum.is_none()
+        {
             continue;
         }
         let source = RpcSource::new(catalyst_chain_index::rpc::Rpc::at(&state.http, url));
@@ -249,7 +253,13 @@ fn inbox(pool: sqlx::PgPool, http: Outbound, settings: notifications::Settings) 
         .with_state(Arc::new(state))
 }
 
-fn local_market(port: u16, purchase: bool, picture: bool, links: &str) -> market::Settings {
+fn local_market(
+    port: u16,
+    purchase: bool,
+    picture: bool,
+    trades: bool,
+    links: &str,
+) -> market::Settings {
     let base = format!("http://127.0.0.1:{port}");
     let amoy = format!("{base}/amoy");
     let eth = format!("{base}/sepolia");
@@ -276,6 +286,8 @@ fn local_market(port: u16, purchase: bool, picture: bool, links: &str) -> market
         trade_events_enabled: true,
         chain_id_matic: 80002,
         chain_id_ethereum: 11155111,
+        // The parent of the LAND deployment is cached. It also precedes the bid contract.
+        start_block_ethereum: trades.then_some(land::LAND_START_BLOCK_SEPOLIA),
         window_blocks: 60_000_000,
         ..Default::default()
     };
@@ -427,6 +439,7 @@ async fn main() -> anyhow::Result<()> {
         port,
         purchase,
         trades || std::env::var("LOCAL_PICTURE").is_ok_and(|v| v == "1"),
+        trades,
         &links,
     );
     market::catalog::install_served_chains(&cfg.market.indexes);
@@ -447,7 +460,24 @@ async fn main() -> anyhow::Result<()> {
             jobs.spawn("catalogue", move |ctx| async move {
                 let result = async {
                     mirrors::run_tick(&other, Mirror::Collections, &ctx).await?;
-                    mirrors::run_tick(&other, Mirror::Items, &ctx).await
+                    mirrors::run_tick(&other, Mirror::Items, &ctx).await?;
+                    if trades {
+                        // Even a bid query for one token checks LAND when it spans both networks.
+                        let mut settings = land::Settings::for_network(
+                            "sepolia",
+                            other.settings.eth_rpc_url.clone(),
+                        )
+                        .context("missing LAND network")?;
+                        settings.index_enabled = true;
+                        let registry = land::LandAuthzState::new(
+                            other.pool.clone(),
+                            other.http.clone(),
+                            settings,
+                        );
+                        land::indexer::run_pass(&registry, &ctx).await?;
+                        ensure!(registry.ready().await.is_some(), "unpublished LAND");
+                    }
+                    Ok::<_, anyhow::Error>(())
                 }
                 .await;
                 let _ = tx.send(result);
@@ -457,6 +487,14 @@ async fn main() -> anyhow::Result<()> {
             jobs.shutdown(Duration::from_secs(5)).await;
         }
         publish(&state, &holdings, net, url).await?;
+    }
+    if trades {
+        let filters =
+            market::bids::parse_filters(&[]).map_err(|_| anyhow::anyhow!("bid filters"))?;
+        let (rows, total) = market::bids::list_bids(&state, &filters)
+            .await
+            .map_err(|_| anyhow::anyhow!("bid book unavailable"))?;
+        ensure!(rows.is_empty() && total == 0, "bid book is not empty");
     }
     if purchase {
         check_publication(&state, &amoy).await?;
@@ -649,6 +687,18 @@ async fn main() -> anyhow::Result<()> {
     }
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+#[test]
+fn the_unfiltered_bid_book_covers_both_networks_from_the_cached_anchor() {
+    use chain_walk::ChainIndex;
+    let ordinary = local_market(4100, true, false, false, "");
+    assert_eq!(ordinary.market.indexes.start_block_ethereum, None);
+    let trade = local_market(4100, true, true, true, "");
+    let start = trade.market.indexes.start_block_ethereum;
+    assert_eq!(start, Some(3_831_219));
+    assert!(start.is_some_and(|n| n <= market::sales_index::SEPOLIA.start_block()));
+    assert_eq!(trade.market.indexes.start_block_matic, None);
 }
 
 #[test]
@@ -992,7 +1042,7 @@ mod trade_tests {
                     }),
                 );
                 let server = tokio::spawn(async move { axum::serve(listen, rpc).await });
-                let mut cfg = local_market(rpc_port, true, true, &base);
+                let mut cfg = local_market(rpc_port, true, true, true, &base);
                 market::catalog::install_served_chains(&cfg.market.indexes);
                 if trap {
                     cfg.profile_cdn_base_url = Some(base.clone());
