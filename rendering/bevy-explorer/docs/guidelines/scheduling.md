@@ -88,9 +88,9 @@ avatar's layers into the wrapper's existing source updates the subtree in the sa
 ## The scene loop
 
 `run_scene_loop` runs a separate `Schedule` (`SceneLoopSchedule`) repeatedly inside the frame
-budget. It is also the frame pacer on native: the budget is one frame at the configured fps
-target, capped at the monitor refresh rate under vsync, and after the loop the thread spin-sleeps
-to the deadline.
+budget. On native it also paces each frame at the configured fps target, capped at the monitor
+refresh rate under vsync. After the loop the thread sleeps to the deadline. The frame limiter
+finishes with a short spin except on [orchestrated servers](#headless).
 
 The deadline is bounded below by 1 ms after the loop starts and above by one frame target
 (`crates/scene_runner/src/loop_pacing.rs`). Natively it stays on a grid of frame targets
@@ -165,8 +165,8 @@ Each pass of the loop runs four chained sets (`SceneLoopSets`):
 The loop runs at least once per frame, then repeats while time remains and there are eligible
 scenes or replies outstanding. When no scene can be started (none is queued, or the next queued
 scene must wait for a thread: only priority scenes bypass the `scene_threads` limit) and replies
-are outstanding, it sleeps so that the next pass starts `SCENE_REPLY_POLL` (250 µs) after this
-one started, or at the deadline if that is sooner. On native no sleep ends closer to the
+are outstanding, it checks for replies every `SCENE_REPLY_POLL` (250 µs), or at the deadline
+if that is sooner. On native no reply sleep ends closer to the
 deadline than the spin sleeper's accuracy, because a native sleep can wake that late; the loop
 spins through that last stretch. On the web a timed wait can end a millisecond or more late, so
 in every `?sceneLoop=` mode but `legacy` a reply also ends the wait: each relay counts what it
@@ -313,10 +313,15 @@ at scale 1 the compositor is inactive. Render-world ordering follows bevy's conv
 
 ## Headless
 
-The headless server uses the same `ScenePlugin`, so the `SceneSets` chain and the scene loop
-are identical. There is no render app and no window, so the frame budget comes from the fps
-target, and the plugin set is narrower: see the security guide on what must not be scheduled
-there.
+The headless server uses the same `ScenePlugin`, `SceneSets` chain and scene loop. With no render
+app or window, the frame budget comes from the fps target. The security guide describes which
+plugins to exclude.
+
+With `--orchestrated` and a frame cap, the loop checks the reply queue at each poll while
+no scene can start and replies are outstanding. It runs the schedule again when a reply is
+waiting or the loop reaches the native sleep margin.
+Only the receive pass takes replies from the queue. After the loop the frame limiter sleeps
+through the end of the frame to save CPU. The grid accounts for a late wake on the next frame.
 
 In server mode the headless binary also runs every main schedule, `First` and `PostUpdate`
 included, and the schedules Bevy runs inside them on the single-threaded executor

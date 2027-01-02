@@ -52,6 +52,7 @@ pub mod socket_policy;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod socket_transport;
 mod source_places;
+pub use source_places::without_inline_source_map;
 pub mod system_api;
 pub mod testing;
 pub mod web_socket;
