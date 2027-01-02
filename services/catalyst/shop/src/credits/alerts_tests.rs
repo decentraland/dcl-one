@@ -278,7 +278,9 @@ async fn an_expired_credit_the_shop_submitted_is_alerted() {
     .await
     .unwrap();
 
-    assert_eq!(credits.expire_stale_authorizations().await.unwrap(), 6);
+    // The used one keeps its hold until it is debited.
+    assert_eq!(credits.expire_stale_authorizations().await.unwrap(), 5);
+    assert_eq!(auth_status(&pool, &indexed).await, "authorized");
     assert_eq!(credits.expire_stale_authorizations().await.unwrap(), 0);
     let submitted = alerts_of(&pool, alerts::SUBMITTED_UNCONSUMED).await;
     let mut keys: Vec<&str> = submitted.iter().map(|(key, _, _)| key.as_str()).collect();

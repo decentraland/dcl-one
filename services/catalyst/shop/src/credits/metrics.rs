@@ -380,7 +380,7 @@ pub struct Snapshot {
 /// `authorizations_expiry_idx`, pending revocations by
 /// `revocations_due_idx`, and the used credits of this node's signing at or
 /// below each chain's published fold with no settlement, as the settlement
-/// fold selects them (`settlement::CANDIDATES_SQL`). The live statuses are
+/// fold selects them (`settlement::candidates_sql`). The live statuses are
 /// `authorize::LIVE_STATUSES` (a test holds them equal).
 pub(crate) const SNAPSHOT_SQL: &str = "SELECT \
      count(*)::bigint AS pledges_live, COALESCE(sum(usd_cents), 0)::bigint AS pledged, \

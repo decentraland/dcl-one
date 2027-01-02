@@ -20718,7 +20718,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopHeldCredits.tsx",
-      "sha256": "e57083e759c3f00ca541d96f97d526efa9bc2d0094ff036606e60b9c1bd86280"
+      "sha256": "e70b59f2cc7bcb3db0d40e1b37519ce2ce28715da2fad9aa3d78b5ba5e790ea3"
     },
     {
       "path": "library/ui/apps/shop/ShopIndexNotice.module.css",
@@ -21174,7 +21174,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "b0f76518a2a96b4d3ee5892c42ac7e196d14bcf4b3c8d35fb16c027fa156f365"
+      "sha256": "ef1e8229a75512731c5bdb7751716f8f4a7499918249f5876612623a7feaacb0"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",

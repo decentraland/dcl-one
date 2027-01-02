@@ -337,8 +337,9 @@ impl Credits {
         Ok(Gifts { total, items })
     }
 
-    /// The credits held by the wallet's live pledges, for the balance's
-    /// `usd.held` block: `None` when nothing is held.
+    /// The credits held by the wallet's live pledges that no use was read for,
+    /// for the balance's `usd.held` block: `None` when there are none. A used
+    /// one is debited, not released.
     pub async fn held(&self, address: &str) -> Result<Option<HeldOut>, ApiError> {
         Self::held_on(&self.pool, address).await
     }
@@ -351,9 +352,10 @@ impl Credits {
         let rows = sqlx::query(
             "SELECT a.id, a.usd_cents, a.expires_at, a.status, \
                     (SELECT contract_address FROM credits.authorization_lines l WHERE l.authorization_id = a.id ORDER BY position LIMIT 1) AS contract_address, \
-                    (SELECT item_id FROM credits.authorization_lines l WHERE l.authorization_id = a.id ORDER BY position LIMIT 1) AS item_id, \
-                    (SELECT folded_block_time FROM credits.usage_index_cursor c WHERE c.chain_id = a.chain_id) AS folded_time \
-             FROM credits.authorizations a WHERE a.address = $1 AND a.status IN ('authorized', 'retired') ORDER BY a.created_at DESC",
+                    (SELECT item_id FROM credits.authorization_lines l WHERE l.authorization_id = a.id ORDER BY position LIMIT 1) AS item_id \
+             FROM credits.authorizations a WHERE a.address = $1 AND a.status IN ('authorized', 'retired') \
+               AND NOT EXISTS (SELECT 1 FROM credits.usages u WHERE u.salt = a.id) \
+             ORDER BY a.created_at DESC",
         )
         .bind(address)
         .fetch_all(executor)

@@ -18,6 +18,7 @@ use sqlx::Row;
 
 use super::errors::ApiError;
 use super::metrics::{self, Pledge};
+use super::settlement;
 use super::store::{Credits, now};
 use crate::market::moderation;
 use crate::types::{AssetId, UsdCents};
@@ -137,17 +138,34 @@ pub struct PriorAuthorization {
     pub request_digest: Option<String>,
 }
 
-/// What a wallet can still pledge: the balance at the peg minus its live pledges.
+/// What a wallet can still pledge: the balance at the peg minus its live
+/// pledges and the debits it owes beyond them (`settlement::owed_cents`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Spendable {
     pub balance_cents: i64,
     pub held_cents: i64,
+    pub owed_cents: i64,
     pub live: i64,
 }
 
 impl Spendable {
     pub fn spendable_cents(self) -> i64 {
-        (self.balance_cents - self.held_cents).max(0)
+        self.balance_cents
+            .saturating_sub(self.held_cents)
+            .saturating_sub(self.owed_cents)
+            .max(0)
+    }
+
+    /// What the wallet has to add before the debits of its used credits can
+    /// all be made, `unused_cents` of its holds being for credits not used
+    /// yet: a debit beyond a hold leaves those covered, one of a held price
+    /// does not.
+    pub fn lacking_cents(self, unused_cents: i64) -> i64 {
+        let passed_over = if self.owed_cents > 0 { 0 } else { unused_cents };
+        self.owed_cents
+            .saturating_add(self.held_cents - passed_over)
+            .saturating_sub(self.balance_cents)
+            .max(0)
     }
 }
 
@@ -164,24 +182,13 @@ impl Credits {
         address: &str,
         charged_cents: i64,
     ) -> Result<Option<ReserveRefusal>, ApiError> {
-        let (balance_cents, held, live): (i64, i64, i64) = sqlx::query_as(
-            "SELECT COALESCE((SELECT floor(available * $2::numeric)::bigint FROM credits.wallets WHERE address = $1), 0), \
-                    COALESCE(SUM(usd_cents), 0)::bigint, count(*)::bigint \
-             FROM credits.authorizations \
-             WHERE address = $1 AND status IN ('authorized', 'retired')",
-        )
-        .bind(address)
-        .bind(UsdCents::CENTS_PER_CREDIT)
-        .fetch_one(&self.pool)
-        .await?;
-        let spendable = (balance_cents - held).max(0);
-        Ok(if live >= MAX_LIVE_CREDITS_PER_WALLET {
-            Some(ReserveRefusal::TooManyLive {
-                balance_cents: spendable,
-            })
-        } else if charged_cents > balance_cents - held {
+        let spendable = self.spendable(address).await?;
+        let balance_cents = spendable.spendable_cents();
+        Ok(if spendable.live >= MAX_LIVE_CREDITS_PER_WALLET {
+            Some(ReserveRefusal::TooManyLive { balance_cents })
+        } else if charged_cents > balance_cents {
             Some(ReserveRefusal::Insufficient {
-                balance_cents: spendable,
+                balance_cents,
                 required_cents: charged_cents,
             })
         } else {
@@ -237,6 +244,10 @@ impl Credits {
             return Ok(Ok(taken));
         }
 
+        // Read under the wallet's lock, which every debit takes: what is owed
+        // here is still owed when the pledge commits.
+        let owed_cents = settlement::owed_cents(&mut tx, self.usage_chain, g.address).await?;
+        let budget_cents = (balance_cents - owed_cents).max(0);
         let row = sqlx::query(
             "WITH prior AS ( \
                  SELECT id, amount_wei::text AS amount_wei, usd_cents, expires_at, request_digest \
@@ -273,7 +284,7 @@ impl Credits {
         .bind(g.source)
         .bind(g.expires_at)
         .bind(idempotency_key)
-        .bind(balance_cents)
+        .bind(budget_cents)
         .bind(g.chain_id)
         .bind(g.contract)
         .bind(g.credit_hash)
@@ -308,7 +319,7 @@ impl Credits {
             tx.rollback().await?;
             let held: i64 = row.get("held");
             let live: i64 = row.get("n");
-            let spendable = (balance_cents - held).max(0);
+            let spendable = (budget_cents - held).max(0);
             return Ok(Err(if live >= MAX_LIVE_CREDITS_PER_WALLET {
                 ReserveRefusal::TooManyLive {
                     balance_cents: spendable,
@@ -472,28 +483,32 @@ impl Credits {
         }))
     }
 
-    /// The balance at the peg, the live pledges and their count, in one read.
+    /// The balance at the peg, the live pledges and their count, and what is
+    /// owed beyond them.
     pub async fn spendable(&self, address: &str) -> Result<Spendable, ApiError> {
-        Self::spendable_on(&self.pool, address).await
+        self.spendable_on(&mut *self.pool.acquire().await?, address)
+            .await
     }
 
-    /// [`Self::spendable`] on `executor`, for a read within one snapshot.
-    pub(crate) async fn spendable_on<'e, E: sqlx::PgExecutor<'e>>(
-        executor: E,
+    /// [`Self::spendable`] on `conn`, for a read within one snapshot.
+    pub(crate) async fn spendable_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
         address: &str,
     ) -> Result<Spendable, ApiError> {
         let row = sqlx::query(
             "SELECT COALESCE((SELECT floor(available * $2::numeric)::bigint FROM credits.wallets WHERE address = $1), 0) AS balance, \
-                    COALESCE((SELECT SUM(usd_cents) FROM credits.authorizations WHERE address = $1 AND status IN ('authorized', 'retired')), 0)::bigint AS held, \
-                    (SELECT count(*) FROM credits.authorizations WHERE address = $1 AND status IN ('authorized', 'retired'))::bigint AS live",
+                    COALESCE(SUM(usd_cents), 0)::bigint AS held, count(*)::bigint AS live \
+             FROM credits.authorizations WHERE address = $1 AND status IN ('authorized', 'retired')",
         )
         .bind(address)
         .bind(UsdCents::CENTS_PER_CREDIT)
-        .fetch_one(executor)
+        .fetch_one(&mut *conn)
         .await?;
         Ok(Spendable {
             balance_cents: row.get("balance"),
             held_cents: row.get("held"),
+            owed_cents: settlement::owed_cents(conn, self.usage_chain, address).await?,
             live: row.get("live"),
         })
     }
@@ -728,6 +743,7 @@ mod tests {
             Spendable {
                 balance_cents: 500,
                 held_cents: 700,
+                owed_cents: 0,
                 live: 2
             }
             .spendable_cents(),
@@ -737,10 +753,11 @@ mod tests {
             Spendable {
                 balance_cents: 500,
                 held_cents: 200,
+                owed_cents: 50,
                 live: 1
             }
             .spendable_cents(),
-            300
+            250
         );
     }
 }

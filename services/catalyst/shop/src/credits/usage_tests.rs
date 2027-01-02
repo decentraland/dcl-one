@@ -1926,6 +1926,875 @@ async fn alerts_count(pool: &PgPool, kind: &str) -> i64 {
         .unwrap()
 }
 
+async fn top_up(pool: &PgPool, addr: &str, credits: &str) {
+    sqlx::query(
+        "UPDATE credits.wallets SET available = available + $2::numeric WHERE address = $1",
+    )
+    .bind(addr)
+    .bind(credits)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A pass over the chain up to `finalized`.
+async fn pass_at(
+    index: &super::usage::UsageIndex,
+    chain: &SharedChain,
+    finalized: u64,
+) -> super::usage::PassOutcome {
+    {
+        let mut chain = chain.lock().unwrap();
+        (chain.finalized, chain.head) = (finalized, finalized + 10);
+    }
+    let out = index.run_pass(None, true).await.unwrap();
+    assert!(out.published, "{out:?}");
+    out
+}
+
+/// A debit the wallet cannot cover is tried again by every pass, however far
+/// the chain has moved and after a restart, with the later use of the same
+/// credit behind it: once the wallet can pay, the next pass debits both, once.
+/// Meanwhile the passes publish, settle the other wallets and alert once.
+#[tokio::test]
+async fn a_refused_debit_is_retried_by_every_pass_until_the_wallet_can_pay() {
+    for restart in [false, true] {
+        let Some(db) = OwnDatabase::create("usage_owed").await else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let (debtor, other) = (scratch_wallet().address, scratch_wallet().address);
+        seed_wallet(&pool, &debtor, "0", "10").await;
+        seed_wallet(&pool, &other, "0", "60").await;
+        let owed = pledge_with_headroom(&pool, &debtor, None).await;
+        let paid = pledge_with_headroom(&pool, &other, None).await;
+        let contract =
+            format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+        let mana = 10u128.pow(18);
+        let used = |block, wallet: &str, pledge: &str, spent| {
+            credit_used_log(&contract, block, 0, wallet, pledge, 30 * mana, spent * mana)
+        };
+        // 60 credits for the purchase, then 10 MANA more: 30 credits.
+        let logs = vec![
+            used(1_500, &debtor, &owed, 20),
+            used(1_600, &debtor, &owed, 10),
+            used(2_900, &other, &paid, 20),
+        ];
+        let (mut index, chain) = stub_index(&pool, 137, &contract, logs).await;
+
+        let out = pass_at(&index, &chain, 1_990).await;
+        assert_eq!((out.consumed, out.failed, out.deferred), (0, 1, 1));
+        let out = pass_at(&index, &chain, 3_000).await;
+        assert_eq!(
+            (out.consumed, out.failed, out.deferred),
+            (1, 1, 1),
+            "{restart}"
+        );
+        assert_eq!(
+            alerts_count(&pool, super::alerts::UNPAID_CONSUMPTION).await,
+            1
+        );
+        if restart {
+            index = super::usage::UsageIndex::new(
+                Credits::new(pool.clone()).with_usage_index(137),
+                Outbound::for_tests(),
+                index.settings.clone(),
+            );
+        }
+
+        top_up(&pool, &debtor, "80").await;
+        // With writes off the pass debits nothing, and forgets nothing.
+        index.run_pass(None, false).await.unwrap();
+        assert!(balance_is(&pool, &debtor, "90").await);
+        let out = pass_at(&index, &chain, 3_010).await;
+        assert_eq!(
+            (out.consumed, out.failed, out.deferred),
+            (2, 0, 0),
+            "{restart}"
+        );
+        assert!(balance_is(&pool, &debtor, "0").await);
+        assert_eq!(
+            settled_rows(&pool, &owed).await,
+            [row("purchase", "60", None), row("remainder", "30", None)]
+        );
+
+        // Nothing is owed: a pass reads the last blocks alone again.
+        let old = pledge_with_headroom(&pool, &other, None).await;
+        used_at(&pool, &contract, 1_200, &other, &old, mana).await;
+        let out = pass_at(&index, &chain, 3_020).await;
+        assert_eq!((out.consumed, out.failed, out.deferred), (0, 0, 0));
+        assert_eq!(credit_used_spends(&pool, &owed).await, 1);
+        db.drop().await;
+    }
+}
+
+/// The headroom a purchase could not pay is tried again by every pass too.
+#[tokio::test]
+async fn unpaid_headroom_is_retried_by_every_pass_until_the_wallet_can_pay() {
+    let Some(db) = OwnDatabase::create("usage_owed_headroom").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let wallet = scratch_wallet().address;
+    seed_wallet(&pool, &wallet, "0", "60").await;
+    let pledge = pledge_with_headroom(&pool, &wallet, Some(BUFFERED_SHARE)).await;
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let spent = 30 * 10u128.pow(18);
+    let log = credit_used_log(&contract, 1_500, 0, &wallet, &pledge, spent, spent);
+    let (index, chain) = stub_index(&pool, 137, &contract, vec![log]).await;
+
+    let out = pass_at(&index, &chain, 1_990).await;
+    assert_eq!((out.consumed, out.failed), (1, 0));
+    assert_eq!(
+        settled_rows(&pool, &pledge).await,
+        [row("purchase", "60", Some("29"))]
+    );
+    let out = pass_at(&index, &chain, 3_000).await;
+    assert_eq!((out.consumed, out.failed), (0, 1));
+
+    top_up(&pool, &wallet, "29").await;
+    let out = pass_at(&index, &chain, 3_010).await;
+    assert_eq!((out.consumed, out.failed), (1, 0));
+    assert_eq!(
+        settled_rows(&pool, &pledge).await,
+        [row("purchase", "89", None)]
+    );
+    assert!(balance_is(&pool, &wallet, "0").await);
+    let out = pass_at(&index, &chain, 3_020).await;
+    assert_eq!((out.consumed, out.failed), (0, 0));
+    assert_eq!(headroom_spends(&pool, &pledge).await, ["29"]);
+    assert_eq!(
+        alerts_count(&pool, super::alerts::UNPAID_CONSUMPTION).await,
+        1
+    );
+    db.drop().await;
+}
+
+/// An index over a wallet of 60 credits that used each of its `pledges`
+/// credits of 60 `uses` times, a tenth of a MANA (one credit) a time, one log
+/// a block from 1_500 on: its balance covers the first use alone.
+async fn many_uses(
+    pool: &PgPool,
+    pledges: u64,
+    uses: u64,
+) -> (super::usage::UsageIndex, SharedChain, String) {
+    let debtor = scratch_wallet().address;
+    seed_wallet(pool, &debtor, "0", "60").await;
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let mana = 10u128.pow(18);
+    let mut logs = Vec::new();
+    for _ in 0..pledges {
+        let pledge = pledge_with_headroom(pool, &debtor, None).await;
+        for _ in 0..uses {
+            let block = 1_500 + logs.len() as u64;
+            logs.push(credit_used_log(
+                &contract,
+                block,
+                0,
+                &debtor,
+                &pledge,
+                30 * mana,
+                mana / 10,
+            ));
+        }
+    }
+    let (index, chain) = stub_index(pool, 137, &contract, logs).await;
+    (index, chain, debtor)
+}
+
+/// The transactions of `pool`'s one connection so far, by its own count, and
+/// the `credits` rows they wrote beside the index's cursor, rolled back or not,
+/// whose counters this writes out first.
+async fn work(pool: &PgPool) -> (i64, i64) {
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query_as(
+        "SELECT (SELECT split_part(virtualtransaction, '/', 2)::bigint FROM pg_locks WHERE pid = pg_backend_pid() LIMIT 1), \
+                (SELECT sum(n_tup_ins + n_tup_upd + n_tup_del)::bigint FROM pg_stat_user_tables \
+                 WHERE schemaname = 'credits' AND relname <> 'usage_index_cursor')",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// A pass over a wallet that cannot pay costs the same however many debits
+/// wait behind the refused one, of the same credit or of others.
+#[tokio::test]
+async fn the_debits_behind_a_refused_one_cost_no_transaction() {
+    let mut costs = Vec::new();
+    for (pledges, uses) in [(1, 2), (1, 51), (17, 3)] {
+        let Some(db) = OwnDatabase::create("usage_waiting_cost").await else {
+            return;
+        };
+        let pool = db.another_pool(1).await;
+        let (index, chain, debtor) = many_uses(&pool, pledges, uses).await;
+        let waiting = (pledges * uses - 2) as usize;
+        let out = pass_at(&index, &chain, 1_990).await;
+        assert_eq!((out.consumed, out.failed, out.deferred), (1, 1, waiting));
+        let (before, _) = work(&pool).await;
+        let out = pass_at(&index, &chain, 1_991).await;
+        assert_eq!((out.consumed, out.failed, out.deferred), (0, 1, waiting));
+        costs.push(work(&pool).await.0 - before);
+
+        // Once it can pay, one pass settles them all.
+        top_up(&pool, &debtor, "1200").await;
+        let out = pass_at(&index, &chain, 1_992).await;
+        assert_eq!((out.failed, out.deferred), (0, 0), "{out:?}");
+        assert_eq!(out.consumed, waiting + 1);
+        pool.close().await;
+        db.drop().await;
+    }
+    assert!(costs.iter().all(|cost| *cost == costs[0]), "{costs:?}");
+}
+
+/// Unpaid headroom waits behind the wallet's first refusal too.
+#[tokio::test]
+async fn the_unpaid_headroom_of_a_short_wallet_costs_one_transaction() {
+    let mut costs = Vec::new();
+    for pledges in [1u64, 20] {
+        let Some(db) = OwnDatabase::create("usage_headroom_cost").await else {
+            return;
+        };
+        let pool = db.another_pool(1).await;
+        let wallet = scratch_wallet().address;
+        seed_wallet(&pool, &wallet, "0", &(60 * pledges).to_string()).await;
+        let contract =
+            format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+        let spent = 30 * 10u128.pow(18);
+        let mut logs = Vec::new();
+        for block in 1_500..1_500 + pledges {
+            let pledge = pledge_with_headroom(&pool, &wallet, Some(BUFFERED_SHARE)).await;
+            logs.push(credit_used_log(
+                &contract, block, 0, &wallet, &pledge, spent, spent,
+            ));
+        }
+        let (index, chain) = stub_index(&pool, 137, &contract, logs).await;
+        let out = pass_at(&index, &chain, 1_990).await;
+        assert_eq!((out.consumed, out.failed), (pledges as usize, 0));
+        let (before, _) = work(&pool).await;
+        let out = pass_at(&index, &chain, 1_991).await;
+        assert_eq!((out.consumed, out.failed), (0, pledges as usize));
+        costs.push(work(&pool).await.0 - before);
+        pool.close().await;
+        db.drop().await;
+    }
+    assert_eq!(costs[0], costs[1]);
+}
+
+/// A wallet's debits are made in log order: behind one its balance refuses,
+/// the use of another credit waits, though its own hold covers it. It is owed
+/// and told to the operator meanwhile. Another wallet settles in the same pass.
+#[tokio::test]
+async fn a_refused_debit_holds_back_its_wallet_and_no_other() {
+    let Some(db) = OwnDatabase::create("usage_wallet_order").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let (debtor, other) = (scratch_wallet().address, scratch_wallet().address);
+    seed_wallet(&pool, &debtor, "0", "100").await;
+    seed_wallet(&pool, &other, "0", "60").await;
+    let first = pledge_with_headroom(&pool, &debtor, None).await;
+    let small = salt();
+    let expiry = super::store::now() + chrono::Duration::minutes(10);
+    authorization(&pool, &small, &debtor, 100, "authorized", expiry).await;
+    let paid = pledge_with_headroom(&pool, &other, None).await;
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let mana = 10u128.pow(18);
+    let used = |block, wallet: &str, pledge: &str, spent| {
+        credit_used_log(&contract, block, 0, wallet, pledge, 30 * mana, spent * mana)
+    };
+    // The purchase takes 60 of 100 credits. 15 MANA more cost 45, and 30 are
+    // free beside the small credit's 10.
+    let logs = vec![
+        used(1_500, &debtor, &first, 20),
+        used(1_600, &debtor, &first, 15),
+        used(1_700, &debtor, &small, 1),
+        used(1_800, &other, &paid, 20),
+    ];
+    let (index, chain) = stub_index(&pool, 137, &contract, logs).await;
+    for finalized in [1_990, 3_000] {
+        let out = pass_at(&index, &chain, finalized).await;
+        let consumed = if finalized == 1_990 { 2 } else { 0 };
+        assert_eq!((out.consumed, out.failed, out.deferred), (consumed, 1, 1));
+        assert!(settled_rows(&pool, &small).await.is_empty());
+        assert!(balance_is(&pool, &debtor, "40").await);
+        assert!(balance_is(&pool, &other, "0").await);
+        let now = index.credits.spendable(&debtor).await.unwrap();
+        assert_eq!((now.held_cents, now.owed_cents), (100, 450));
+        let told: Vec<(String, String)> = sqlx::query_as(
+            "SELECT payload->>'salt', payload->>'debitedCredits' FROM credits.alerts WHERE kind = $1 ORDER BY id",
+        )
+        .bind(super::alerts::UNPAID_CONSUMPTION)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            told,
+            [
+                (first.clone(), "45".to_string()),
+                (small.clone(), "10".to_string())
+            ]
+        );
+    }
+
+    top_up(&pool, &debtor, "15").await;
+    let out = pass_at(&index, &chain, 3_010).await;
+    assert_eq!((out.consumed, out.failed, out.deferred), (2, 0, 0));
+    assert!(balance_is(&pool, &debtor, "0").await);
+    db.drop().await;
+}
+
+/// A wallet of 100 credits with two signed: the first holds 60 of them, the
+/// other 10, and each MANA costs 3. `uses` are `(block, of the other, MANA)`.
+async fn two_credits(
+    pool: &PgPool,
+    uses: &[(u64, bool, u128)],
+) -> (
+    super::usage::UsageIndex,
+    SharedChain,
+    super::tests::Wallet,
+    [String; 2],
+) {
+    let wallet = scratch_wallet();
+    seed_wallet(pool, &wallet.address, "0", "100").await;
+    let first = pledge_with_headroom(pool, &wallet.address, None).await;
+    let other = salt();
+    let expiry = super::store::now() + chrono::Duration::minutes(10);
+    authorization(pool, &other, &wallet.address, 100, "authorized", expiry).await;
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let mana = 10u128.pow(18);
+    let logs = uses
+        .iter()
+        .map(|(block, of_other, spent)| {
+            let credit = if *of_other { &other } else { &first };
+            credit_used_log(
+                &contract,
+                *block,
+                0,
+                &wallet.address,
+                credit,
+                30 * mana,
+                spent * mana,
+            )
+        })
+        .collect();
+    let (index, chain) = stub_index(pool, 137, &contract, logs).await;
+    (index, chain, wallet, [first, other])
+}
+
+/// The credits whose refused or waiting debits the operator was told of.
+async fn told_unpaid(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar("SELECT payload->>'salt' FROM credits.alerts WHERE kind = $1 ORDER BY id")
+        .bind(super::alerts::UNPAID_CONSUMPTION)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// A later use that waits is not told as its credit's purchase, also when the
+/// purchase settled in the same pass.
+#[tokio::test]
+async fn a_waiting_later_use_is_not_told_as_a_purchase() {
+    let Some(db) = OwnDatabase::create("usage_waiting_alert").await else {
+        return;
+    };
+    let uses = [
+        (1_500, true, 1),
+        (1_600, false, 20),
+        (1_650, false, 15),
+        (1_700, true, 1),
+    ];
+    let (index, chain, _, [first, _]) = two_credits(&db.pool, &uses).await;
+    let out = pass_at(&index, &chain, 1_990).await;
+    assert_eq!((out.consumed, out.failed, out.deferred), (2, 1, 1));
+    assert_eq!(told_unpaid(&db.pool).await, [first]);
+    db.drop().await;
+}
+
+/// A waiting purchase whose alert could not be written is told by the next
+/// pass that can, once.
+#[tokio::test]
+async fn an_alert_that_was_not_queued_is_queued_by_a_later_pass() {
+    let Some(db) = OwnDatabase::create("usage_lost_alert").await else {
+        return;
+    };
+    let uses = [(1_500, false, 20), (1_600, false, 15), (1_700, true, 1)];
+    let (index, chain, _, [first, other]) = two_credits(&db.pool, &uses).await;
+    sqlx::query(
+        "ALTER TABLE credits.alerts ADD CONSTRAINT lost CHECK (dedupe_key <> '137:1700:0')",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let out = pass_at(&index, &chain, 1_990).await;
+    assert_eq!((out.consumed, out.failed, out.deferred), (1, 1, 1));
+    assert_eq!(told_unpaid(&db.pool).await, std::slice::from_ref(&first));
+    sqlx::query("ALTER TABLE credits.alerts DROP CONSTRAINT lost")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    for finalized in [1_991, 1_992] {
+        let out = pass_at(&index, &chain, finalized).await;
+        assert_eq!((out.consumed, out.failed, out.deferred), (0, 1, 1));
+        assert_eq!(told_unpaid(&db.pool).await, [first.clone(), other.clone()]);
+    }
+    db.drop().await;
+}
+
+/// A debit without a hold leaves the wallet's holds covered, so what the
+/// wallet is told to add counts an unused one. Adding that much is enough.
+#[tokio::test]
+async fn what_is_owed_counts_the_hold_its_debit_cannot_use() {
+    let Some(db) = OwnDatabase::create("usage_owed_beside_hold").await else {
+        return;
+    };
+    // 40 credits are left, 10 of them on hold, and the later use costs 33.
+    let uses = [(1_500, false, 20), (1_600, false, 11)];
+    let (index, chain, wallet, _) = two_credits(&db.pool, &uses).await;
+    let mut settings = Settings::parse(RawSettings::default()).unwrap();
+    settings.usage = index.settings.clone();
+    let app = app(Arc::new(State::with_sources(
+        db.pool.clone(),
+        Outbound::for_tests(),
+        settings,
+        Arc::new(super::tests::FakeMarket::default()),
+        None,
+    )));
+    let path = format!("/credits/users/{}/credits", wallet.address);
+    let shown = async || {
+        let (_, body) = call(&app, &wallet, "get", &path, &[], None).await;
+        let usd = &body["usd"];
+        [
+            &usd["balanceCents"],
+            &usd["held"]["credits"],
+            &usd["owedCredits"],
+        ]
+        .map(Value::clone)
+    };
+    let out = pass_at(&index, &chain, 1_990).await;
+    assert_eq!((out.consumed, out.failed), (1, 1));
+    assert_eq!(shown().await, [json!(0), json!(10), json!(3)]);
+
+    top_up(&db.pool, &wallet.address, "3").await;
+    let out = pass_at(&index, &chain, 1_991).await;
+    assert_eq!((out.consumed, out.failed), (1, 0));
+    assert_eq!(shown().await, [json!(0), json!(10), json!(null)]);
+    db.drop().await;
+}
+
+/// A pass reads an unpaid log by its key, not every log since it.
+#[tokio::test]
+async fn a_debt_does_not_make_a_pass_read_the_settled_log_again() {
+    let Some(db) = OwnDatabase::create("usage_debt_reads").await else {
+        return;
+    };
+    let (index, chain, debtor) = many_uses(&db.pool, 1, 3).await;
+    let out = pass_at(&index, &chain, 1_990).await;
+    assert_eq!((out.consumed, out.failed, out.deferred), (1, 1, 1));
+    // A log no pass has settled, between the debt and the last 128 blocks.
+    let other = scratch_wallet().address;
+    seed_wallet(&db.pool, &other, "0", "60").await;
+    let old = pledge_with_headroom(&db.pool, &other, None).await;
+    let contract = index.settings.contract.clone().unwrap();
+    used_at(&db.pool, &contract, 1_600, &other, &old, 10u128.pow(18)).await;
+    let out = pass_at(&index, &chain, 1_991).await;
+    assert_eq!((out.consumed, out.failed, out.deferred), (0, 1, 1));
+    top_up(&db.pool, &debtor, "2").await;
+    let out = pass_at(&index, &chain, 1_992).await;
+    assert_eq!((out.consumed, out.failed, out.deferred), (2, 0, 0));
+    db.drop().await;
+}
+
+/// A retry the balance refuses writes no row and takes no sequence value, for
+/// a use and for unpaid headroom.
+#[tokio::test]
+async fn a_debit_refused_again_writes_nothing() {
+    for headroom in [false, true] {
+        let Some(db) = OwnDatabase::create("usage_refused_writes").await else {
+            return;
+        };
+        let pool = db.another_pool(1).await;
+        let (index, chain) = if headroom {
+            let wallet = scratch_wallet().address;
+            seed_wallet(&pool, &wallet, "0", "60").await;
+            let pledge = pledge_with_headroom(&pool, &wallet, Some(BUFFERED_SHARE)).await;
+            let contract =
+                format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+            let spent = 30 * 10u128.pow(18);
+            let log = credit_used_log(&contract, 1_500, 0, &wallet, &pledge, spent, spent);
+            stub_index(&pool, 137, &contract, vec![log]).await
+        } else {
+            let (index, chain, _) = many_uses(&pool, 2, 2).await;
+            (index, chain)
+        };
+        pass_at(&index, &chain, 1_990).await;
+        let alerts = async || -> i64 {
+            sqlx::query_scalar(
+                "SELECT last_value FROM pg_sequences WHERE schemaname = 'credits' AND sequencename LIKE 'alerts%'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let before = (work(&pool).await.1, alerts().await);
+        let out = pass_at(&index, &chain, 1_991).await;
+        assert_eq!(
+            (work(&pool).await.1, alerts().await),
+            before,
+            "headroom: {headroom}"
+        );
+        assert_eq!((out.consumed, out.failed), (0, 1));
+        pool.close().await;
+        db.drop().await;
+    }
+}
+
+/// A debit the ledger already has settles its log whatever is left of the
+/// balance: it is not refused, and not made twice.
+#[tokio::test]
+async fn a_debit_already_in_the_ledger_settles_on_an_empty_wallet() {
+    let Some(db) = OwnDatabase::create("usage_debit_replayed").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let (index, chain, debtor) = many_uses(&pool, 1, 1).await;
+    assert_eq!(pass_at(&index, &chain, 1_990).await.consumed, 1);
+    assert!(balance_is(&pool, &debtor, "0").await);
+    sqlx::query("DELETE FROM credits.usage_settlements")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let manager = index.settings.contract.as_deref().unwrap();
+    let again = super::settlement::settle(&index.credits, 137, manager, -1, 2_000)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&again[..], [diff] if diff.consumed && diff.replayed),
+        "{again:?}"
+    );
+    let spends: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM credits.ledger WHERE kind = 'spend'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(spends, 1);
+    db.drop().await;
+}
+
+/// What is owed for the largest uses stays a number: the wallet can spend and
+/// pledge nothing.
+#[tokio::test]
+async fn what_is_owed_for_the_largest_uses_does_not_overflow() {
+    let Some(db) = OwnDatabase::create("usage_owed_largest").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let (index, chain, debtor) = many_uses(&pool, 1, 1).await;
+    pass_at(&index, &chain, 1_990).await;
+    sqlx::query("UPDATE credits.authorizations SET oracle_rate = 1000000000000000000")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let used: String = sqlx::query_scalar("SELECT id FROM credits.authorizations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let expiry = super::store::now() + chrono::Duration::minutes(10);
+    authorization(&pool, &salt(), &debtor, 600, "authorized", expiry).await;
+    let contract = index.settings.contract.clone().unwrap();
+    // At one dollar per MANA, 2^63 - 8 cents each.
+    let wei = (i64::MAX - 7) as u128 * 10u128.pow(16);
+    for block in [1_950, 1_951] {
+        used_at(&pool, &contract, block, &debtor, &used, wei).await;
+    }
+    let now = index.credits.spendable(&debtor).await.unwrap();
+    assert_eq!((now.owed_cents, now.spendable_cents()), (i64::MAX, 0));
+    let id = salt();
+    let group = super::fixtures::pledge(&id, &debtor, 10, expiry);
+    assert_eq!(
+        index
+            .credits
+            .reserve_credit_group(&group, &id, None, None)
+            .await
+            .unwrap()
+            .unwrap_err(),
+        super::authorize::ReserveRefusal::Insufficient {
+            balance_cents: 0,
+            required_cents: 10
+        }
+    );
+    db.drop().await;
+}
+
+/// What a process remembers ends with its lease. Another one replays the log
+/// meanwhile, finds a use the first had missed and cannot debit it: the first
+/// retries it once the lease is back.
+#[tokio::test]
+async fn a_debt_another_process_found_is_retried_when_the_lease_comes_back() {
+    let Some(db) = OwnDatabase::create("usage_owed_lease").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let wallet = scratch_wallet().address;
+    seed_wallet(&pool, &wallet, "0", "10").await;
+    let pledge = pledge_with_headroom(&pool, &wallet, None).await;
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let (first, chain) = stub_index(&pool, 137, &contract, Vec::new()).await;
+    let second = super::usage::UsageIndex::new(
+        Credits::new(pool.clone()).with_usage_index(137),
+        Outbound::for_tests(),
+        super::usage::Settings {
+            replay_from_block: Some(1_000),
+            ..first.settings.clone()
+        },
+    );
+    let namespace = format!("test-{}", uuid::Uuid::new_v4().simple());
+    let run = async |index: &super::usage::UsageIndex, finalized: u64| {
+        {
+            let mut chain = chain.lock().unwrap();
+            (chain.finalized, chain.head) = (finalized, finalized + 10);
+        }
+        let (jobs, ctx) = leased_ctx(&pool, &namespace, super::usage::JOB_NAME).await;
+        let out = index.run_pass(Some(&ctx), true).await.unwrap();
+        jobs.shutdown(std::time::Duration::from_secs(5)).await;
+        assert!(out.published, "{out:?}");
+        (out.consumed, out.failed)
+    };
+    assert_eq!(run(&first, 3_000).await, (0, 0));
+    let mana = 10u128.pow(18);
+    chain.lock().unwrap().logs = vec![credit_used_log(
+        &contract,
+        1_500,
+        0,
+        &wallet,
+        &pledge,
+        30 * mana,
+        20 * mana,
+    )];
+    assert_eq!(run(&second, 3_010).await, (0, 1));
+    top_up(&pool, &wallet, "50").await;
+    assert_eq!(run(&first, 3_020).await, (1, 0));
+    assert!(balance_is(&pool, &wallet, "0").await);
+    db.drop().await;
+}
+
+/// A used credit that is not debited yet keeps its hold past its expiry, so
+/// the wallet's next credits pay for it before they buy anything else.
+#[tokio::test]
+async fn a_used_credit_keeps_its_hold_until_it_is_debited() {
+    let Some(db) = OwnDatabase::create("usage_owed_hold").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let wallet = scratch_wallet().address;
+    seed_wallet(&pool, &wallet, "0", "10").await;
+    // All three expire between the chain times of blocks 1,600 and 1,990.
+    let expiry = super::store::now() - chrono::Duration::seconds(16_700);
+    let (owed, given_up, unused) = (salt(), salt(), salt());
+    authorization(&pool, &owed, &wallet, 600, "authorized", expiry).await;
+    authorization(&pool, &given_up, &wallet, 200, "retired", expiry).await;
+    authorization(&pool, &unused, &wallet, 100, "authorized", expiry).await;
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let mana = 10u128.pow(18);
+    let logs = [(1_500, &owed), (1_600, &given_up)]
+        .map(|(block, pledge)| credit_used_log(&contract, block, 0, &wallet, pledge, mana, mana));
+    let (index, chain) = stub_index(&pool, 137, &contract, logs.to_vec()).await;
+
+    let out = pass_at(&index, &chain, 1_990).await;
+    assert_eq!((out.consumed, out.failed, out.deferred), (0, 1, 1));
+    let credits = Credits::new(pool.clone()).with_usage_index(137);
+    super::maintenance::run_once(&credits).await.unwrap();
+    assert_eq!(credits.expire_stale_authorizations().await.unwrap(), 0);
+    assert_eq!(auth_status(&pool, &unused).await, "expired");
+    assert_eq!(auth_status(&pool, &owed).await, "authorized");
+    assert_eq!(auth_status(&pool, &given_up).await, "retired");
+
+    assert!(
+        credits.held(&wallet).await.unwrap().is_none(),
+        "what is owed does not come back"
+    );
+
+    // 100 credits: 80 are owed.
+    top_up(&pool, &wallet, "90").await;
+    let spendable = credits.spendable(&wallet).await.unwrap();
+    assert_eq!(
+        (spendable.held_cents, spendable.spendable_cents()),
+        (800, 200)
+    );
+    assert!(credits.would_refuse(&wallet, 210).await.unwrap().is_some());
+    assert!(credits.would_refuse(&wallet, 200).await.unwrap().is_none());
+
+    let out = pass_at(&index, &chain, 3_000).await;
+    assert_eq!((out.consumed, out.failed), (2, 0));
+    assert!(balance_is(&pool, &wallet, "20").await);
+    let spendable = credits.spendable(&wallet).await.unwrap();
+    assert_eq!(
+        (spendable.held_cents, spendable.spendable_cents()),
+        (0, 200)
+    );
+    // Neither was released, so neither debit is a late recovery.
+    assert_eq!(
+        alerts_count(&pool, super::alerts::RECOVERED_CONSUMPTION).await,
+        0
+    );
+    db.drop().await;
+}
+
+/// What the next pass debits is not spendable meanwhile: a wallet that then
+/// pledges everything it can still pays what it owes. A log of a manager the
+/// index does not fold is no debt.
+#[tokio::test]
+async fn what_a_wallet_owes_is_not_spendable_before_its_debit() {
+    let Some(db) = OwnDatabase::create("usage_owed_spendable").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let (manager, former) = (scratch_wallet().address, scratch_wallet().address);
+    let mut settings = Settings::parse(RawSettings::default()).unwrap();
+    settings.usage = usage_settings("http://127.0.0.1:9", 137, &manager, 1);
+    let state: SharedState = Arc::new(State::with_sources(
+        pool.clone(),
+        Outbound::for_tests(),
+        settings,
+        Arc::new(super::tests::FakeMarket::default()),
+        None,
+    ));
+    let credits = state.credits.clone();
+    let app = app(state);
+    sqlx::query("INSERT INTO credits.usage_index_cursor (chain_id, contract, last_block) VALUES (137, $1, 100)")
+        .bind(&manager)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Per case: the wallet's credits, the uses settled with them and those
+    // read since (block, tenths of a MANA), whether the hold ended, and the
+    // cents owed beyond the 60 credits a live purchase holds.
+    type Uses = &'static [(i64, u128)];
+    let cases: [(&str, &str, Uses, Uses, bool, i64); 9] = [
+        (
+            "a purchase its hold covers",
+            "60",
+            &[],
+            &[(1, 204)],
+            false,
+            0,
+        ),
+        ("headroom", "60", &[], &[(2, 300)], false, 290),
+        ("unpaid headroom", "60", &[(3, 300)], &[], false, 290),
+        (
+            "a use after its hold ended",
+            "0",
+            &[],
+            &[(4, 300)],
+            true,
+            890,
+        ),
+        ("a remainder", "60", &[(5, 204)], &[(6, 102)], false, 310),
+        ("both uses", "60", &[], &[(7, 204), (8, 102)], false, 310),
+        (
+            "a first use found late",
+            "60",
+            &[(10, 204)],
+            &[(9, 102)],
+            false,
+            620,
+        ),
+        (
+            "two first uses found late",
+            "60",
+            &[(14, 204)],
+            &[(12, 102), (13, 102)],
+            false,
+            930,
+        ),
+        ("a use of another manager", "60", &[], &[], false, 0),
+    ];
+    for (name, funds, settled, read, ended, owed) in cases {
+        let signer = scratch_wallet();
+        let wallet = signer.address.clone();
+        seed_wallet(&pool, &wallet, "0", funds).await;
+        let pledge = pledge_with_headroom(&pool, &wallet, Some(BUFFERED_SHARE)).await;
+        if ended {
+            sqlx::query("UPDATE credits.authorizations SET status = 'released' WHERE id = $1")
+                .bind(&pledge)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let settle = || super::settlement::settle(&credits, 137, &manager, -1, 100);
+        for uses in [settled, read] {
+            settle().await.unwrap();
+            for (block, tenths) in uses {
+                let wei = tenths * 10u128.pow(17);
+                used_at(&pool, &manager, *block, &wallet, &pledge, wei).await;
+            }
+        }
+        if settled.is_empty() && read.is_empty() {
+            used_at(&pool, &former, 11, &wallet, &pledge, 10u128.pow(18)).await;
+        }
+
+        // The purchase takes all the wallet has: what is owed beyond it is
+        // what the wallet lacks.
+        let path = format!("/credits/users/{wallet}/credits");
+        let (_, body) = call(&app, &signer, "get", &path, &[], None).await;
+        let lacks = if owed > 0 {
+            json!(owed / 10)
+        } else {
+            json!(null)
+        };
+        assert_eq!(body["usd"]["owedCredits"], lacks, "{name}: {body}");
+        assert_eq!(body["usd"]["held"], json!(null), "{name}: {body}");
+
+        top_up(&pool, &wallet, "200").await;
+        let now = credits.spendable(&wallet).await.unwrap();
+        assert_eq!(now.owed_cents, owed, "{name}: {now:?}");
+        let all = now.balance_cents - now.held_cents - owed;
+        assert_eq!(now.spendable_cents(), all, "{name}: {now:?}");
+        let (_, body) = call(&app, &signer, "get", &path, &[], None).await;
+        assert_eq!(body["usd"]["balanceCents"], all, "{name}: {body}");
+        assert_eq!(body["usd"]["owedCredits"], json!(null), "{name}: {body}");
+        assert!(credits.would_refuse(&wallet, all).await.unwrap().is_none());
+        assert!(
+            credits
+                .would_refuse(&wallet, all + 1)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let reserve = async |cents: i64| {
+            let id = salt();
+            let expiry = super::store::now() + chrono::Duration::minutes(10);
+            let group = super::fixtures::pledge(&id, &wallet, cents, expiry);
+            credits
+                .reserve_credit_group(&group, &id, None, None)
+                .await
+                .unwrap()
+        };
+        assert_eq!(
+            reserve(all + 1).await.unwrap_err(),
+            super::authorize::ReserveRefusal::Insufficient {
+                balance_cents: all,
+                required_cents: all + 1
+            },
+            "{name}"
+        );
+        assert!(reserve(all).await.is_ok(), "{name}");
+
+        let debits = settle().await.unwrap();
+        assert!(debits.iter().all(|d| d.consumed), "{name}: {debits:?}");
+        let after = credits.spendable(&wallet).await.unwrap();
+        assert_eq!(
+            (after.owed_cents, after.balance_cents - after.held_cents),
+            (0, 0),
+            "{name}: {after:?}"
+        );
+    }
+    db.drop().await;
+}
+
 /// Headroom is charged once, in the log that spends it: a first use of 30
 /// MANA pays the purchase's 60 credits and 29 for the 9.6 MANA above its
 /// share, and a second log spending the last 0.6 MANA pays for those alone
@@ -1981,17 +2850,17 @@ async fn headroom_a_first_use_paid_is_not_charged_again_by_a_later_log() {
     db.drop().await;
 }
 
-/// A job context under a lease another process has since claimed: what a
-/// pass still running after its lease moved holds.
-pub(super) async fn superseded_ctx(
+/// The context of a process that took the lease `name` of `namespace`. It
+/// keeps it until the jobs are shut down.
+async fn leased_ctx(
     pool: &PgPool,
+    namespace: &str,
     name: &'static str,
 ) -> (crate::jobs::Jobs, crate::jobs::JobContext) {
-    let namespace = format!("test-{}", uuid::Uuid::new_v4().simple());
     let jobs = crate::jobs::Jobs::with_leases(
         pool.clone(),
         crate::jobs::LeaseSettings {
-            namespace: namespace.clone(),
+            namespace: namespace.to_string(),
             ..Default::default()
         },
     );
@@ -2005,6 +2874,17 @@ pub(super) async fn superseded_ctx(
         }
     });
     let ctx = rx.recv().await.expect("the leased body ran");
+    (jobs, ctx)
+}
+
+/// A job context under a lease another process has since claimed: what a
+/// pass still running after its lease moved holds.
+pub(super) async fn superseded_ctx(
+    pool: &PgPool,
+    name: &'static str,
+) -> (crate::jobs::Jobs, crate::jobs::JobContext) {
+    let namespace = format!("test-{}", uuid::Uuid::new_v4().simple());
+    let (jobs, ctx) = leased_ctx(pool, &namespace, name).await;
     let claimed = sqlx::query(
         "UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1 AND name = $2",
     )
@@ -3187,4 +4067,30 @@ fn a_failing_index_is_retried_within_a_minute() {
     for failures in 1..=20 {
         assert!(cfg.wait_after_failure(failures) <= std::time::Duration::from_secs(60));
     }
+}
+
+/// A pass whose node is more than 128 blocks behind the last fold. Afterwards
+/// the wallet can pay, and the next pass should debit it.
+#[tokio::test]
+async fn a_pass_far_behind_the_fold_keeps_the_debts_between() {
+    let Some(db) = OwnDatabase::create("usage_behind").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let wallet = scratch_wallet().address;
+    seed_wallet(&pool, &wallet, "0", "10").await;
+    let pledge = pledge_with_headroom(&pool, &wallet, None).await;
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let mana = 10u128.pow(18);
+    let log = credit_used_log(&contract, 2_800, 0, &wallet, &pledge, 30 * mana, 20 * mana);
+    let (index, chain) = stub_index(&pool, 137, &contract, vec![log]).await;
+    let out = pass_at(&index, &chain, 3_000).await;
+    assert_eq!((out.consumed, out.failed), (0, 1));
+    chain.lock().unwrap().finalized = 2_700;
+    let out = index.run_pass(None, true).await.unwrap();
+    assert_eq!((out.consumed, out.failed, out.published), (0, 0, false));
+    top_up(&pool, &wallet, "50").await;
+    let out = pass_at(&index, &chain, 3_100).await;
+    assert_eq!((out.consumed, out.failed), (1, 0), "the debt was forgotten");
+    db.drop().await;
 }

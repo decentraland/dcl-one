@@ -8,7 +8,7 @@ import { Link } from "react-router";
 import { formatCreditsBalance } from "@shop/credits/balance-query";
 
 import { EnsureQueryClient } from "@/features/shop/checkout/services";
-import HeldCredits from "@/features/shop/credits/components/HeldCredits";
+import HeldCredits, { OwedCredits } from "@/features/shop/credits/components/HeldCredits";
 import { useBalance, useHeldCredits } from "@/features/shop/credits/hooks";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -41,10 +41,16 @@ export default function ShopCreditsChip() {
 
 function Held() {
   const { account } = useShopWallet();
-  return <HeldCredits held={useHeldCredits(account)} />;
+  const { data } = useBalance(account);
+  return (
+    <>
+      <OwedCredits credits={data?.owedCredits} />
+      <HeldCredits held={useHeldCredits(account)} owing={!!data?.owedCredits} />
+    </>
+  );
 }
 
-/** Credits a purchase holds, beside the subnav's Buy Credits: the nearest surface to the balance it explains. Nothing unless some are held. */
+/** Credits owed and credits a purchase holds, beside the subnav's Buy Credits: the nearest surface to the balance they explain. Nothing unless there are some. */
 export function ShopHeldCredits() {
   return (
     <EnsureQueryClient>

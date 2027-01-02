@@ -610,10 +610,7 @@ async fn a_repeated_request_and_the_settlement_of_its_pledge_both_complete() {
         assert_eq!(settled.len(), 1, "{settled:?}");
         assert!(settled[0].consumed, "{settled:?}");
         assert_eq!(available(&lane.pool, creator).await, "2799");
-        let live = crate::credits::Credits::spendable_on(&lane.pool, creator)
-            .await
-            .unwrap()
-            .live;
+        let live = lane.state.credits.spendable(creator).await.unwrap().live;
         assert_eq!(live, i64::from(!request_first));
     }
 }
@@ -667,7 +664,10 @@ async fn a_pledge_that_no_longer_fits_the_call_is_replaced() {
             .unwrap();
     assert_eq!(given_up, "retired", "and it is given up");
     assert_eq!(authorizations(&lane.pool).await, 2);
-    let spendable = crate::credits::Credits::spendable_on(&lane.pool, &lane.creator.address)
+    let spendable = lane
+        .state
+        .credits
+        .spendable(&lane.creator.address)
         .await
         .unwrap();
     assert_eq!(
@@ -793,7 +793,10 @@ async fn a_pledge_below_what_the_call_settles_is_replaced() {
             .await
             .unwrap();
     assert_eq!(given_up, "retired", "and it is given up");
-    let spendable = crate::credits::Credits::spendable_on(&lane.pool, &lane.creator.address)
+    let spendable = lane
+        .state
+        .credits
+        .spendable(&lane.creator.address)
         .await
         .unwrap();
     assert_eq!(
@@ -873,7 +876,10 @@ async fn a_pledge_already_in_flight_is_neither_rebound_nor_given_up() {
         ("authorized", bound.as_str()),
         "and it keeps both its hold and the call it answers for"
     );
-    let spendable = crate::credits::Credits::spendable_on(&lane.pool, &lane.creator.address)
+    let spendable = lane
+        .state
+        .credits
+        .spendable(&lane.creator.address)
         .await
         .unwrap();
     assert_eq!((spendable.held_cents, spendable.live), (CHARGED_CENTS, 1));
@@ -1107,7 +1113,10 @@ async fn a_draft_edited_between_attempts_holds_a_pledge_for_each_address() {
         again["credit"]["id"], first["credit"]["id"],
         "the edited draft publishes another collection"
     );
-    let spendable = crate::credits::Credits::spendable_on(&lane.pool, &lane.creator.address)
+    let spendable = lane
+        .state
+        .credits
+        .spendable(&lane.creator.address)
         .await
         .unwrap();
     assert_eq!(
@@ -1333,7 +1342,10 @@ async fn a_retry_within_the_apps_window_holds_the_fee_once() {
         "the same pledge"
     );
     assert_eq!(authorizations(&lane.pool).await, 1);
-    let spendable = crate::credits::Credits::spendable_on(&lane.pool, &lane.creator.address)
+    let spendable = lane
+        .state
+        .credits
+        .spendable(&lane.creator.address)
         .await
         .unwrap();
     assert_eq!(

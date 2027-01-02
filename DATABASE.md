@@ -8222,8 +8222,9 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
     `usage_settlements`, this one included) at 99.5% or more of
     `amount_wei`, one aggregate over `usage_settlements_authorization_idx`;
   - `unpaid_consumption`, keyed by `chain:block:log`: a used credit its wallet
-    cannot cover, written in its own statement once the debit rolled back,
-    so the fold's retries add nothing. The first use of a credit that still
+    cannot cover, or the first use of one that waits behind such a debit of its
+    wallet, written in its own statement once per log: the fold's retries write
+    it only when that failed. The first use of a credit that still
     held its price is measured against the balance alone, any other debit
     against the balance net of live pledges; keyed by
     `chain:block:log:headroom` (payload `headroom: true`): a purchase that
@@ -8238,10 +8239,13 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
 - **the expiry sweep** (`alerts::expiry_ctes`, the CTEs both the
   `credits-fulfillment-maintenance` tick and `expire_stale_authorizations` run):
   - `submitted_unconsumed`, keyed by salt: a pledge it expires that has a
-    `submitted_tx_hash` and no `credits.usages` row (`usages_salt_idx`), unless
-    another pledge of the same wallet with that hash was consumed. The sweep
-    expires a pledge only once the CreditUsed index has folded past its
-    expiry (`usage::expiry_bound_sql`), and none on a node without the index;
+    `submitted_tx_hash`, unless another pledge of the same wallet with that
+    hash was consumed. The sweep expires a pledge only once the CreditUsed
+    index has folded past its expiry (`usage::expiry_bound_sql`), and none on
+    a node without the index. It never expires one that has a
+    `credits.usages` row (`usages_salt_idx`): a used credit keeps its hold
+    until its use is debited, so the wallet cannot spend those credits again
+    first;
     a NAME credit whose signature was never handed out (`signature_withheld`)
     is released at its expiry by the clock and raises neither alert ("Credits
     NAME route workload");
@@ -9104,7 +9108,8 @@ A creator pays a standard collection's publication fee with credits through
 by the reservation the purchase authorizations use (`authorize.rs`
 `reserve_credit_group`): the wallet row locked, then one statement that reads the
 request's key, the wallet's live pledges and their count and inserts only when
-the charge fits the balance and fewer than 10 credits are live, then the line,
+the charge fits the balance less what the wallet owes ("Workload" of the unpaid
+headroom) and fewer than 10 credits are live, then the line,
 in the same transaction. A wallet authorizes a publication a few times in its
 life, so the workload is the purchase authorizations' at a far lower rate and
 uses their indexes: the unique `idempotency_key`, and `(address, status,
@@ -9213,16 +9218,57 @@ Workload: the retry reads the rows with `unpaid_credits` of one chain and
 manager in log order, 200 a statement, through the partial
 `usage_settlements_unpaid_idx` (`(chain_id, block_number, log_index) WHERE
 unpaid_credits IS NOT NULL`), joined to `credits.usages` by primary key for
-the manager. It runs only in the full pass of the fold (`/admin/reconcile`),
-after the unsettled logs, so a purchase's charge is debited before any
-headroom, and it skips the rows the same pass settled. The index holds a row
+the manager. Every leased pass of the usage index runs it, and so does the
+reconciler's full pass (`/admin/reconcile`), after the unsettled logs, so a
+purchase's charge is debited before any headroom. It skips the rows the same
+pass settled. The index holds a row
 only between a refused headroom debit and its retry that lands: empty unless
 headroom is above 100 and a wallet spent what its purchase did not hold.
 Each retry is one transaction: the settlement row `FOR UPDATE`, the spend
 under the same key (so two passes debit once), then the one update a
 settlement row takes, `debited_credits = debited_credits + unpaid_credits,
 unpaid_credits = NULL`. A wallet that still cannot cover it changes nothing
-and is listed by the reconcile as unpaid (kind `headroom`).
+and is listed by the reconcile as unpaid (kind `headroom`), and its later
+headroom waits for the next pass without a transaction.
+
+A debit the balance refuses writes nothing and leaves its log without a
+settlement row. A wallet's debits are made in log order, its unpaid headroom
+after its logs: once one is refused, the later ones of that wallet, whatever
+their credit, wait for the next pass. So a later, smaller debt the balance
+would cover waits too, a wallet in debt costs a pass one refused transaction,
+and every other wallet settles in the same pass. A first use that waits queues
+its `unpaid_consumption` alert when it is found, or in the next pass that can
+write it.
+
+Each pass of the index retries the logs still owed. The process remembers their
+keys and reads them by primary key, then the logs of the last 128 blocks and
+the new ones. What it remembers is valid for one lease: its first pass after
+taking the lease reads the log from the start. So does the pass after one that
+ended more than 128 blocks below the published fold (an endpoint far behind),
+which may have missed a debt. With no debt a pass reads the last 128 blocks
+(0.2 ms); each 200 owed logs add 3 ms and 3,000 buffers, however old they are;
+the read from the start takes 1.05 s and 627,000 buffers for 400,000 logs, half
+of them this node's (PostgreSQL 18, one core).
+
+What a wallet owes is not spendable before its debit (`settlement::owed_cents`):
+the `unpaid_credits` of its purchases, and each indexed use not settled yet of
+the manager the index folds, priced as its settlement will price it, less the
+price a live pledge already holds for it. A new pledge reads it under the
+wallet's row lock, which every debit takes, and the balance route in its
+snapshot. It never counts in the held sum a debit is measured against, or a
+debt would refuse its own payment. The read goes through the wallet's
+authorizations, their logs (`usages_salt_idx`) and those logs' settlements by
+primary key, so it grows with the wallet's purchases: 0.4 ms for 9, 1.7 ms for
+100, 14 ms for 1,000 and 92 ms for 10,000 (PostgreSQL 18, 400,000 logs). It
+reads expired pledges too, since an expiry does not prove a credit unused: 4 ms
+for 1,000 that were never used, 61 ms for 10,000 (200,000 logs). A use
+the index has not read yet is not known to be owed.
+
+The balance route answers `usd.held` with the live pledges no use was read for,
+which come back when they expire, and `usd.owedCredits` with what the wallet
+has to add before the debits of its used credits can all be made, absent when
+its balance covers them. A debit beyond a live pledge has to leave the wallet's
+other pledges covered, so the amount counts those too.
 
 Readers: the purchase audit, the daily summary and the Shop activity read
 `debited_credits` and count the headroom once it is debited, in the row and the day of the purchase's `settled_at`. A daily

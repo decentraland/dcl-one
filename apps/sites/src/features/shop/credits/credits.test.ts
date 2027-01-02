@@ -35,6 +35,7 @@ describe("the credits account", () => {
       credits: 25,
       held: { credits: 9, releasesAtSeconds: null },
     });
+    expect(decodeUsdBalance({ balanceCents: 0, credits: 0, owedCredits: 15 })).toEqual({ balanceCents: 0, credits: 0, owedCredits: 15 });
     expect(decodeUsdBalance(null)).toEqual({ balanceCents: 0, credits: 0 });
     const shop = createFakeShop({ userCredits: () => ({ credits: [], totalCredits: 0, totals: { expiring: 0, nonExpiring: 0 }, usd: { balanceCents: 1234 } }) });
     expect(await getUsdBalance("0xABC", shop.client)).toEqual({ balanceCents: 1234, credits: 123, cardPurchases: "open" });
@@ -122,6 +123,7 @@ describe("the credits account", () => {
 
   it("the balance polls only while credits are held, aimed at their release", () => {
     expect(nextBalancePoll({ balanceCents: 0 as never, credits: 0 })).toBe(false);
+    expect(nextBalancePoll({ balanceCents: 0 as never, credits: 0, owedCredits: 15 })).toBe(false);
     expect(nextBalancePoll({ balanceCents: 0 as never, credits: 0, held: { cents: 10 as never, credits: 1, releasesAtSeconds: null, purchases: [] } })).toBe(15_000);
     expect(nextBalancePoll({ balanceCents: 0 as never, credits: 0, held: { cents: 10 as never, credits: 1, releasesAtSeconds: 105, purchases: [] } }, 100_000)).toBe(6_000);
   });

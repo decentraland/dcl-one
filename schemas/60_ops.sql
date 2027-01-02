@@ -987,11 +987,11 @@ CREATE TABLE credits.authorization_lines (
 -- spend, `tx_ref || ':headroom'`. `debited_credits` is what the row's spends
 -- debited: the charge, plus that part once it is debited. `unpaid_credits`
 -- is that part while the wallet cannot cover it (the purchase's hold covers
--- the charge alone): the reconciler's full pass retries it and moves it into
+-- the charge alone): every pass of the usage index retries it and moves it into
 -- `debited_credits`, the only update a row takes. NULL everywhere else. A
 -- replay finds this row and moves nothing. A log whose own debit (the
 -- charge, a remainder) the balance could not cover has no row and is retried
--- by the reconciler.
+-- by every pass of the usage index and by the reconciler.
 CREATE TABLE credits.usage_settlements (
     chain_id bigint NOT NULL,
     block_number bigint NOT NULL,
@@ -1015,7 +1015,7 @@ CREATE TABLE credits.usage_settlements (
 
 -- A credit's settlements (the purchases history's txHash and settled MANA, the reconciler's per-credit sum).
 CREATE INDEX usage_settlements_authorization_idx ON credits.usage_settlements (authorization_id, block_number, log_index);
--- The full pass's retry set: the purchases whose first use still owes headroom, in log order. Holds only those rows.
+-- The retry set of every pass: the purchases whose first use still owes headroom, in log order. Holds only those rows.
 CREATE INDEX usage_settlements_unpaid_idx ON credits.usage_settlements (chain_id, block_number, log_index)
     WHERE unpaid_credits IS NOT NULL;
 
