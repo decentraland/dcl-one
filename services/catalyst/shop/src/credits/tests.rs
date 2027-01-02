@@ -4536,6 +4536,65 @@ async fn an_order_ends_once_a_charge_that_credited_nothing_went_back() {
     delete_events(&pool, "evt_gone_back").await;
 }
 
+/// The order also ends when the refund came first: then the session's event ends it.
+#[tokio::test]
+async fn an_order_ends_when_its_charge_went_back_before_the_session_event() {
+    let Some(pool) = pool().await else { return };
+    let state = webhook_state(&pool);
+    let app = app(state.clone());
+    let (completed, succeeded) = (
+        "checkout.session.completed",
+        "checkout.session.async_payment_succeeded",
+    );
+    let ended = Some("refunded before it was credited");
+    for (kind, currency, refunded, status, reason) in [
+        (completed, "usd", 100, "pending", None),
+        (completed, "usd", 400, "failed", ended),
+        (completed, "eur", 400, "failed", ended),
+        (succeeded, "usd", 400, "failed", ended),
+    ] {
+        let case = format!("{kind} {currency} {refunded}");
+        let w = scratch_wallet();
+        let (_, session) = session_order_fixture(&state, &w.address).await;
+        let pi = format!("pi_{session}");
+        let refund = json!({ "id": unique("evt_refund_first"), "type": "charge.refunded", "data": { "object": {
+            "payment_intent": pi, "amount_refunded": refunded, "refunded": refunded == 400,
+        } } });
+        deliver(&app, &refund.to_string()).await;
+        let (now, _, recorded) = session_order_row(&pool, &session).await;
+        assert_eq!((now.as_str(), recorded), ("pending", None), "{case}");
+
+        let paid = unique("evt_refund_first");
+        let settled = session_event(&paid, kind, &session, Some("paid"), 400, currency);
+        let (answer, _) = deliver(&app, &settled).await;
+        assert_eq!(answer, StatusCode::OK, "{case}");
+        let (now, why, recorded) = session_order_row(&pool, &session).await;
+        assert_eq!((now.as_str(), why.as_deref()), (status, reason), "{case}");
+        assert_eq!(recorded.as_ref(), Some(&pi), "{case}");
+        let told: Option<Value> =
+            sqlx::query_scalar("SELECT payload FROM credits.alerts WHERE dedupe_key = $1")
+                .bind(format!("stripe:{paid}:{pi}"))
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            told.map(|told| told["orderEnded"] == true),
+            reason.map(|_| true),
+            "{case}"
+        );
+        assert_eq!(purchase_grants(&pool, &w.address).await, 0, "{case}");
+
+        cleanup(&pool, &w.address).await;
+        delete_reversals(&pool, std::slice::from_ref(&pi)).await;
+        sqlx::query("DELETE FROM credits.alerts WHERE dedupe_key LIKE '%' || $1")
+            .bind(&pi)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    delete_events(&pool, "evt_refund_first").await;
+}
+
 /// The order of such a charge also ends once a dispute of all that was not
 /// refunded is lost, and not when it is opened, won or about a part.
 #[tokio::test]

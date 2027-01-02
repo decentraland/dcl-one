@@ -530,6 +530,24 @@ impl Credits {
         Ok(res.rows_affected() > 0)
     }
 
+    /// [`Self::end_uncredited_refund_in_tx`] for an order whose payment is recorded only after
+    /// Stripe reported its whole charge as refunded: that event found no order to end.
+    pub(crate) async fn end_order_refunded_before_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        payment_intent: &str,
+    ) -> Result<bool, ApiError> {
+        let refunded: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM credits.stripe_events \
+             WHERE type = 'charge.refunded' \
+               AND payload->'data'->'object'->>'payment_intent' = $1 \
+               AND payload->'data'->'object'->'refunded' = 'true'::jsonb)",
+        )
+        .bind(payment_intent)
+        .fetch_one(&mut **tx)
+        .await?;
+        Ok(refunded && Self::end_uncredited_refund_in_tx(tx, payment_intent).await?)
+    }
+
     /// [`Self::end_uncredited_refund_in_tx`] for a lost dispute of `lost`. With
     /// what was refunded it has to cover what the order's session charged, as
     /// Stripe reported it: otherwise part of the buyer's money is still held.
