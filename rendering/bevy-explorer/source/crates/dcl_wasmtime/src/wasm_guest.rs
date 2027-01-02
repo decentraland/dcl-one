@@ -2637,6 +2637,81 @@ mod tests {
         assert_eq!((last.ws_refused, last.ws_open), (1, 0));
     }
 
+    const LARGE: usize = 48 << 20;
+
+    fn large_payload() -> Vec<u8> {
+        let mut content = vec![7u8; LARGE];
+        content[0] = 1;
+        content[LARGE - 1] = 9;
+        content
+    }
+
+    // The array a scene is given for a file, or for a socket's message, is the answer's own
+    // buffer: a large one does not leave the guest holding room for copies of it.
+    #[test]
+    #[cfg_attr(
+        not(feature = "embed-scene-runtime"),
+        ignore = "needs the scene runtime built: see scene-runtime/README.md"
+    )]
+    fn a_file_a_scene_reads_is_held_once() {
+        prepare_runtime_files();
+        let file = "readFile({ fileName: 'large.bin' }).then((reply) => hold(reply.content));";
+        let message = "const socket = new WebSocket('wss://echo.example/');
+            socket.binaryType = 'arraybuffer';
+            socket.onopen = () => socket.send('large');
+            socket.onmessage = ({ data }) => hold(new Uint8Array(data));";
+        for (what, ask) in [("file", file), ("message", message)] {
+            let source = format!(
+                r#"
+                const {{ crdtSendToRenderer }} = require('~system/EngineApi');
+                const {{ readFile }} = require('~system/Runtime');
+                let held;
+                const hold = (content) => {{
+                    held = content;
+                    console.log(`took ${{content.length}} of ${{content.buffer.byteLength}}, ` +
+                        `${{content[0]}} to ${{content[content.length - 1]}}`);
+                }};
+                module.exports.onStart = async function () {{ {ask} }};
+                module.exports.onUpdate = async function () {{
+                    const start = Date.now();
+                    while (Date.now() - start < 30) {{}}
+                    await crdtSendToRenderer({{ data: new Uint8Array(0) }});
+                }};
+            "#
+            );
+            let mut engine = Engine::with_files(&[("large.bin", large_payload())]);
+            engine.answer = Some(Box::new(|call| {
+                if let RpcCall::RequestGenericPermission { response, .. } = call {
+                    response.send(true);
+                }
+            }));
+            let played = play_against(
+                engine,
+                run_with_clients(
+                    Code::Interpreter(interpreter().unwrap()),
+                    SceneJsFile(std::sync::Arc::new(source)),
+                    None,
+                    Some(web_socket::network),
+                ),
+                200,
+            );
+
+            let took = format!("took {LARGE} of {LARGE}, 1 to 9");
+            assert!(
+                played.logs.iter().any(|line| line.contains(&took)),
+                "{what}: {:#?}",
+                played.logs
+            );
+            let last = played.stats.last().expect("no report in six seconds");
+            assert!(
+                last.heap_used < 2 * LARGE as u64,
+                "{} MiB held for a {what} of {} MiB",
+                last.heap_used >> 20,
+                LARGE >> 20
+            );
+        }
+    }
+
     // Asked where its script's time goes, a scene in the guest answers with the stacks its
     // time was under, which add up to the time its updates took, and its own ideas of what an
     // `Error` carries are neither used nor disturbed.

@@ -16,6 +16,7 @@ use std::{
     collections::HashMap,
 };
 
+use prost::bytes::Bytes;
 use prost_reflect::MessageDescriptor;
 use rquickjs::{
     context::EvalOptions, promise::PromiseState, CatchResultExt, Context, Ctx, Exception, Function,
@@ -193,7 +194,7 @@ fn call_method<'js>(
             return Ok(promise.into_value());
         }
         match answered_at_once(id, &request) {
-            Ok(reply) => api::reply(&ctx, &method.output, &reply),
+            Ok(reply) => api::reply(&ctx, &method.output, reply.into()),
             Err(error) => Err(throw(&error)),
         }
     })
@@ -275,8 +276,9 @@ fn call_stream<'js>(
     })
 }
 
-/// Hand a stream's event to its listener. False when `handle` is not a stream's.
-fn deliver(ctx: &Ctx<'_>, handle: i32, kind: u32, payload: &[u8]) -> bool {
+/// Hand a stream's event to its listener, and an item's payload with it. False, with the payload
+/// left, when `handle` is not a stream's.
+fn deliver(ctx: &Ctx<'_>, handle: i32, kind: u32, payload: &mut Bytes) -> bool {
     let heard = STREAMS.with(|streams| {
         let mut streams = streams.borrow_mut();
         match kind {
@@ -289,7 +291,7 @@ fn deliver(ctx: &Ctx<'_>, handle: i32, kind: u32, payload: &[u8]) -> bool {
     };
     let delivered = listener.restore(ctx).and_then(|listener| match kind {
         EVENT_ITEM => {
-            let item = api::reply(ctx, &message, payload)?;
+            let item = api::reply(ctx, &message, std::mem::take(payload))?;
             listener.call::<_, ()>(("item", item))
         }
         EVENT_END => listener.call::<_, ()>(("end",)),
@@ -492,7 +494,8 @@ fn take_events(ctx: &Ctx<'_>) -> usize {
         let [handle, kind, len] = header;
         let mut payload = vec![0u8; len as usize];
         unsafe { event_take(payload.as_mut_ptr(), payload.len()) };
-        if deliver(ctx, handle as i32, kind, &payload) || kind > EVENT_ERROR {
+        let mut payload = Bytes::from(payload);
+        if deliver(ctx, handle as i32, kind, &mut payload) || kind > EVENT_ERROR {
             continue;
         }
         let Some((resolve, reject, result)) =
@@ -505,12 +508,14 @@ fn take_events(ctx: &Ctx<'_>) -> usize {
         let kept = receive::awaited(handle as i32);
         let settled = if kind == EVENT_RESULT {
             let value = match &result {
-                Some(message) => api::reply(ctx, message, &payload),
+                Some(message) => api::reply(ctx, message, payload),
                 None if kept => {
-                    receive::reply(std::mem::take(&mut payload));
+                    receive::reply(payload.into());
                     TypedArray::new(ctx.clone(), Vec::<u8>::new()).map(|bytes| bytes.into_value())
                 }
-                None => TypedArray::new(ctx.clone(), payload).map(|bytes| bytes.into_value()),
+                None => {
+                    TypedArray::new(ctx.clone(), Vec::from(payload)).map(|bytes| bytes.into_value())
+                }
             };
             match (value.catch(ctx), reject.clone().restore(ctx)) {
                 (Ok(value), _) => resolve
