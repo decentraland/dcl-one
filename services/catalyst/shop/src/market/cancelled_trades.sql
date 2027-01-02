@@ -17,7 +17,12 @@ WITH published AS (
     SELECT t.*, a.contract_address AS asset_contract, nft.token_id, item.item_id,
            CASE WHEN nft.token_id ~ '^[0-9]{1,78}$' THEN nft.token_id::numeric END AS token_key,
            CASE WHEN item.item_id ~ '^[0-9]{1,78}$' THEN item.item_id::numeric END AS item_key,
-           t.network = 'ethereum' AND a.contract_address IN ($6, $7) AS is_land
+           t.network = 'ethereum' AND a.contract_address IN ($6, $7) AS is_land,
+           -- Once for each asset: `unrecreated` compares the assets in pairs.
+           EXISTS (SELECT FROM shop.trade_event e
+                   WHERE e.network = t.network AND e.marketplace_address = t.venue
+                     AND e.kind = 'contract_index_increased' AND e.new_index > t.contract_index
+                     AND e.block_number <= t.folded_block) AS bumped
     FROM signer_trades t JOIN shop.trade_assets a ON a.trade_id = t.id
     LEFT JOIN shop.trade_assets_erc721 nft ON nft.asset_id = a.id
     LEFT JOIN shop.trade_assets_item item ON item.asset_id = a.id
@@ -77,12 +82,7 @@ WITH published AS (
           AND newer.token_key IS NOT DISTINCT FROM a.token_key
           AND newer.item_key IS NOT DISTINCT FROM a.item_key
           AND newer.created_at > a.created_at
-          AND NOT EXISTS (
-                SELECT FROM shop.trade_event e
-                WHERE e.network = newer.network AND e.marketplace_address = newer.venue
-                  AND e.kind = 'contract_index_increased' AND e.new_index > newer.contract_index
-                  AND e.block_number <= newer.folded_block
-          )
+          AND NOT newer.bumped
     )
 ), eligible AS (
     SELECT a.*, coalesce(land_data.name, n.ens_subdomain, item.name, wearable.name) AS name,
