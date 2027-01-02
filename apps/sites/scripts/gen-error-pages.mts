@@ -50,7 +50,8 @@ const vite = await createServer({
     dedupe: ["react", "react-dom"],
     alias: [
       { find: /^@web-core\//, replacement: webCore },
-      { find: /^@dcl\/one-ui$/, replacement: join(oneUi, "index.ts") },
+      // Vite's SSR loader evaluates every re-export. Only load the UI used by these pages.
+      { find: /^@dcl\/one-ui$/, replacement: join(oneUi, "apps/sites/static-error-pages.ts") },
       { find: /^@dcl\/one-ui\/text-styles\.module\.css$/, replacement: join(oneUi, "foundations/typography/text-styles.module.css") },
       { find: /^@dcl\/one-ui\//, replacement: oneUi },
     ],
