@@ -1,6 +1,12 @@
 //! `harness-util join`: connect to a room, stay, and print what happens as one JSON object per
 //! line on standard output. Standard input carries line commands; its end leaves the room.
 //!
+//! Commands: `status` prints the room as seen now; `publish <JSON object>` sends a scene-driven
+//! animation packet as the explorer sends it (fields in [`crate::data::parse_publish`]) and
+//! prints `published` once the send returns; `leave` waits up to 2 s for the publishes still in
+//! flight to answer, then leaves. Every data packet received is
+//! printed as a `data` event.
+//!
 //! The token never appears on the command line (it is read from an environment variable) and is
 //! never printed.
 
@@ -15,6 +21,9 @@ use livekit::webrtc::audio_source::{AudioSourceOptions, RtcAudioSource};
 use livekit::DisconnectReason;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+
+use crate::data::{self, Command};
 
 const SAMPLE_RATE: u32 = 48_000;
 const SAMPLES_PER_FRAME: u32 = SAMPLE_RATE / 100;
@@ -137,6 +146,49 @@ async fn publish_silent_microphone(room: &Room) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Starts sending one `publish` command's packet to the whole room, off the event loop, as the
+/// explorer sends its data packets: a send waits while the room reconnects, and the loop keeps
+/// answering commands and reporting events meanwhile. Refused arguments are answered at once; the
+/// `published` event, stamped when the send returns, or the send's error comes back through
+/// `answers`. A sequence is used up even when sending fails.
+fn publish(
+    room: &Room,
+    arguments: &str,
+    last_sequence: &mut u32,
+    answers: &UnboundedSender<Value>,
+) {
+    let local = room.local_participant();
+    let publish = match data::parse_publish(arguments, local.identity().as_str(), last_sequence) {
+        Ok(publish) => publish,
+        Err(error) => return emit(data::refused(&error)),
+    };
+    let answers = answers.clone();
+    tokio::spawn(async move {
+        let packet = DataPacket {
+            payload: publish.payload.clone(),
+            reliable: publish.reliable,
+            ..Default::default()
+        };
+        let sent = local.publish_data(packet).await;
+        let _ = answers.send(publish.answer(data::wall_ms(), sent));
+    });
+}
+
+/// How long leaving waits for the publishes still in flight.
+const LEAVE_DRAIN: Duration = Duration::from_secs(2);
+
+/// Prints the answers of the publishes still in flight, so each gets its `published` or `error`
+/// before the room closes. Returns once every send has answered, or after [`LEAVE_DRAIN`]; a
+/// publish still pending then gets no answer. The caller has dropped its own sender.
+async fn drain_answers(answers: &mut UnboundedReceiver<Value>) {
+    let _ = tokio::time::timeout(LEAVE_DRAIN, async {
+        while let Some(answer) = answers.recv().await {
+            emit(answer);
+        }
+    })
+    .await;
+}
+
 fn snapshot(room: &Room) -> Value {
     let participants: Vec<Value> = room
         .remote_participants()
@@ -209,6 +261,8 @@ pub async fn run(arguments: JoinArguments) -> i32 {
         }
     }
 
+    let mut last_sequence = 0u32;
+    let (answer_sender, mut answers) = tokio::sync::mpsc::unbounded_channel::<Value>();
     let (line_sender, mut lines) = tokio::sync::mpsc::unbounded_channel::<String>();
     tokio::spawn(async move {
         let mut input = BufReader::new(tokio::io::stdin()).lines();
@@ -224,17 +278,23 @@ pub async fn run(arguments: JoinArguments) -> i32 {
     loop {
         tokio::select! {
             line = lines.recv() => {
-                match line.as_deref().map(str::trim) {
-                    Some("status") => emit(snapshot(&room)),
-                    Some("leave") | None => {
+                match data::command(line.as_deref()) {
+                    Command::Status => emit(snapshot(&room)),
+                    Command::Leave => {
+                        drop(answer_sender);
+                        drain_answers(&mut answers).await;
                         room.close().await.ok();
                         emit(json!({ "event": "disconnected", "reason": DisconnectReason::ClientInitiated.as_str_name() }));
                         return 0;
                     }
-                    Some("") => {}
-                    Some(other) => emit(json!({ "event": "error", "message": format!("unknown command {other}") })),
+                    Command::Blank => {}
+                    Command::Publish(arguments) => {
+                        publish(&room, arguments, &mut last_sequence, &answer_sender);
+                    }
+                    Command::Unknown(other) => emit(json!({ "event": "error", "message": format!("unknown command {other}") })),
                 }
             }
+            Some(answer) = answers.recv() => emit(answer),
             event = events.recv() => {
                 let Some(event) = event else {
                     emit(json!({ "event": "error", "message": "the event stream ended" }));
@@ -262,6 +322,18 @@ pub async fn run(arguments: JoinArguments) -> i32 {
                     }
                     RoomEvent::ConnectionStateChanged(state) => {
                         emit(json!({ "event": "connection_state", "state": state_name(state) }));
+                    }
+                    RoomEvent::DataReceived { payload, topic, kind, participant, participant_identity } => {
+                        let wall_ms = data::wall_ms();
+                        let sender = participant.as_ref().map(|participant| participant.identity());
+                        emit(data::data_event(
+                            participant_identity.as_ref().map(|identity| identity.as_str()),
+                            sender.as_ref().map(|identity| identity.as_str()),
+                            topic.as_deref(),
+                            kind,
+                            &payload,
+                            wall_ms,
+                        ));
                     }
                     RoomEvent::Reconnecting => emit(json!({ "event": "reconnecting" })),
                     RoomEvent::Reconnected => emit(json!({ "event": "reconnected" })),

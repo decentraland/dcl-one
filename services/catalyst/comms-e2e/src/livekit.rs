@@ -5,6 +5,11 @@
 //! JSON object per line for everything it observes; [`LiveKitView`] folds those lines into the
 //! state a scenario looks at. [`RoomService`] asks the server itself who is in a room, through
 //! LiveKit's Twirp HTTP API.
+//!
+//! The child also plays a synthetic source player on the room's data channel:
+//! [`LiveKitJoin::publish`] sends a scene-driven animation packet as the explorer sends it, and
+//! every scene-driven animation packet the child receives lands in [`LiveKitView::data`] with the
+//! time the child handled it.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -16,6 +21,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow, bail};
 use dcl_livekit_token::{AccessToken, join_grants, room_admin_token};
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -66,6 +72,80 @@ pub struct LiveKitView {
     pub arrivals: Vec<Arrival>,
     /// The exit code once the child has exited and printed everything it was going to.
     pub exited: Option<i32>,
+    /// Every scene-driven animation packet the client received, in the order it received them.
+    /// Other data packets are not kept.
+    pub data: Vec<DataReceived>,
+    /// Every packet the client published, in the order its sends returned. The client sends each
+    /// packet from its own task, so packets published back to back can return, and reach the
+    /// wire, in either order; a receiver drops a lower sequence that arrives after a higher one.
+    pub published: Vec<Published>,
+}
+
+/// The fields of a scene-driven animation packet (rfc4 `SceneDrivenAnimation`), under their
+/// protocol names: what [`LiveKitJoin::publish`] sends and what a `data` event reports. Unset
+/// fields stay off the wire. A published packet without `sequence` takes the one after the
+/// client's last, and one without `origin_address` takes the client's identity.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SceneAnimation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback_time: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition_seconds: Option<f32>,
+    #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
+    pub looping: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sound_content_hashes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tilt_pitch: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tilt_roll: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<u32>,
+}
+
+/// The `publish` command that sends `animation`, on the reliable data channel when `reliable`
+/// and otherwise on the lossy one the explorer uses.
+pub fn publish_line(animation: &SceneAnimation, reliable: bool) -> Result<String> {
+    let mut command = serde_json::to_value(animation)?;
+    if reliable && let Some(fields) = command.as_object_mut() {
+        fields.insert("reliable".to_owned(), Value::Bool(true));
+    }
+    Ok(format!("publish {command}"))
+}
+
+/// A scene-driven animation packet a joined client received.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DataReceived {
+    /// When the client handled the packet's event, in milliseconds since the Unix epoch: after
+    /// the packet arrived, by however long the client took to get to it.
+    pub wall_ms: f64,
+    /// The sender's identity, when LiveKit named one.
+    pub identity: Option<String>,
+    pub topic: Option<String>,
+    pub reliable: bool,
+    pub bytes: u64,
+    pub animation: SceneAnimation,
+}
+
+/// A packet a joined client sent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Published {
+    /// When it was handed to the data channel, in milliseconds since the Unix epoch.
+    pub wall_ms: f64,
+    pub message: String,
+    pub sequence: u32,
+    pub reliable: bool,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,8 +232,48 @@ impl LiveKitView {
             "error" => self
                 .errors
                 .push(text("message").unwrap_or_else(|| "an error".to_owned())),
+            "data" if text("message").as_deref() == Some("scene_driven_animation") => {
+                let fields = value
+                    .get("scene_driven_animation")
+                    .cloned()
+                    .unwrap_or_default();
+                match serde_json::from_value(fields) {
+                    Ok(animation) => self.data.push(DataReceived {
+                        wall_ms: value.get("wall_ms").and_then(Value::as_f64).unwrap_or(0.0),
+                        identity: text("identity"),
+                        topic: text("topic"),
+                        reliable: text("kind").as_deref() == Some("reliable"),
+                        bytes: value.get("bytes").and_then(Value::as_u64).unwrap_or(0),
+                        animation,
+                    }),
+                    Err(error) => self
+                        .errors
+                        .push(format!("an unreadable scene-driven animation: {error}")),
+                }
+            }
+            "published" => self.published.push(Published {
+                wall_ms: value.get("wall_ms").and_then(Value::as_f64).unwrap_or(0.0),
+                message: text("message").unwrap_or_default(),
+                sequence: value
+                    .get("sequence")
+                    .and_then(Value::as_u64)
+                    .and_then(|sequence| u32::try_from(sequence).ok())
+                    .unwrap_or(0),
+                reliable: text("kind").as_deref() == Some("reliable"),
+                bytes: value.get("bytes").and_then(Value::as_u64).unwrap_or(0),
+            }),
             _ => {}
         }
+    }
+
+    /// The scene-driven animations received from `identity`, with the times the client handled
+    /// them.
+    pub fn animations_from(&self, identity: &str) -> Vec<(f64, &SceneAnimation)> {
+        self.data
+            .iter()
+            .filter(|packet| packet.identity.as_deref() == Some(identity))
+            .map(|packet| (packet.wall_ms, &packet.animation))
+            .collect()
     }
 
     /// The tracks a participant has published with `source`.
@@ -474,6 +594,14 @@ impl LiveKitJoin {
         input.write_all(format!("{line}\n").as_bytes()).await?;
         input.flush().await?;
         Ok(())
+    }
+
+    /// Sends a scene-driven animation packet to the room, as the explorer sends one. The child
+    /// answers with a `published` event ([`LiveKitView::published`]) or an error. Packets sent
+    /// back to back can reach the wire in either order; a scenario that needs them in order waits
+    /// for each one's `published` before sending the next.
+    pub async fn publish(&self, animation: &SceneAnimation, reliable: bool) -> Result<()> {
+        self.command(&publish_line(animation, reliable)?).await
     }
 
     fn kill(&self) {
@@ -940,6 +1068,126 @@ mod tests {
         let view = view_of(&[r#"{"event":"error","message":"connect failed: boom"}"#]);
         assert_eq!(view.errors, vec!["connect failed: boom".to_owned()]);
         assert!(!view.connected);
+    }
+
+    #[test]
+    fn a_received_animation_is_kept_with_its_time_and_other_data_is_not() {
+        let view = view_of(&[
+            r#"{"event":"data","wall_ms":1765400000123.456,"identity":"0xaa","topic":null,"kind":"lossy","bytes":96,"message":"scene_driven_animation","scene_driven_animation":{"scene_hash":"bafyscene","content_hash":"bafyclip","speed":1.5,"loop":true,"transition_seconds":0.25,"origin_address":"0xaa","sequence":9,"a_later_field":1}}"#,
+            r#"{"event":"data","wall_ms":1765400000200.0,"identity":"0xbb","topic":"chat","kind":"reliable","bytes":3,"message":null}"#,
+            r#"{"event":"data","wall_ms":1765400000300.0,"identity":"0xaa","topic":null,"kind":"lossy","bytes":20,"message":"position"}"#,
+            r#"{"event":"data","wall_ms":1765400000400.0,"identity":"0xbb","topic":"t","kind":"reliable","bytes":4,"message":"scene_driven_animation","scene_driven_animation":{}}"#,
+            r#"{"event":"data","wall_ms":1765400000500.0,"identity":"0xbb","topic":null,"kind":"lossy","bytes":4,"message":"scene_driven_animation","scene_driven_animation":{"speed":"fast"}}"#,
+        ]);
+        assert_eq!(view.data.len(), 2);
+        let animation = SceneAnimation {
+            scene_hash: Some("bafyscene".to_owned()),
+            content_hash: Some("bafyclip".to_owned()),
+            speed: Some(1.5),
+            transition_seconds: Some(0.25),
+            looping: Some(true),
+            origin_address: Some("0xaa".to_owned()),
+            sequence: Some(9),
+            ..SceneAnimation::default()
+        };
+        assert_eq!(
+            view.data[0],
+            DataReceived {
+                wall_ms: 1_765_400_000_123.456,
+                identity: Some("0xaa".to_owned()),
+                topic: None,
+                reliable: false,
+                bytes: 96,
+                animation: animation.clone(),
+            }
+        );
+        let empty = &view.data[1];
+        assert!(empty.reliable);
+        assert_eq!(empty.topic.as_deref(), Some("t"));
+        assert_eq!(
+            view.animations_from("0xaa"),
+            vec![(1_765_400_000_123.456, &animation)]
+        );
+        assert_eq!(
+            view.animations_from("0xbb"),
+            vec![(1_765_400_000_400.0, &SceneAnimation::default())]
+        );
+        // an animation whose fields do not read is an error, not a packet
+        assert_eq!(view.errors.len(), 1, "{:?}", view.errors);
+    }
+
+    #[test]
+    fn a_published_packet_is_kept_with_its_send_time_and_sequence() {
+        let view = view_of(&[
+            r#"{"event":"published","wall_ms":1765400000100.5,"message":"scene_driven_animation","sequence":41,"kind":"lossy","bytes":88}"#,
+            r#"{"event":"published","wall_ms":1765400000200.5,"message":"scene_driven_animation","sequence":42,"kind":"reliable","bytes":12}"#,
+        ]);
+        assert_eq!(
+            view.published,
+            vec![
+                Published {
+                    wall_ms: 1_765_400_000_100.5,
+                    message: "scene_driven_animation".to_owned(),
+                    sequence: 41,
+                    reliable: false,
+                    bytes: 88,
+                },
+                Published {
+                    wall_ms: 1_765_400_000_200.5,
+                    message: "scene_driven_animation".to_owned(),
+                    sequence: 42,
+                    reliable: true,
+                    bytes: 12,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_publish_command_names_the_protocol_fields_that_are_set() {
+        let command = |animation: &SceneAnimation, reliable: bool| -> Value {
+            let line = publish_line(animation, reliable).unwrap();
+            let arguments = line.strip_prefix("publish ").expect("a publish command");
+            serde_json::from_str(arguments).unwrap()
+        };
+        let animation = SceneAnimation {
+            scene_hash: Some("bafyscene".to_owned()),
+            content_hash: Some("bafyclip".to_owned()),
+            speed: Some(1.0),
+            transition_seconds: Some(0.25),
+            looping: Some(false),
+            idle: Some(true),
+            sound_content_hashes: vec!["bafysound".to_owned()],
+            ..SceneAnimation::default()
+        };
+        assert_eq!(
+            command(&animation, false),
+            serde_json::json!({
+                "scene_hash": "bafyscene",
+                "content_hash": "bafyclip",
+                "speed": 1.0,
+                "transition_seconds": 0.25,
+                "loop": false,
+                "idle": true,
+                "sound_content_hashes": ["bafysound"],
+            })
+        );
+        // the client fills in the sequence and its own address; a clear is an empty scene hash
+        let clear = SceneAnimation {
+            scene_hash: Some(String::new()),
+            ..SceneAnimation::default()
+        };
+        assert_eq!(
+            command(&clear, true),
+            serde_json::json!({ "scene_hash": "", "reliable": true })
+        );
+        assert_eq!(
+            command(&SceneAnimation::default(), false),
+            serde_json::json!({})
+        );
+        // what is published reads back the same from a `data` event
+        let reported: SceneAnimation = serde_json::from_value(command(&animation, false)).unwrap();
+        assert_eq!(reported, animation);
     }
 
     #[test]
