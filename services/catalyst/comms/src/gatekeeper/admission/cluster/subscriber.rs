@@ -619,6 +619,13 @@ impl ClusterSubscriber {
         self.announce_class(wallet, session, false);
     }
 
+    /// Whether `session` of `wallet` holds an assignment that its own renewal looks at next.
+    pub fn settled(&self, wallet: &str, session: &str) -> bool {
+        self.assignment_fence.as_ref().is_some_and(|authority| {
+            authority.selected_settled(&wallet.to_ascii_lowercase(), &session.to_ascii_lowercase())
+        })
+    }
+
     fn announce_class(self: &Arc<Self>, wallet: &str, session: &str, maintenance: bool) {
         let lifecycle = self.lifecycle.lock();
         let Some(owner) = lifecycle.owner.clone() else {

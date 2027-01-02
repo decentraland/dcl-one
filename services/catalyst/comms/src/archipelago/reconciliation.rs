@@ -1,7 +1,8 @@
 //! The re-announce cycle the feed job runs: which live sockets it announces to the island
 //! subscriber again, and when. Every 5 s it retries the sockets still waiting for an island,
 //! every 30 s it sweeps them all, and after the link comes back it sweeps them all at once and
-//! twice more at 5 s.
+//! twice more at 5 s. The 30 s sweep passes over a socket whose assignment the island subscriber
+//! renews itself.
 
 use crate::archipelago::registry::{PeersRegistry, ReconciliationPeer};
 use std::collections::VecDeque;
@@ -16,8 +17,10 @@ pub(super) struct Reconciliation {
     unassigned_only: bool,
     next_full: Instant,
     restored_followups: u8,
-    #[cfg(any(test, feature = "test-support"))]
+    /// The last sweep after the link came back has begun.
     restored: bool,
+    /// The sweep in progress is one of the timed ones after that.
+    timed: bool,
 }
 
 impl Reconciliation {
@@ -27,8 +30,8 @@ impl Reconciliation {
             unassigned_only: false,
             next_full: now,
             restored_followups: 0,
-            #[cfg(any(test, feature = "test-support"))]
             restored: false,
+            timed: false,
         }
     }
 
@@ -36,10 +39,7 @@ impl Reconciliation {
         self.pending.clear();
         self.next_full = now;
         self.restored_followups = RESTORED_FOLLOWUPS;
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.restored = false;
-        }
+        self.restored = false;
     }
 
     pub(super) fn refill(&mut self, registry: &PeersRegistry, now: Instant) {
@@ -50,14 +50,12 @@ impl Reconciliation {
         }
         self.unassigned_only = now < self.next_full;
         if !self.unassigned_only {
+            self.timed = self.restored;
             let interval = if self.restored_followups > 0 {
                 self.restored_followups -= 1;
                 super::feed::RECONCILE_INTERVAL
             } else {
-                #[cfg(any(test, feature = "test-support"))]
-                {
-                    self.restored = true;
-                }
+                self.restored = true;
                 FULL_INTERVAL
             };
             self.next_full = now + interval;
@@ -84,6 +82,17 @@ impl Reconciliation {
             }
         }
         None
+    }
+
+    /// Whether `target` is announced: always, but for a socket with an island in a timed sweep,
+    /// whose assignment the subscriber keeps by itself when it is `settled`.
+    pub(super) fn announces(
+        &self,
+        registry: &PeersRegistry,
+        target: &ReconciliationPeer,
+        settled: impl FnOnce() -> bool,
+    ) -> bool {
+        !self.timed || registry.reconciliation_peer_needs_assignment(target) || !settled()
     }
 }
 
@@ -205,6 +214,32 @@ mod tests {
         }
         sweep.refill(&registry, now + Duration::from_secs(40));
         assert!(sweep.next(&registry).is_some());
+    }
+
+    #[test]
+    fn a_timed_sweep_passes_over_a_socket_whose_assignment_is_renewed() {
+        let registry = PeersRegistry::new();
+        let (peer, _rx, _) = registry.on_peer_connected("wallet", "session");
+        peer.assignment_sent();
+        let now = Instant::now();
+        let mut sweep = Reconciliation::new(now);
+        sweep.reset(now);
+        for (seconds, unless_settled) in [(0, false), (5, false), (10, false), (40, true)] {
+            sweep.refill(&registry, now + Duration::from_secs(seconds));
+            let target = sweep.next(&registry).unwrap();
+            assert!(sweep.announces(&registry, &target, || false));
+            assert_eq!(
+                sweep.announces(&registry, &target, || true),
+                !unless_settled,
+                "after {seconds} s"
+            );
+            peer.assignment_cleared();
+            assert!(
+                sweep.announces(&registry, &target, || true),
+                "a socket without an island is announced"
+            );
+            peer.assignment_sent();
+        }
     }
 
     #[test]

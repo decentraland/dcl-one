@@ -538,6 +538,9 @@ async fn run(state: &AppState, mut rx: mpsc::Receiver<ControlPositionAnnouncemen
             _ = tokio::time::sleep_until(next_announcement), if !pending.is_empty() => {
                 if sample(state, &mut linked, &mut pending)
                     && let Some(target) = pending.next(&state.registry)
+                    && pending.announces(&state.registry, &target, || {
+                        state.gatekeeper.island_settled(&target.address, &target.session)
+                    })
                 {
                     state.gatekeeper.announce_session(&target.address, &target.session);
                 }

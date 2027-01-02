@@ -279,6 +279,10 @@ pub trait AssignmentFence: Send + Sync {
     fn selected_maintenance_urgent(&self, _wallet: &str) -> bool {
         false
     }
+    /// Whether `session` holds the wallet's current assignment and its renewal is not due.
+    fn selected_settled(&self, _wallet: &str, _session: &str) -> bool {
+        false
+    }
     /// The wallet's desire, taken before an island occupant read.
     fn selected_occupant_generation(&self, _wallet: &str) -> Option<u64> {
         None
@@ -629,21 +633,7 @@ impl AssignmentFence for PgAssignmentFence {
                         continue;
                     }
                     let desired = slot.desired.lock();
-                    let healthy = state.attempt.is_none()
-                        && !state.unsettled
-                        && state
-                            .owned
-                            .as_ref()
-                            .is_some_and(|owned| owned.session == desired.session)
-                        && state.key.as_ref().is_some_and(|key| {
-                            key.session == desired.session
-                                && key.source == desired.source
-                                && key.version == desired.version
-                        })
-                        && state
-                            .renewed_at
-                            .is_some_and(|at| now.duration_since(at) < Duration::from_secs(30));
-                    if healthy {
+                    if state.settled(&desired, now) {
                         continue;
                     }
                     *retry_at = now + Duration::from_secs(5);
@@ -675,6 +665,16 @@ impl AssignmentFence for PgAssignmentFence {
             }
         }
         targets
+    }
+    fn selected_settled(&self, wallet: &str, session: &str) -> bool {
+        let Some(slot) = self.selected.lock().get(wallet).cloned() else {
+            return false;
+        };
+        let Ok(state) = slot.state.try_lock() else {
+            return false;
+        };
+        let desired = slot.desired.lock();
+        desired.session == session && state.settled(&desired, tokio::time::Instant::now())
     }
     fn selected_maintenance_urgent(&self, wallet: &str) -> bool {
         let Some(slot) = self.selected.lock().get(wallet).cloned() else {
@@ -958,6 +958,25 @@ struct SelectedBinding {
     key: Option<SelectedKey>,
     owned: Option<RealmRow>,
     attempt: Option<RealmAttempt>,
+}
+impl SelectedBinding {
+    /// The binding holds what the wallet desires, and its renewal is not due at `now`.
+    fn settled(&self, desired: &SelectedDesire, now: tokio::time::Instant) -> bool {
+        self.attempt.is_none()
+            && !self.unsettled
+            && self
+                .owned
+                .as_ref()
+                .is_some_and(|owned| owned.session == desired.session)
+            && self.key.as_ref().is_some_and(|key| {
+                key.session == desired.session
+                    && key.source == desired.source
+                    && key.version == desired.version
+            })
+            && self
+                .renewed_at
+                .is_some_and(|at| now.duration_since(at) < Duration::from_secs(30))
+    }
 }
 #[derive(Clone)]
 struct SelectedLease {
@@ -2308,7 +2327,11 @@ mod tests {
                 .await
                 .is_empty()
         );
+        let settled = |session: &str| fence.selected_settled(wallet, session);
+        assert!(settled(&hint.session));
+        assert!(!settled("another session of the wallet"));
         slot.state.lock().await.unsettled = true;
+        assert!(!settled(&hint.session));
         assert_eq!(
             fence.selected_reconciliation_batch(128, 128).await,
             vec![(wallet.into(), hint.session.clone())],
@@ -2325,6 +2348,9 @@ mod tests {
                 key: None,
                 _credit: fence.mutation_credit().unwrap(),
             });
+            drop(state);
+            assert!(!settled(&hint.session), "an attempt is open");
+            let mut state = slot.state.lock().await;
             PgAssignmentFence::reconcile_attempt(&mut state, Some(&moved));
             assert!(state.owned.as_ref().unwrap().same_fact(&moved));
             assert!(
@@ -2333,11 +2359,16 @@ mod tests {
             );
         }
         slot.state.lock().await.unsettled = false;
-        tokio::time::advance(Duration::from_secs(5)).await;
+        assert!(settled(&hint.session));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(!settled(&hint.session), "the renewal is due");
+        tokio::time::advance(Duration::from_secs(4)).await;
         assert_eq!(
             fence.selected_reconciliation_batch(128, 128).await,
             vec![(wallet.into(), hint.session.clone())]
         );
+        slot.state.lock().await.renewed_at = Some(tokio::time::Instant::now());
+        assert!(settled(&hint.session));
         fence.observe_selected_hint(
             wallet,
             &PeerClusterChange {
@@ -2345,6 +2376,7 @@ mod tests {
                 ..hint.clone()
             },
         );
+        assert!(!settled(&hint.session), "a newer hint waits");
         assert_eq!(
             fence.selected_reconciliation_batch(128, 128).await,
             vec![(wallet.into(), hint.session.clone())]
