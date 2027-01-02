@@ -100,7 +100,7 @@ fn listed_routes(id: Uuid) -> Vec<(&'static str, String)> {
     vec![
         ("GET", format!("/v1/collections/{id}")),
         ("PUT", format!("/v1/items/{id}")),
-        ("POST", format!("/v1/collections/{id}/publication")),
+        ("POST", format!("/v1/collections/{id}/publish")),
         ("GET", format!("/v1/storage/contents/{HASH}/exists")),
         ("POST", "/v1/newsletter".to_string()),
         ("GET", format!("/v1/collections/{id}/preview-access")),
@@ -200,7 +200,7 @@ async fn a_preflight_is_answered_before_authentication_the_database_and_any_budg
             ),
             (format!("{mount}/v1/items/{id}/files"), "POST", signed),
             (
-                format!("{mount}/v1/collections/{id}/publication"),
+                format!("{mount}/v1/collections/{id}/curation"),
                 "PATCH",
                 signed,
             ),

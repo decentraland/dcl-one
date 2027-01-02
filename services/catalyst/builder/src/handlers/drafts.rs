@@ -1,6 +1,5 @@
 //! The draft routes: collection and item saves, item reads and deletes, item
-//! file and video uploads, the signer's drafts listings and a collection's
-//! publication preparation.
+//! file and video uploads and the signer's drafts listings.
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -17,7 +16,6 @@ use crate::drafts::CollectionListingOut;
 use crate::http::{ApiData, ApiError};
 use crate::items::body::FullItemOut;
 use crate::items::{save as item_save, schema, upload, video};
-use crate::publication::PublicationPreparation;
 
 /// `GET /v1/drafts/collections`: the signer's draft collections, charged by
 /// the row; only the standard ones while the registry can't tell.
@@ -275,17 +273,4 @@ pub async fn post_item_videos(
         crate::limits::stored(&state, size, 1);
     }
     Ok(Json(serde_json::json!({ "ok": true })).into_response())
-}
-
-/// `GET /v1/collections/{id}/publication`: the parameters the owner's wallet
-/// signs to publish the collection.
-pub async fn get_publication(
-    State(state): State<SharedState>,
-    Signed(signer): Signed,
-    Path(id): Path<Uuid>,
-) -> Result<Json<ApiData<PublicationPreparation>>, ApiError> {
-    let publisher = access::publisher(&state, &signer, id).await?;
-    Ok(Json(ApiData::ok(
-        state.items.prepare_publication(&publisher).await?,
-    )))
 }

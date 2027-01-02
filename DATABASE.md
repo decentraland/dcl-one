@@ -4075,9 +4075,7 @@ verified publication, no submitted linked publication and no item with an
 on-chain id (the derived state would read it as a draft). It runs in one transaction and
 waits at most 10 s for its lock. A second run notes the columns are gone. An
 old `serve` started after the drop fails its collection reads and writes.
-The standard publication's review revision is the content hash of the draft
-row, so a publication prepared before the drop and reverted after it is
-reviewed again. Do not reset a database.
+Do not reset a database.
 
 ### Retired builder item curation status
 
@@ -4174,6 +4172,60 @@ A second run notes the table is gone. Until it runs,
 `approvalData` answers 409 for a collection whose only cheque is in that
 table.
 
+### Retired builder publication attempts
+
+A standard collection is published with its creator's wallet and recorded
+through `POST /v1/collections/{id}/publish`, so nothing in the builder begins
+or ends an attempt in `builder.collection_publications` any more, or sets or
+clears `publication_pending`. The table stays, with one reader: a `published`
+row marks its collection published (`chain_state`), and processes of the
+release before still write it during a rollout.
+
+Read what it holds before the release that removes the attempt's routes:
+
+```sql
+SELECT p.status, c.publication_pending, count(*)
+FROM builder.collection_publications p
+JOIN builder.collections c ON c.id = p.collection_id
+GROUP BY 1, 2 ORDER BY 1, 2;
+```
+
+- `prepared`, `signing` or `submitted`: the attempt holds
+  `publication_pending`, and nothing clears it after the release. `publish`
+  answers 409 without a look at the chain, so the items get no on-chain ids,
+  and they leave the drafts listing. Until the catalogue shows the collection
+  as published, saves and deletes of it and its items and its fee answer 423.
+  From then on saves and deletes of the collection answer 409 and the fee 400,
+  as for any published one, saves of its items work, and only their deletes
+  still answer 423. Its creator ends it through the earlier release's signed
+  routes while they are served: `PUT` with its transaction, or `DELETE` when
+  it has none.
+- `published`: its items got their on-chain ids in the same transaction, so
+  the collection reads as published without the row too.
+- `reverted`: the row changes nothing.
+
+Run the query again once every older process has stopped: one of them can
+begin an attempt after the first run. The routes are gone by then, so an
+operator ends what is left. Read the collection's `contract_address` on
+Polygon first. A contract there, or a `prepared` attempt, can be ended at
+once. Without a contract, a `signing` or `submitted` one waits until its
+transaction (`tx_hash`, or the creator's wallet) can't be mined any more: the
+draft must not change under it.
+
+```sql
+BEGIN;
+DELETE FROM builder.collection_publications
+WHERE collection_id = '<id>' AND status IN ('prepared', 'signing', 'submitted');
+UPDATE builder.collections SET publication_pending = false WHERE id = '<id>';
+COMMIT;
+```
+
+With the contract there, `publish` then gives the items their on-chain ids;
+`/create` calls it. Without one, the collection is a draft again.
+
+Once the table holds no row in flight and every older process has stopped, a
+later change can drop it with that read and `publication_pending`.
+
 ### Retired item history replay
 
 The node proves no item URN unused: a third-party item URN is decided by the
@@ -4260,21 +4312,19 @@ The builder's own rows: a `builder.collections` row is a creator's draft.
 
 - `eth_address` is its owner: the signed-fetch signer at creation, which
   every write checks again.
-- A standard collection is published through
-  `builder.collection_publications`, whose verified finish writes its
-  contract address and collections-v2 urn, or it arrives with the contract
-  address computed before its deployment. A deployment the client sent
-  itself is recorded by `POST /v1/collections/{id}/publish`: once the copy,
-  or else the Polygon RPC, holds the contract at that address, each item
-  gets the on-chain id of its place in creation order, and the collection
-  reads as published from then on.
+- A standard collection holds the contract address computed before its
+  deployment. The client deploys it, and `POST
+  /v1/collections/{id}/publish` records it: once the copy, or else the
+  Polygon RPC, holds the contract at that address, each item gets the
+  on-chain id of its place in creation order, and the collection reads as
+  published from then on.
 - A third-party collection carries its provider urn from the draft on
   (`third_party_id` is the urn without its last segment). It is published
   once an item of it has an item curation: `POST
   /v1/collections/{id}/publish` submits the items a provider manager names,
   with its slot cheque ("Builder curations workload").
-- `publication_pending` freezes the draft and its items while the standard
-  publication row is in flight.
+- `publication_pending` freezes the draft and its items. Only an attempt left
+  by an earlier release holds it ("Retired builder publication attempts").
 
 The curation console's under-review listing reads the catalogue and the
 collections index's curations and adds no table ("Builder curation queue
@@ -4293,8 +4343,8 @@ mirror runs (`MARKETPLACE_MIRRORS_ENABLED=true` with
 `MATIC_COLLECTIONS_SUBGRAPH_URL`; `MARKETPLACE_MIRROR_INTERVAL_SECS` sets its
 period), on this node or on one sharing its database. While the serving
 source cannot answer, every builder route that reads published or approved
-state answers 503: the collection read, the draft listings and searches,
-every draft write and the publication preparations. Nodes under the `island`
+state answers 503: the collection read, the draft listings and searches and
+every draft write. Nodes under the `island`
 and `journey` postures, and the `offline` development profile, have neither
 source, so those routes answer 503 there. The builder logs the condition once
 each time it changes, naming the source that serves the catalogue and, for
@@ -4314,8 +4364,8 @@ Invariants:
 - A decision needs more than a read. Under the mirror: a last complete pass
   older than 30 minutes (`chain_state::STALE_AFTER`, twice the collections
   mirror's default period) still serves listings and bodies, but every
-  decision that grants access or allows a write answers 503, and so does the
-  standard publication's preparation, which refuses a published collection.
+  decision that grants access or allows a write answers 503, and so does a
+  publication's fee, which refuses a published collection.
   Under the index: the same ages, because `STALE_AFTER` is the rule's
   `READY_WINDOW`; a publication older than that still describes but decides
   nothing, and a decision also refuses while the walk has read catalogue
@@ -4351,8 +4401,8 @@ Invariants:
   `builder.collection_publications` row; an item of the collection
   with a `blockchain_item_id`; an item of the collection with an item
   curation (`builder.item_curations`). The node's own records close the window
-  between a deployment and the catalogue's next write. `publication_pending` stays
-  a stored state of the node's flow, not a published flag.
+  between a deployment and the catalogue's next write. `publication_pending` is
+  the state of an attempt, not a published flag.
 - `builder.collections.contract_address` is stored lowercase
   (`collections_contract_address_lowercase_check`; step
   `0095_builder_collection_contract_lowercase` sets it on an applied
@@ -4360,11 +4410,10 @@ Invariants:
   joins on.
 - Approved is the catalogue's `is_approved` for a standard collection. A
   third-party collection, which has no contract, is never approved.
-- A published collection begins no publication and takes no draft write.
-  The standard publication refuses it when it prepares and when it begins
-  (`chain_state::published`, after the collection row is locked); every draft
-  write refuses it after the same lock. A collection may hold its contract
-  address before deployment.
+- A published collection takes no draft write and has no publication fee.
+  Every draft write refuses it after the collection row is locked, and the
+  fee when it is priced (`chain_state::published`). A collection may hold its
+  contract address before deployment.
 - Addresses: the catalogue stores contract, creator and owner lowercase and the
   role lists as the subgraph sends them; the builder compares
   `lower(contract_address)` and lowercases the role lists it returns.
@@ -4715,15 +4764,10 @@ Invariants:
   collector keeps a blob while `builder.uploaded_contents.hash` names it; a
   name in `builder.item_contents.hash` keeps nothing, so once the last record
   goes the collector may take the bytes.
-- A publication takes only uploaded files. The publication snapshot
-  (`SNAPSHOT_QUERY` in `services/catalyst/builder/src/publication.rs`) marks
-  an item `missing_content` when it names a hash with no upload record by the
-  wallet that wrote that name (`item_contents.named_by`), or when the `video`
-  the item names has no video record by the wallet that named it
-  (`items.video_named_by`), and both the standard publication and the
-  third-party publish refuse such an item before they write; the third-party
-  publish reads both rules for itself (tests
-  `a_standard_publication_takes_only_files_each_names_writer_uploaded` and
+- A third-party publish takes only uploaded files. Before it writes, it
+  refuses an item that names a hash with no upload record by the wallet that
+  wrote that name (`item_contents.named_by`), or a `video` with no video
+  record by the wallet that named it (`items.video_named_by`) (test
   `every_refusal_answers_before_anything_is_written`).
 
 Upgrade: step `0084_builder_item_contents_order` adds `item_contents.position`

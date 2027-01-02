@@ -9,8 +9,8 @@
 //! name, symbol, token metadata base, creator and items) is the one a
 //! collection row of the signer's holds; [`access::publisher`] grants the
 //! signer its publication; and the collection is neither published,
-//! deployed nor being published by the node. Its owner's lock does not refuse
-//! it: a first transaction may have reverted.
+//! deployed nor held by a publication attempt. Its owner's lock does not
+//! refuse it: a first transaction may have reverted.
 //!
 //! The fee is what the collection manager charges: each item's rarity price
 //! in USD ([`crate::rarities`]), summed and rounded up to a cent, and the
@@ -21,7 +21,7 @@
 //! the fee.
 
 use alloy_primitives::{Address, U256};
-use alloy_sol_types::SolCall;
+use alloy_sol_types::{SolCall, sol};
 use uuid::Uuid;
 
 use crate::SharedState;
@@ -30,9 +30,12 @@ use crate::chain_state;
 use crate::collections::contract::{self, InitializeItem, initializeCall};
 use crate::collections::lifecycle::deployed;
 use crate::http::{ApiError, Subject};
-use crate::publication::{MAX_ITEMS, refuse_before_snapshot};
-use crate::publication_chain::createCollectionCall;
 use crate::shared::signed_fetch::Signer;
+
+sol! {
+    struct ContractItem { string rarity; uint256 price; address beneficiary; string metadata; }
+    function createCollection(address forwarder, address factory, bytes32 salt, string name, string symbol, string baseURI, address creator, ContractItem[] items);
+}
 
 /// A collection's publication and its fee.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +52,9 @@ pub struct PublicationFee {
 
 const WEI_PER_USD_CENT: u64 = 10_000_000_000_000_000;
 
+/// The most items a standard publication takes.
+pub(crate) const MAX_ITEMS: usize = 50;
+
 /// The chain's own prices add up past what a fee can carry: the node, not
 /// the caller, cannot tell the fee.
 fn out_of_range() -> ApiError {
@@ -57,6 +63,41 @@ fn out_of_range() -> ApiError {
 
 fn not_a_publication() -> ApiError {
     ApiError::bad_request("The call is not a publication of a collection on this node's chain")
+}
+
+fn outside_item_range() -> ApiError {
+    ApiError::bad_request("Publish a collection containing 1 to 50 items")
+}
+
+fn already_published() -> ApiError {
+    ApiError::bad_request("Collection has already been published")
+}
+
+/// Refuses an absent collection of `signer`'s, a published one, and one
+/// holding no item or more than [`MAX_ITEMS`].
+async fn refuse_unpublishable(
+    conn: &mut sqlx::PgConnection,
+    view: &chain_state::DecisionView,
+    id: Uuid,
+    signer: &str,
+) -> Result<(), ApiError> {
+    let items: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM (SELECT 1 FROM builder.items WHERE collection_id = c.id LIMIT $3) i) \
+         FROM builder.collections c WHERE c.id = $1 AND c.eth_address = $2",
+    )
+    .bind(id)
+    .bind(signer)
+    .bind(crate::shared::casts::len_i64(MAX_ITEMS) + 1)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Collection not found"))?;
+    if chain_state::published(conn, view, id).await? {
+        return Err(already_published());
+    }
+    if !(1..=crate::shared::casts::len_i64(MAX_ITEMS)).contains(&items) {
+        return Err(outside_item_range());
+    }
+    Ok(())
 }
 
 /// The publication `data` (the `createCollection` arguments, no selector)
@@ -83,9 +124,7 @@ pub async fn for_call(
         ));
     }
     if !(1..=MAX_ITEMS).contains(&call.items.len()) {
-        return Err(ApiError::bad_request(
-            "Publish a collection containing 1 to 50 items",
-        ));
+        return Err(outside_item_range());
     }
     let initialize = initializeCall {
         name: call.name.clone(),
@@ -118,9 +157,7 @@ pub async fn for_call(
     let publisher = access::publisher(state, signer, id).await?;
     let manage = access::manage_collection(state, signer, &id.to_string()).await?;
     if deployed(state, &contract).await? {
-        return Err(ApiError::bad_request(
-            "Collection has already been published",
-        ));
+        return Err(already_published());
     }
     let mut conn = state.items.pool().acquire().await?;
     let view = chain_state::for_decision(
@@ -129,7 +166,7 @@ pub async fn for_call(
         state.settings.network.chain_id,
     )
     .await?;
-    refuse_before_snapshot(&mut conn, &view, publisher.id(), publisher.signer()).await?;
+    refuse_unpublishable(&mut conn, &view, publisher.id(), publisher.signer()).await?;
     let stored = access::confirm_collection_manage(&mut conn, &view, &manage).await?;
     drop(conn);
     if stored.pending {

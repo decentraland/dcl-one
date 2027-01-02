@@ -8,7 +8,7 @@ use crate::access::granted;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::drafts::CollectionDraft;
+use crate::items::ItemsComponent;
 use dcl_auth::{hash_bytes_v1, verify_hash};
 
 use super::support::{
@@ -352,13 +352,87 @@ async fn drafts_and_files_persist_with_owner_and_publication_guards() {
             .await
             .unwrap();
     assert_eq!(stored.as_deref(), Some(urn.as_str()));
-    let mut linked: CollectionDraft = serde_json::from_value(linked).unwrap();
-    linked.urn = Some("urn:decentraland:matic:collections-v2:forged".into());
-    assert!(linked.validate(linked_id).is_err());
-    linked.urn = Some(format!("{provider}:bad suffix"));
-    assert!(linked.validate(linked_id).is_err());
     off_chain(store.pool(), &contract).await;
     cleanup(&store, &[collection, linked_id], &[hash]).await;
+}
+
+#[tokio::test]
+async fn a_waiting_detach_rechecks_the_committed_publication_lock_and_an_upload_takes_none() {
+    let Some(store) = scratch_component().await else {
+        return;
+    };
+    let url = crate::db::scratch::url().await.unwrap();
+    let mut created = Vec::new();
+    let mut hashes = Vec::new();
+    for detach in [true, false] {
+        let (collection, item_id) = (Uuid::new_v4(), Uuid::new_v4());
+        save_collection(
+            &store,
+            OWNER,
+            json!({ "id": collection, "name": format!("Waiting {}", &collection.simple().to_string()[..8]) }),
+        )
+        .await
+        .unwrap();
+        let model = unique("waiting model");
+        let mut item = json!({ "id": item_id, "name": "Hat", "collection_id": collection,
+            "contents": contents_of(&[("model.glb", &model)]) });
+        save_item(&store, OWNER, &item).await.unwrap();
+        upload(&store, OWNER, item_id, &[&model]).await.unwrap();
+        created.push(collection);
+        hashes.push(hash_bytes_v1(&model));
+        let original = read_item(&store, item_id).await.unwrap();
+        let writer_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        let writer_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&writer_pool)
+            .await
+            .unwrap();
+        let mut blocker = store.pool().begin().await.unwrap();
+        sqlx::query("SELECT id FROM builder.collections WHERE id=$1 FOR UPDATE")
+            .bind(collection)
+            .fetch_all(&mut *blocker)
+            .await
+            .unwrap();
+        sqlx::query("SELECT id FROM builder.items WHERE id=$1 FOR UPDATE")
+            .bind(item_id)
+            .fetch_all(&mut *blocker)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE builder.collections SET publication_pending=true WHERE id=$1")
+            .bind(collection)
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let writer = ItemsComponent::new(writer_pool.clone(), store.blobs.clone());
+        let attempt = tokio::spawn(async move {
+            if detach {
+                item["collection_id"] = json!(null);
+                save_item(&writer, OWNER, &item).await.map(|_| ())
+            } else {
+                upload(&writer, OWNER, item_id, &[&model]).await
+            }
+        });
+        assert!(
+            crate::shared::test_wait::until(async || {
+                sqlx::query_scalar("SELECT COALESCE(wait_event_type='Lock',false) FROM pg_stat_activity WHERE pid=$1")
+                    .bind(writer_pid).fetch_one(store.pool()).await.unwrap()
+            })
+            .await,
+            "writer must actually wait on the publication transaction"
+        );
+        blocker.commit().await.unwrap();
+        assert_eq!(
+            attempt.await.unwrap().is_err(),
+            detach,
+            "a waiting detach meets the committed publication lock; an upload of a named file takes none"
+        );
+        assert_eq!(read_item(&store, item_id).await.unwrap(), original);
+        writer_pool.close().await;
+    }
+    cleanup(&store, &created, &hashes).await;
 }
 
 #[tokio::test]

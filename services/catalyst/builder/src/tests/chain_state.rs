@@ -525,7 +525,6 @@ async fn no_route_reads_or_writes_derived_state_while_the_copy_cannot_tell() {
     let decision_reads = [
         format!("/v1/collections/{collection}"),
         format!("/v1/collections/{collection}/items"),
-        format!("/v1/collections/{collection}/publication"),
     ];
     let owner = address(OWNER_KEY);
     let new_collection =

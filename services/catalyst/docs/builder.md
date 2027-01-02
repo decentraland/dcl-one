@@ -21,6 +21,10 @@ restore point, with `psql -X -f`, in this order:
 5. `schemas/releases/builder-linked-forum-retired.sql`
 6. `schemas/releases/builder-linked-publications-retired.sql`
 
+Before the release without the publication attempt's routes, and again once
+every older process has stopped, run the query of "Retired builder publication
+attempts": it must find no `prepared`, `signing` or `submitted` row.
+
 `DATABASE.md`, the "Retired builder" sections, gives each script's rollout.
 
 ## Network
@@ -30,7 +34,7 @@ role builder-server's `CHAIN_NAME` plays: `mainnet` (the default) is Polygon
 (chain 137, URN network `matic`), and `sepolia` is Amoy (chain 80002, URN
 network `amoy`). The chain decides the collection manager, factory and
 forwarder of a publication, the factory's proxy code hash a collection's
-address is computed with, the base URI of a publication the node prepares,
+address is computed with, the base URI a collection deploys with by default,
 the rarities oracle, the third-party registry that slot cheques are signed
 under, and the network of the collection and item URNs the builder answers
 and stores. Startup refuses any other `ETH_NETWORK`.
@@ -133,12 +137,12 @@ the curation queue from that copy and the collections index's curations.
 - `RPC_ENDPOINT_POLYGON`: the node's Polygon JSON-RPC, which the shop also
   uses; unset, it defaults to Decentraland's public RPC for `ETH_NETWORK`
   under the `mirror` posture or none. The builder uses it only when it is
-  `https` to a public host with the `finalized` block tag. It verifies
-  publication receipts, reads the rarities' prices and checks a
-  collection's contract before a save that changes its address, a delete
-  and a publish. Unset, or not `https` to a public host, the publication
-  and rarities routes answer 503, and so does every route whose contract
-  check can no longer tell; the node logs a warning and still starts.
+  `https` to a public host with the `finalized` block tag. It reads the
+  rarities' prices and checks a collection's contract before a save that
+  changes its address, a delete, a publish and a publication's fee. Unset, or
+  not `https` to a public host, the rarities routes answer 503, and so does
+  every route whose contract check can no longer tell; the node logs a
+  warning and still starts.
 - The third-party registry: the shop's registry index on every chain,
   `MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED` on, with a Polygon
   JSON-RPC for its walk, caught up and publishing. While the index is off,
@@ -381,7 +385,6 @@ step, or a bound of the review, validator or outside-service areas).
 | Entries of a collection's address lists | 1,000 | `collections::save::LIST_MAX` |
 | Bytes of a collection save's `data` | 1 MiB | `collections::save::DATA_MAX` |
 | Items one bulk item curation write names | 1,000 | `handlers::curation::MAX_BULK_ITEMS` |
-| Characters of a publication's `revision` | 128 | `handlers::publication::MAX_REVISION` |
 | Body of a newsletter subscription | 4 KiB | `handlers::newsletter::MAX_BODY` |
 | Characters of a subscription's `source` | 100 | `handlers::newsletter::MAX_SOURCE` |
 | Body of a validator claim or lease | 4 KiB | `handlers::validator::SMALL_BODY` |

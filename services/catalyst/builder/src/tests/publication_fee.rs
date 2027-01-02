@@ -14,8 +14,7 @@ use super::support::{
 };
 use crate::collections::contract::{self, InitializeItem, initializeCall};
 use crate::network::POLYGON;
-use crate::publication_chain::{ContractItem, createCollectionCall};
-use crate::publication_fee::for_call;
+use crate::publication_fee::{ContractItem, MAX_ITEMS, createCollectionCall, for_call};
 use crate::shared::signed_fetch::test_support::signer;
 
 const STRANGER_KEY: &str = "0x2222222222222222222222222222222222222222222222222222222222222222";
@@ -254,6 +253,56 @@ async fn a_call_that_is_not_the_drafts_own_publication_is_refused() {
     }
 }
 
+/// The call's own items are priced only while the stored draft holds 1 to
+/// [`MAX_ITEMS`] items.
+#[tokio::test]
+async fn a_draft_holding_no_item_or_more_than_a_publication_takes_is_refused() {
+    let Some(node) = node().await else { return };
+    let owner = address(OWNER_KEY);
+    let publication = Publication::of(&owner, &["common"]);
+    draft(&node, &publication).await;
+    let grow = async |by: usize| {
+        sqlx::query(
+            "INSERT INTO builder.items (id, collection_id, eth_address, name, type) \
+             SELECT gen_random_uuid(), $1, $2, 'More', 'wearable' FROM generate_series(1, $3::int)",
+        )
+        .bind(publication.id)
+        .bind(&owner)
+        .bind(i32::try_from(by).unwrap())
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    };
+    let outside = (
+        400,
+        "Publish a collection containing 1 to 50 items".to_string(),
+    );
+
+    grow(MAX_ITEMS - 1).await;
+    assert!(
+        for_call(&node.state, &signer(&owner), &publication.data())
+            .await
+            .is_ok(),
+        "fifty stored items"
+    );
+    grow(1).await;
+    assert_eq!(
+        refusal(&node, OWNER_KEY, &publication.data()).await,
+        outside,
+        "fifty-one stored items"
+    );
+    sqlx::query("DELETE FROM builder.items WHERE collection_id = $1")
+        .bind(publication.id)
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        refusal(&node, OWNER_KEY, &publication.data()).await,
+        outside,
+        "no stored item"
+    );
+}
+
 #[tokio::test]
 async fn only_the_drafts_creator_may_have_its_publication_priced() {
     let Some(node) = node().await else { return };
@@ -331,7 +380,7 @@ async fn a_published_or_deployed_collection_is_refused_and_a_locked_one_is_not()
 }
 
 #[tokio::test]
-async fn a_collection_the_node_is_publishing_or_a_linked_one_is_refused() {
+async fn a_collection_with_an_open_attempt_or_a_linked_one_is_refused() {
     let Some(node) = node().await else { return };
     let owner = address(OWNER_KEY);
 
@@ -348,7 +397,7 @@ async fn a_collection_the_node_is_publishing_or_a_linked_one_is_refused() {
             423,
             "The collection is locked. It can't be published.".to_string()
         ),
-        "the node is already publishing it"
+        "an attempt of an earlier release holds it"
     );
 
     let linked = Publication::of(&owner, &["common"]);

@@ -1,9 +1,9 @@
 //! Builder: the pre-publish draft store behind `builder-api.decentraland.org`:
 //! item and collection drafts, their listings and the committee's
 //! collection listing, uploaded item files and videos, the committee's item
-//! curation, standard collection publication (Polygon factory parameters
-//! prepared here, signed and submitted by the client, the receipt verified
-//! here), third-party publication (the items a provider manager submits for
+//! curation, standard collection publication (deployed by the client,
+//! recorded here once the chain holds it, [`collections::lifecycle`]),
+//! third-party publication (the items a provider manager submits for
 //! curation with its signed slot cheque, [`cheques`]), the wearable
 //! validator's review requests, which it pulls ([`validator`]), the review
 //! flow creators, curators and the validator share ([`review`]), the small
@@ -12,9 +12,9 @@
 //! asset packs or scene files. Schema `builder` (`schemas/50_create.sql`).
 //!
 //! What it reuses: the ONE pool; the ONE `http::Outbound` client for the
-//! Polygon RPC, which verifies publication receipts, reads the rarities and
-//! their prices ([`rarities`]) and tells whether a collection's address holds
-//! its contract ([`collections::deployment`]); the ONE blob store
+//! Polygon RPC, which reads the rarities and their prices ([`rarities`]) and
+//! tells whether a collection's address holds its contract
+//! ([`collections::deployment`]); the ONE blob store
 //! (`storage`) for uploaded item files, by hash (an item's video streams
 //! there, [`items::video`]), which it serves itself (who may read a file is
 //! [`access::read_file`], also for a [`preview_grant`]); signed fetch
@@ -39,13 +39,11 @@
 //! tell), and the store functions take the grant it returns. The committee is
 //! [`committee`]'s read of the shop's published committee index.
 //! The curation routes need the admin bearer (`CATALYRST_BUILDER_ADMIN_TOKEN`,
-//! constant-time, fails closed) or a `BUILDER_ADMIN_ADDRESSES` signer. Chain
-//! writes are prepared here and signed and submitted by the client, the
-//! receipt verified over the Polygon RPC; a slot cheque is verified only;
+//! constant-time, fails closed) or a `BUILDER_ADMIN_ADDRESSES` signer. The
+//! client signs and submits every chain write; a slot cheque is verified only;
 //! the node never holds a signing key. The signed-fetch window is the shared
 //! verifier's 60 seconds, and the builder uses `RPC_ENDPOINT_POLYGON` only
-//! when it is https to a public host, so a plaintext verifier can't be fed a
-//! fake receipt.
+//! when it is https to a public host.
 //!
 //! Mount: `serve` merges [`root_router`] at the root (the
 //! `builder-api.` host's paths) and nests [`router`] under `/builder-api`
@@ -77,10 +75,7 @@ pub mod network;
 pub mod newsletter;
 pub mod onchain;
 pub mod preview_grant;
-pub mod publication;
-pub mod publication_chain;
 pub mod publication_fee;
-pub mod publication_store;
 pub mod rarities;
 pub mod review;
 pub mod terms;
@@ -175,10 +170,10 @@ pub struct RawSettings {
     pub public_url: Option<String>,
     /// `CREATE_WRITES_ENABLED` (false).
     pub writes_enabled: bool,
-    /// `RPC_ENDPOINT_POLYGON`: the Polygon JSON-RPC that verifies
-    /// publication receipts and reads the rarities and their prices
-    /// ([`rarities`]), kept only when https to a public host; unset or
-    /// dropped refuses begin/claim/verify and the rarities routes with 503.
+    /// `RPC_ENDPOINT_POLYGON`: the Polygon JSON-RPC that reads the rarities
+    /// and their prices ([`rarities`]) and a collection's contract
+    /// ([`collections::deployment`]), kept only when https to a public host;
+    /// unset or dropped answers 503 to what needs it.
     pub polygon_rpc_url: Option<String>,
     /// `BUILDER_ADMIN_ADDRESSES`: comma-separated admin wallets.
     pub admin_addresses: String,
@@ -355,7 +350,7 @@ impl Settings {
                 .is_ok_and(|u| u.scheme() == "https" && dcl_http::is_safe_http_url(url));
             if !trusted {
                 tracing::warn!(
-                    "RPC_ENDPOINT_POLYGON is not https to a public host; the builder's publication, rarities and contract checks answer 503"
+                    "RPC_ENDPOINT_POLYGON is not https to a public host; the builder's rarities and contract checks answer 503"
                 );
             }
             trusted
@@ -683,18 +678,6 @@ fn api_routes() -> Router<SharedState> {
             "/v1/items/{id}/videos",
             post(handlers::drafts::post_item_videos)
                 .layer(DefaultBodyLimit::max(items::video::BODY_LIMIT)),
-        )
-        .route(
-            "/v1/collections/{id}/publication",
-            get(handlers::drafts::get_publication)
-                .post(handlers::publication::begin)
-                .put(handlers::publication::transaction)
-                .delete(handlers::publication::cancel)
-                .patch(handlers::publication::claim),
-        )
-        .route(
-            "/v1/collections/{id}/publication/status",
-            get(handlers::publication::status),
         )
         .route(
             "/v1/drafts/collections",

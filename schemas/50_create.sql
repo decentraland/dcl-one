@@ -174,9 +174,9 @@ CREATE TABLE builder.items (
 
 -- The collection's items in creation order: GET /v1/collections/{id}/items
 -- (collection_id = $1 [AND name ILIKE] ORDER BY created_at LIMIT/OFFSET with
--- count(*) OVER ()), the publication snapshot (ORDER BY created_at, id), the
--- item_count per listed collection, the curation PATCH (collection_id = $1
--- AND id = ANY($2)) and the `FOR UPDATE` sweep before a publication begins.
+-- count(*) OVER ()), the on-chain ids `publish` gives (ORDER BY created_at, id),
+-- the item_count per listed collection and the curation PATCH
+-- (collection_id = $1 AND id = ANY($2)).
 CREATE INDEX items_collection_created_idx ON builder.items (collection_id, created_at, id);
 
 -- "My item drafts" (GET /v1/items: eth_address = $1 AND NOT is_published
@@ -226,11 +226,12 @@ CREATE INDEX item_contents_hash_named_by_idx ON builder.item_contents (hash, nam
 
 -- ── publication ────────────────────────────────────────────────────────────
 
+-- Attempts of earlier releases: no route begins or ends one any more, and the
+-- one read left is chain_state's, for a published row.
 -- One standard publication attempt per collection: the reviewed Polygon
 -- factory parameters (`preparation`, keyed by its content `revision`), the
 -- wallet-signing claim, the submitted transaction and the verified outcome.
--- prepared -> signing -> submitted -> published | reverted; a reverted row is
--- replaced in place by the next begin, a cancel deletes an unsubmitted row.
+-- prepared -> signing -> submitted -> published | reverted.
 -- The two CHECKs are the state machine: a transaction hash exists from
 -- `submitted` on, a contract address only when `published`. v2 never holds a
 -- signing key: the client signs; this row records what it submitted.

@@ -3,15 +3,12 @@
 //! `CREATE_WRITES_ENABLED=true` and a complete, fresh pass of the Polygon
 //! collections copy (`MARKETPLACE_MIRRORS_ENABLED=true` with
 //! `MATIC_COLLECTIONS_SUBGRAPH_URL`): the builder answers 503 without it.
-//! The node runs with no Polygon RPC the builder accepts (an `island` node,
-//! or an `RPC_ENDPOINT_POLYGON` that is not https to a public host). A random wallet saves a collection and the old publication vector's item
+//! A random wallet saves a collection and a wearable
 //! over signed fetch, uploads its model and thumbnail (served back to it, and
 //! only to it, from the ONE blob store), reads its drafts, a curator approves the item (the
-//! operator bearer and the `BUILDER_ADMIN_ADDRESSES` wallet), the curation route lists its
+//! operator bearer and the `BUILDER_ADMIN_ADDRESSES` wallet) and the curation route lists its
 //! committee — its queue only where the node's collections index serves that catalogue, `null`
-//! while the mirror above serves it — and the prepared publication matches the vector byte for byte
-//! (`1:w:Hat:A blue hat:hat:BaseFemale,BaseMale`, `DCL-MYCLLCTN`, chain
-//! 137, the salt keccak256 of the id).
+//! while the mirror above serves it.
 //! Camera reel: the wallet uploads a photo with its metadata, lists it as
 //! owner (private) and as anyone (after the visibility flip), fetches the
 //! bytes and the thumbnail, a stranger is refused, the moderator rejects a
@@ -26,7 +23,6 @@
 //! `BUILDER_ADMIN_ADDRESSES` wallet).
 
 use alloy::signers::{Signer, local::PrivateKeySigner};
-use alloy_primitives::keccak256;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -598,70 +594,6 @@ async fn the_creator_plane_end_to_end_against_a_running_node() {
          Polygon catalogue or null while the mirror above serves it: {}",
         curation.body
     );
-
-    let prepared = node
-        .signed(&owner, "get", &format!("{c_path}/publication"), None)
-        .await;
-    assert_eq!(prepared.status, 200, "{}", prepared.body);
-    let p = &prepared.body["data"];
-    assert_eq!(
-        p["items"][0]["metadata"],
-        "1:w:Hat:A blue hat:hat:BaseFemale,BaseMale"
-    );
-    assert_eq!(p["items"][0]["price"], "1000000000000000001");
-    assert_eq!(p["items"][0]["rarity"], "rare");
-    assert_eq!(
-        p["items"][0]["beneficiary"]
-            .as_str()
-            .map(str::to_lowercase)
-            .as_deref(),
-        Some(owner.address().as_str())
-    );
-    assert_eq!(p["symbol"], "DCL-MYCLLCTN");
-    assert_eq!(p["chain_id"], 137);
-    assert_eq!(p["manager"], "0x9d32aac179153a991e832550d9f96441ea27763a");
-    assert_eq!(p["factory"], "0x3195e88ae10704b359764cb38e429d24f1c2f781");
-    assert_eq!(p["forwarder"], "0xbf6755a83c0dcdbb2933a96ea778e00b717d7004");
-    assert_eq!(
-        p["base_uri"],
-        "https://peer.decentraland.org/lambdas/collections/standard/erc721/"
-    );
-    assert_eq!(
-        p["salt"],
-        format!("{:#x}", keccak256(collection.to_string()))
-    );
-    assert_eq!(
-        p["creator"].as_str().map(str::to_lowercase).as_deref(),
-        Some(owner.address().as_str())
-    );
-    assert!(
-        p["revision"].as_str().unwrap().starts_with("bafkrei"),
-        "the revision is the CIDv1 of the snapshot"
-    );
-    assert_eq!(
-        node.signed(&stranger, "get", &format!("{c_path}/publication"), None)
-            .await
-            .status,
-        404,
-        "another wallet has no such collection"
-    );
-    let begun = node
-        .signed_json(
-            &owner,
-            "post",
-            &format!("{c_path}/publication"),
-            json!({ "revision": p["revision"] }),
-        )
-        .await;
-    assert_eq!(
-        begun.status, 503,
-        "no Polygon RPC for the builder: the chain half answers 503 ({})",
-        begun.body
-    );
-    let status = node
-        .signed(&owner, "get", &format!("{c_path}/publication/status"), None)
-        .await;
-    assert_eq!(status.status, 200, "{}", status.body);
 
     let place = Uuid::new_v4().to_string();
     let shot = png(1280, 720, 3);
