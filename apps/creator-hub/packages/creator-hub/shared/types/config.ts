@@ -100,6 +100,16 @@ export function dropExperimentalSetting(settings: Partial<AppSettings> | undefin
   }
 }
 
+/**
+ * Turns the dcl.dev environment setting off, in place. Production releases offer no switch for it,
+ * so a setting saved by a release that did, or by a development build, could not be turned off.
+ */
+export function dropDclOneEnvSetting(settings: Partial<AppSettings> | undefined): void {
+  if (settings) {
+    delete settings.useDclOneEnv;
+  }
+}
+
 /** Removes the retired "Compress Assets" keys that stored configs still carry, in place. */
 export function dropCompressAssetsSettings(settings: Partial<AppSettings> | undefined): void {
   if (!settings) return;

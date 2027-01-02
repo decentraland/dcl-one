@@ -31,6 +31,7 @@ function renderTab(settings: Partial<AppSettings>) {
 }
 
 const RESTART = 'modal.app_settings.fields.dcl_one_env.restart';
+const RESTART_NOTE = 'modal.app_settings.fields.dcl_one_env.restart_note';
 const RESTART_PENDING = 'modal.app_settings.fields.dcl_one_env.restart_pending';
 const ARGUMENT_IN_USE = 'modal.app_settings.fields.dcl_one_env.argument_in_use';
 
@@ -56,9 +57,27 @@ describe('ExperimentalTab dcl.dev setting', () => {
     });
   });
 
-  describe('when the saved setting differs from the environment the app runs', () => {
-    it('should offer a restart that relaunches the app', () => {
+  describe('when the build is a production release', () => {
+    afterEach(() => {
+      buildMode.IS_NON_PRODUCTION_BUILD = true;
+    });
+
+    it('should show neither the setting nor its restart, even when it was saved as on', () => {
+      buildMode.IS_NON_PRODUCTION_BUILD = false;
       renderTab({ useDclOneEnv: true });
+
+      expect(
+        screen.queryByRole('switch', { name: 'modal.app_settings.fields.dcl_one_env.toggle' }),
+      ).toBeNull();
+      expect(screen.queryByText(RESTART_PENDING)).toBeNull();
+    });
+  });
+
+  describe('when the saved setting differs from the environment the app runs', () => {
+    it('should warn that the change is not applied yet and relaunch the app on request', () => {
+      renderTab({ useDclOneEnv: true });
+
+      expect(screen.getByRole('alert').textContent).toContain(RESTART_PENDING);
 
       fireEvent.click(screen.getByRole('button', { name: RESTART }));
 
@@ -67,10 +86,12 @@ describe('ExperimentalTab dcl.dev setting', () => {
   });
 
   describe('when the saved setting matches the environment the app runs', () => {
-    it('should not offer a restart', () => {
+    it('should say a change needs a restart, without offering one yet', () => {
       renderTab({ useDclOneEnv: false });
 
+      expect(screen.getByRole('note').textContent).toBe(RESTART_NOTE);
       expect(screen.queryByText(RESTART_PENDING)).toBeNull();
+      expect(screen.queryByRole('button', { name: RESTART })).toBeNull();
     });
   });
 

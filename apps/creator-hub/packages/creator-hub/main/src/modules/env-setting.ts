@@ -5,7 +5,8 @@ import { getConfig } from './config';
 import { getEnvOverride, setEnvOverride } from './electron';
 
 /**
- * Applies the "Use dcl.dev" setting as the environment override. Runs once at startup, before
+ * Applies the dcl.dev setting (`useDclOneEnv`) as the environment override. A production release
+ * never finds it on: `getConfigStorage` removes it there. Runs once at startup, before
  * the launch arguments are handled: an `--env` argument then replaces it, and a cold-start
  * deeplink, which can open the first window, finds the environment already set.
  */

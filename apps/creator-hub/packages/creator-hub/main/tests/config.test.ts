@@ -4,13 +4,19 @@ import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 import type { Config, EditorConfig } from '/shared/types/config';
+import { Env } from '/shared/types/env';
 
 vi.mock('electron-log/main', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+const setEnvOverride = vi.hoisted(() => vi.fn());
 const paths = vi.hoisted(() => ({ userData: '/user/data' }));
 vi.mock('../src/modules/electron', () => ({
   getUserDataPath: vi.fn(() => paths.userData),
   getHome: vi.fn(() => '/home/me'),
+  getEnvOverride: vi.fn(() => null),
+  setEnvOverride,
 }));
+const buildMode = vi.hoisted(() => ({ IS_NON_PRODUCTION_BUILD: true }));
+vi.mock('/shared/build-mode', () => buildMode);
 vi.mock('../src/modules/migrations', () => ({ waitForMigrations: vi.fn(async () => undefined) }));
 
 let storedConfig: Partial<Config>;
@@ -72,6 +78,57 @@ describe('getConfig', () => {
       await second.getConfig();
 
       expect(storage.setAll).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('when the dcl.dev setting was left on', () => {
+  const start = async () => {
+    const { getConfig } = await import('../src/modules/config');
+    const { applyEnvSetting } = await import('../src/modules/env-setting');
+    await applyEnvSetting();
+    return (await getConfig()).settings;
+  };
+
+  beforeEach(async () => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    const { getDefaultConfig } = await import('../src/modules/config');
+    storedConfig = getDefaultConfig();
+    storedConfig.settings!.useDclOneEnv = true;
+    storedConfig.settings!.experimentalTerrain = true;
+  });
+
+  afterEach(() => {
+    buildMode.IS_NON_PRODUCTION_BUILD = true;
+  });
+
+  describe('and a production release starts', () => {
+    beforeEach(() => {
+      buildMode.IS_NON_PRODUCTION_BUILD = false;
+    });
+
+    it('should run against production from that first start', async () => {
+      await start();
+
+      expect(setEnvOverride).not.toHaveBeenCalled();
+    });
+
+    it('should save the setting as off and keep the other settings', async () => {
+      const settings = await start();
+
+      expect(settings.useDclOneEnv).toBeUndefined();
+      expect(storedConfig.settings!.useDclOneEnv).toBeUndefined();
+      expect(storedConfig.settings!.experimentalTerrain).toBe(true);
+    });
+  });
+
+  describe('and a development or pull request build starts', () => {
+    it('should keep the setting and run against dcl.dev', async () => {
+      const settings = await start();
+
+      expect(settings.useDclOneEnv).toBe(true);
+      expect(setEnvOverride).toHaveBeenCalledWith(Env.DCL_ONE, 'setting');
     });
   });
 });

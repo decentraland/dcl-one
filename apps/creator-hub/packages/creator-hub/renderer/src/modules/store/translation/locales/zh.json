@@ -744,9 +744,11 @@
           "label": "实验性功能"
         },
         "dcl_one_env": {
-          "toggle": "使用 dcl.dev",
-          "help": "让 Creator Hub 连接 dcl.dev 而不是正式环境：登录、你的 NAME、发布到 LAND 和 Worlds 以及 Jump in 都使用 dcl.dev。重启后生效。启动时的 --env 选项优先。",
-          "restart_pending": "重启 Creator Hub 以应用此更改。",
+          "toggle": "在 dcl.dev（而非正式环境）登录和发布",
+          "help": "让 Creator Hub 连接 dcl.dev 而不是正式环境：登录、你的 NAME、发布到 LAND 和 Worlds 以及 Jump in 都使用 dcl.dev。启动时的 --env 选项优先。仅限开发版本。",
+          "restart_note": "更改此项后，需关闭并重新打开 Creator Hub 才会生效。",
+          "restart_pending_title": "需要重启",
+          "restart_pending": "此更改尚未生效。在重启之前，Creator Hub 仍会在原来的环境中登录和发布。",
           "restart": "立即重启",
           "argument_in_use": "本次会话的环境由启动时的 --env 选项决定，因此此开关会在 Creator Hub 不带该选项启动后生效。"
         },
@@ -767,8 +769,8 @@
           "help": "在场景编辑器工具栏中添加“方块”按钮，可绘制方块、坡道和楼梯，并通过拉动各个面来调整形状。方块会保存为普通模型，因此在所有 Decentraland 客户端中都能显示。更改此设置时，已打开的场景会重新加载。"
         },
         "dcl_dev_play": {
-          "toggle": "网页预览使用 dcl.dev/play",
-          "help": "在 dcl.dev/play 中打开网页（Bevy）预览，而不是 decentraland.org 上的旧版本。下次点击“运行”时生效。如果浏览器请求访问设备上的应用，请允许，以便加载场景。仅限开发版本。"
+          "toggle": "在 dcl.dev 客户端中打开网页预览",
+          "help": "在 dcl.dev/play 中打开网页（Bevy）预览，而不是 decentraland.org 上的旧版本。这不会改变登录和发布的环境。下次点击“运行”时生效。如果浏览器请求访问设备上的应用，请允许，以便加载场景。仅限开发版本。"
         },
         "ai_assistant": {
           "label": "启用 AI 助手",

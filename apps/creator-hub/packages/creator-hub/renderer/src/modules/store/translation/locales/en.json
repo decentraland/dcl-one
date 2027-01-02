@@ -744,9 +744,11 @@
           "label": "Experimental features"
         },
         "dcl_one_env": {
-          "toggle": "Use dcl.dev",
-          "help": "Run Creator Hub against dcl.dev instead of production: sign-in, your NAMEs, publishing to LAND and Worlds, and Jump in all use dcl.dev. Takes effect after a restart. An --env launch option overrides it.",
-          "restart_pending": "Restart Creator Hub to apply this change.",
+          "toggle": "Sign in and publish on dcl.dev, not production",
+          "help": "Run Creator Hub against dcl.dev instead of production: sign-in, your NAMEs, publishing to LAND and Worlds, and Jump in all use dcl.dev. An --env launch option overrides it. Development builds only.",
+          "restart_note": "Changing this has no effect until you close Creator Hub and open it again.",
+          "restart_pending_title": "Restart needed",
+          "restart_pending": "This change isn't applied yet. Until Creator Hub restarts, it keeps signing in and publishing where it did before.",
           "restart": "Restart now",
           "argument_in_use": "An --env launch option sets the environment for this session, so this switch applies once Creator Hub starts without it."
         },
@@ -767,8 +769,8 @@
           "help": "Adds a Blocks button to the scene editor toolbar, to draw boxes, ramps and stairs and shape them by pulling their faces. The blocks are saved as ordinary models, so they show in every Decentraland client. Open scenes reload when you change this."
         },
         "dcl_dev_play": {
-          "toggle": "Use dcl.dev/play for the web preview",
-          "help": "Open the Web (Bevy) preview in dcl.dev/play instead of the older version on decentraland.org. Applies the next time you press Play. If the browser asks to access apps on your device, allow it so the scene can load. Development builds only."
+          "toggle": "Open web previews in the dcl.dev client",
+          "help": "Open the Web (Bevy) preview in dcl.dev/play instead of the older version on decentraland.org. It doesn't change where you sign in or publish. Applies the next time you press Play. If the browser asks to access apps on your device, allow it so the scene can load. Development builds only."
         },
         "ai_assistant": {
           "label": "Enable AI Assistant",
