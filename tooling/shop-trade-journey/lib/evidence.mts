@@ -9,10 +9,13 @@ import { submissions, type Actor } from "./actor.mts";
 import { cancelledLocal, duplicatePurchase } from "./listing-states.mts";
 import { onlyAt, type Asked } from "./asked.mts";
 import { acts, coins, duration, maskAddresses, plainError, renderReport, spendOf, testnetOf, totalGas, type RunRecord, type StepRecord, type Tx } from "./report.mts";
+import { onPresses, placeOf, type Box } from "./presses.mts";
 import type { Wanted } from "./wallet.mts";
 
 const SHOT_TIMEOUT_MS = 30_000;
 const SETTLE_MS = 3_000;
+/** A press waits for its picture no longer than this. */
+const PRESS_SHOT_MS = 3_000;
 /** How many times a page may ask once more while its last request is being answered, before it counts as one that won't stop. */
 const MOST_ROUNDS = 10;
 /** What a page takes to say that it waits for the wallet. */
@@ -180,7 +183,8 @@ export type StepTools = {
   /** Polls `probe` until it answers, and records how long that took. */
   wait<T>(what: string, probe: () => Promise<T | undefined>, timeoutMs: number): Promise<T>;
   /** The acting window as it is now. At the step's end, both are pictured. */
-  shot(caption: string, settle?: boolean): Promise<void>;
+  /** `wrong`: what shouldn't be there, brought into view and marked. */
+  shot(caption: string, settle?: boolean, wrong?: Locator): Promise<void>;
   /** The acting window, if its dialog moved to another screen: called while a dialog is followed. `awaited`: what the
    * step waits for, which it pictures itself. */
   screen(awaited?: Locator): Promise<void>;
@@ -400,7 +404,7 @@ export class Evidence {
   }
 
   /** `settle`: a page that has just moved on gets a moment to draw what it loads, and no more than that. */
-  async #capture(record: StepRecord, actors: Actor[], caption?: string, settle = true): Promise<void> {
+  async #capture(record: StepRecord, actors: Actor[], caption?: string, settle = true, mark: { press?: Box; wrong?: Box } = {}): Promise<void> {
     if (settle) await Promise.all(actors.map((a) => a.page.waitForLoadState("networkidle", { timeout: SETTLE_MS }).catch(() => {})));
     const n = String(++this.#shots).padStart(2, "0");
     const shots = await Promise.all(
@@ -408,15 +412,19 @@ export class Evidence {
         const file = `${n}-${a.name}.png`;
         try {
           const may = async () => (await pictured.get(a.page)?.() ?? true) && (!this.run.emailGuard || await safeShopPage(a.page, this.run.site));
-          const picture = await may() && (await a.page.screenshot({ timeout: SHOT_TIMEOUT_MS }));
+          const allowed = await may();
+          // A press leaves no note: the picture at the step's end says it once.
+          if (!allowed && mark.press) return null;
+          const picture = allowed && (await a.page.screenshot({ timeout: mark.press ? PRESS_SHOT_MS : SHOT_TIMEOUT_MS }));
           // It may have moved on meanwhile, so nothing is written before this.
           if (!picture || !await may()) {
             record.notes.push(`No picture of ${a.name}'s window: it is at a page that shows a private address`);
             return null;
           }
           writeFileSync(join(this.dir, file), picture);
-          return { window: a.name, file, ...(caption ? { caption } : {}) };
+          return { window: a.name, file, ...(caption ? { caption } : {}), ...mark };
         } catch (e) {
+          if (mark.press) return null;
           record.notes.push(this.run.emailGuard ? "email-picture-unavailable" : `No picture of ${a.name}'s window: ${(e as Error).message.split("\n")[0]}`);
           return null;
         }
@@ -482,9 +490,12 @@ export class Evidence {
           record.waits.push({ what, ms: Date.now() - from });
         }
       },
-      shot: (caption, settle = true) =>
+      shot: (caption, settle = true, wrong) =>
         timed(async () => {
-          await this.#capture(record, acting, caption, settle);
+          const place = wrong && await placeOf(wrong.first(), 1_000).catch(() => undefined);
+          const at = acting.find((a) => a.page === wrong?.page());
+          if (place && at) await this.#capture(record, [at], caption, false, { wrong: place });
+          else await this.#capture(record, acting, caption, settle);
           await looked(acting);
         }),
       screen: (awaited) =>
@@ -513,6 +524,8 @@ export class Evidence {
       permission: () => void record.permissions++,
       permissions: () => record.permissions,
     };
+    // A run that measures the Shop's times presses without a picture first.
+    const unmark = this.run.measuring ? [] : this.#actors.map((a) => onPresses(a.page, (press) => timed(() => this.#capture(record, [a], "before the press", false, { press }))));
     const started = Date.now();
     let failure: unknown;
     try {
@@ -526,6 +539,7 @@ export class Evidence {
       record.error = this.run.emailGuard && !(e instanceof Waiting) ? shopMessage(plainError(e)) : plainError(e);
       if (e instanceof Waiting) record.aside = true;
     }
+    for (const stop of unmark) stop();
     // What a page asks for until the last picture is taken is still this step's.
     await this.#settled();
     await timed(() => this.#capture(record, this.#actors));

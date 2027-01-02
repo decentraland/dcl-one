@@ -10,7 +10,7 @@ import { confirmedAt, itemUrl, shopApi, tokenRecord, type Item, type Token } fro
 /** `again`: a control that would send, or pay for, the same thing once more. A page can show it for an instant with what it read
  * before, as it loads: see `Sighting`. `leftover`: one that the Shop itself refuses before it asks the wallet. It is only late.
  * `fresh`: the page was opened again for this reading. */
-type Reading = { ok: boolean; shown: string; again?: string | undefined; leftover?: string | undefined; fresh?: boolean };
+type Reading = { ok: boolean; shown: string; again?: string | undefined; leftover?: string | undefined; fresh?: boolean; /** What is wrong on the page, to mark it in the picture. */ at?: Locator };
 type Capture = Pick<StepTools, "note" | "shot">;
 const seconds = (ms: number) => `${Math.round(ms / 100) / 10}s`;
 const clock = { now: Date.now, pause: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)) };
@@ -137,14 +137,14 @@ export async function observe(read: () => Promise<Reading>, s: Capture, label: s
   const offered = sighting(label, late.since ?? start, (text) => s.note(text), late.answered);
   const stale = sighting(label, late.since ?? start, (text) => s.note(text), late.answered, Infinity);
   for (;;) {
-    const { ok: fine, shown, again, leftover, fresh } = await read();
+    const { ok: fine, shown, again, leftover, fresh, at } = await read();
     const now = time.now();
     if (fresh) { offered.fresh(); stale.fresh(); }
     const before = offered.open || stale.open, why = offered.see(again, now);
     stale.see(leftover, now);
-    if (!before && (offered.open || stale.open)) await s.shot(label + " offering it again");
+    if (!before && (offered.open || stale.open)) await s.shot(label + " offering it again", true, at);
     if (why) {
-      await s.shot(label + " offering it again");
+      await s.shot(label + " offering it again", true, at);
       throw new Error(`${why} — ${shown}`);
     }
     // From the confirmation until it first settles, with a minute at least. A later change gets the same minute as always.
@@ -172,7 +172,7 @@ export async function observe(read: () => Promise<Reading>, s: Capture, label: s
     } else {
       wrong ??= now;
       if (until === undefined ? now - wrong >= settleMs : now >= until) {
-        await s.shot(label + " after " + seconds(until === undefined ? settleMs : now - start));
+        await s.shot(label + " after " + seconds(until === undefined ? settleMs : now - start), true, at);
         throw new Error(`${label} after ${seconds(now - start)} — ${shown}`);
       }
     }
@@ -472,7 +472,7 @@ export function renterPage(x: Person, token: () => Token, period: Period, end: (
       const rows = page.getByTestId("rented-land").filter({ has: page.locator(`a[href="${path}" i]`), visible: true });
       const card = async (): Promise<Reading> => {
         const count = await rows.count();
-        if (count !== 1) return { ok: false, shown: count + " matching rentals in My items" };
+        if (count !== 1) return { ok: false, shown: count + " matching rentals in My items", at: count ? rows : page.getByText(/^You haven.t rented any LAND yet$/) };
         const shown = (await rows.locator("p").first().allInnerTexts()).join(" ").replace(/\s+/g, " ").trim();
         const active = await rows.getAttribute("data-ended") === null;
         const days = period.days + (period.days === 1 ? " day" : " days");
@@ -713,7 +713,8 @@ export const ownerPage = (x: Person, token: () => Token, expected: string, actio
         return { ok: false, shown: state.shown + ", Buy" };
       }
       // The offer was taken from this window: accepting it again would only cost another fee.
-      if (!action && expected === "sold" && late.options.since !== undefined && await pressable(page, /^Accept$/).count()) return { ...state, again: "Accept" };
+      const accept = pressable(page, /^Accept$/);
+      if (!action && expected === "sold" && late.options.since !== undefined && await accept.count()) return { ...state, again: "Accept", at: accept };
       return buyer ? soldAgain(state, seen, t) : state;
     }, s, buyer ? view + " in the buying tab" : view, clock, {
       ...late.options,

@@ -4,10 +4,12 @@ import type { Hex } from "viem";
 import type { Balance } from "./ledger.mts";
 import { escape, page } from "./page.mts";
 import { AMOY, SEPOLIA, type Place as Testnet } from "./places.mts";
+import type { Box } from "./presses.mts";
 
 /** `by`: who paid for it, such as "the relay, for A" or "A's wallet"; `fee`: what it cost, once it is mined. */
 export type Tx = { hash: Hex; by: string; fee?: number | null; /** What it asked for and used, where both are known. */ gas?: { asked: number; used: number } };
-export type Shot = { window: string; file: string; caption?: string };
+/** `press`: where the test presses next. `wrong`: what shouldn't be there. Both are places in the picture. */
+export type Shot = { window: string; file: string; caption?: string; press?: Box; wrong?: Box };
 export type StepRecord = {
   name: string;
   actor: string;
