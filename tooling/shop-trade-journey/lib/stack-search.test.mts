@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { LISTED } from "./cases-browse.mts";
-import { leftOut, listedOnly, noActions } from "./stack-browser.mts";
+import { leftOut, listedOnly, localNodes, noActions } from "./stack-browser.mts";
 import { tradePath } from "./stack-intent.mts";
 import { relayPath } from "./stack-send.mts";
 
@@ -51,4 +52,13 @@ test("a search passes only when it shows its item and leaves the other one out",
     [rows.slice(0, 1), ["Store 1"], [one]], [[rows[0], { ...rows[1], contractAddress: "0x" + "2".repeat(40) }], ["Store 1"], [one]],
     [[...rows, rows[1]], ["Store 1"], [one]],
   ] as [typeof rows, string[], string[]][]) assert.throws(() => leftOut(collection, listed, suggested, shown));
+});
+
+test("the node that the market pages read on each testnet is answered locally", () => {
+  const source = readFileSync(new URL("../../../apps/sites/src/features/shop/market/lib/rpc.ts", import.meta.url), "utf8");
+  for (const [chain, local] of [["AMOY", "/rpc/amoy"], ["SEPOLIA", "/rpc/sepolia"]]) {
+    const url = new RegExp("\\[CHAIN\\." + chain + "\\]: \"(https:[^\"]+)\"").exec(source)?.[1];
+    assert.deepEqual(localNodes.filter(([from]) => from === url), [[url, local]]);
+  }
+  assert.equal(localNodes.length, 4);
 });

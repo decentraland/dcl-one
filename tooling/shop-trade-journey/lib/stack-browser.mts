@@ -99,6 +99,12 @@ export function listedOnly(sites: string): typeof fetch {
   };
 }
 
+/** The public nodes that the Shop's pages read by default, each with the local one that answers instead. */
+export const localNodes = [[DEFAULT_RPC[80002], "/rpc/amoy"], [DEFAULT_RPC[11155111], "/rpc/sepolia"],
+  // The transfer page asks here whether the address is a contract on Ethereum.
+  ["https://ethereum-sepolia-rpc.publicnode.com", "/rpc/sepolia"],
+  [new URL("/polygon", DEFAULT_RPC[80002]).href, "/rpc/polygon"]];
+
 /** What the search left out. The catalogue has both items, so neither an empty list nor a whole one passes. */
 export function leftOut(collection: string, listed: { contractAddress: string; itemId: string; name: string }[], suggested: string[], shown: string[]) {
   const key = (id: string) => collection.toLowerCase() + "/" + id;
@@ -300,8 +306,7 @@ export async function visit(life: Lifetime, store: Store, port: number, progress
         const path = nodes.find(([target]) => target === url)?.[1];
         return fetch(path && init?.method === "POST" ? path : input, init);
       };
-    }, [[DEFAULT_RPC[80002], "/rpc/amoy"], [DEFAULT_RPC[11155111], "/rpc/sepolia"],
-      [new URL("/polygon", DEFAULT_RPC[80002]).href, "/rpc/polygon"]]);
+    }, localNodes);
     return { page, context, signer: email ?? signer, mail: email?.mail, enable(value: boolean) { purchasing = value; } };
   }
   if (store.inboxes) {
